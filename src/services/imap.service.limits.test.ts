@@ -12,6 +12,8 @@ import {
 } from '../test-support/imap-client-fake.js';
 import ImapService, { TEXT_PART_MAX_BYTES, TEXT_PART_TRUNCATED_NOTE } from './imap.service.js';
 
+const FALLBACK_SOURCE_BYTES = 65_536;
+
 const MIB = 1024 * 1024;
 
 /**
@@ -128,6 +130,40 @@ describe('ImapService part ceilings', () => {
     it('should hold the text ceiling at four bytes per character of the HTML conversion cap', () => {
       // Two million UTF-8 characters take at most four bytes each; the HTML cut stays the first one.
       expect(TEXT_PART_MAX_BYTES).toBe(4 * 2 * MIB);
+    });
+  });
+
+  // A message with no text leaf is read from its first 64 KiB of source; a server that ignores
+  // the partial FETCH sends all of it, up to the literal ceiling.
+  describe('source fallback', () => {
+    const HEADER = 'Content-Type: text/plain\r\n\r\n';
+
+    async function bodyFromSource(sourceBytes: number) {
+      client.fetchOne
+        .mockResolvedValueOnce({
+          uid: 11,
+          envelope: { subject: 'No text leaf', from: [{ address: 'a@example.com' }] },
+          flags: new Set<string>(),
+          headers: Buffer.from(HEADER),
+          bodyStructure: { type: 'application/octet-stream', disposition: 'attachment' },
+        })
+        .mockResolvedValueOnce({
+          uid: 11,
+          source: Buffer.from(`${HEADER}${'a'.repeat(sourceBytes - HEADER.length)}`),
+        });
+      return (await service.getEmail('test', '11')).bodyText;
+    }
+
+    it('should cut a source the server sent past 64 KiB and say so', async () => {
+      expect(await bodyFromSource(FALLBACK_SOURCE_BYTES + 4 * MIB)).toBe(
+        `${'a'.repeat(FALLBACK_SOURCE_BYTES - HEADER.length)}\n\n… (message source cut at 65536 bytes when downloaded)`,
+      );
+    });
+
+    it('should return a source of exactly 64 KiB without a note', async () => {
+      expect(await bodyFromSource(FALLBACK_SOURCE_BYTES)).toBe(
+        'a'.repeat(FALLBACK_SOURCE_BYTES - HEADER.length),
+      );
     });
   });
 

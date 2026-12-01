@@ -488,6 +488,7 @@ async function findThreadUids(client: ImapFlow, messageId: string, max: number):
 
 const DEFAULT_DATE_SORT_WINDOW = 250;
 const FALLBACK_SOURCE_MAX_BYTES = 65_536;
+export const FALLBACK_SOURCE_TRUNCATED_NOTE = `\n\n… (message source cut at ${FALLBACK_SOURCE_MAX_BYTES} bytes when downloaded)`;
 const PREVIEW_MAX_CHARS = 200;
 /**
  * Octets of a listed message's text part fetched for its preview. Dense text costs at most 12.5
@@ -751,6 +752,7 @@ async function messageToEmail(
   }
 
   let sourceBuffer = Buffer.isBuffer(msg.source) ? msg.source : undefined;
+  let sourceCut = false;
   if (!parts.plain && !parts.html && !sourceBuffer) {
     try {
       const fallbackMsg = await client.fetchOne(
@@ -761,7 +763,9 @@ async function messageToEmail(
       if (fallbackMsg && typeof fallbackMsg === 'object' && 'source' in fallbackMsg) {
         const fbSource = (fallbackMsg as unknown as Record<string, unknown>).source;
         if (Buffer.isBuffer(fbSource)) {
-          sourceBuffer = fbSource;
+          // A server that ignores the partial FETCH sends the whole message, up to the literal cap.
+          sourceCut = fbSource.length > FALLBACK_SOURCE_MAX_BYTES;
+          sourceBuffer = sourceCut ? fbSource.subarray(0, FALLBACK_SOURCE_MAX_BYTES) : fbSource;
         }
       }
     } catch {
@@ -777,7 +781,7 @@ async function messageToEmail(
       headers = { ...parsedFromSource, ...headers };
 
       if (bodyText === undefined && bodyHtml === undefined) {
-        const body = raw.slice(headerEnd + 4);
+        const body = `${raw.slice(headerEnd + 4)}${sourceCut ? FALLBACK_SOURCE_TRUNCATED_NOTE : ''}`;
         const contentType = (headers['content-type'] ?? '').toLowerCase();
         if (contentType.includes('multipart/')) {
           // Container — leaf parts are downloaded above.
