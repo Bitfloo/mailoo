@@ -77,13 +77,16 @@ function stripLeadingUrlSpace(url: string): string {
 
 /**
  * An attribute value read as a browser reads a URL in it: references decoded once, leading C0
- * controls and spaces skipped, and every tab and newline removed. The named references go first;
- * what they spell holds no `&`, so the numeric pass after them still reads a single layer.
+ * controls and spaces skipped, and every tab and newline removed. A raw U+0000 becomes U+FFFD
+ * first, as the HTML tokenizer makes it, so it is not skipped as a leading control. The named
+ * references go next; what they spell holds no `&`, so the numeric pass after them still reads a
+ * single layer.
  */
 function readUrl(value: string): string {
   // The only named references that spell a scheme character or one a URL parser skips; HTML
   // matches their names case-sensitively and needs the semicolon.
   const named = value
+    .replaceAll('\0', '\uFFFD')
     .replaceAll('&colon;', ':')
     .replaceAll('&Tab;', '\t')
     .replaceAll('&NewLine;', '\n');
