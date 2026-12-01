@@ -49,18 +49,45 @@ const SAFE_URL_VALUE = /^(?:https?:|mailto:)/i;
 /**
  * HTML consumes a numeric character reference without a semicolon
  * (`on&#99lick` is `onclick`). Named references stay semicolon-terminated
- * so `&amp` inside a word is left alone.
+ * so `&amp` inside a word is left alone. A reference to no valid character
+ * (zero, a surrogate, past U+10FFFF) becomes `invalid`.
  */
-function decodeNumericReferences(input: string): string {
+function decodeNumericReferences(input: string, invalid = ''): string {
   return input.replace(/&#(x[0-9a-f]+|\d+);?/gi, (_entity, body: string) => {
     const hex = body.startsWith('x') || body.startsWith('X');
     const digits = hex ? body.slice(1) : body;
     const code = Number.parseInt(digits, hex ? 16 : 10);
-    if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return '';
-    // fromCodePoint throws on a lone surrogate.
-    if (code >= 0xd800 && code <= 0xdfff) return '';
+    if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return invalid;
+    // A lone surrogate is not a character, so it reads like any other invalid reference.
+    if (code >= 0xd800 && code <= 0xdfff) return invalid;
     return String.fromCodePoint(code);
   });
+}
+
+/**
+ * A URL parser strips leading C0 controls and spaces (code points up to U+0020) and nothing else:
+ * a non-breaking space, which String.prototype.trim also removes, stays and makes the URL
+ * relative. Only the start matters here, since the scheme check reads the start.
+ */
+function stripLeadingUrlSpace(url: string): string {
+  let start = 0;
+  while (start < url.length && url.charCodeAt(start) <= 0x20) start += 1;
+  return url.slice(start);
+}
+
+/**
+ * An attribute value read as a browser reads a URL in it: references decoded once, leading C0
+ * controls and spaces skipped, and every tab and newline removed. The named references go first;
+ * what they spell holds no `&`, so the numeric pass after them still reads a single layer.
+ */
+function readUrl(value: string): string {
+  // The only named references that spell a scheme character or one a URL parser skips; HTML
+  // matches their names case-sensitively and needs the semicolon.
+  const named = value
+    .replaceAll('&colon;', ':')
+    .replaceAll('&Tab;', '\t')
+    .replaceAll('&NewLine;', '\n');
+  return stripLeadingUrlSpace(decodeNumericReferences(named, '\uFFFD')).replace(/[\t\n\r]/g, '');
 }
 
 function decodeBounded(input: string): string {
@@ -78,7 +105,10 @@ function dropAttribute(name: string, value: string | undefined): boolean {
   if (EVENT_HANDLER_NAME.test(decodedName) || STYLE_NAME.test(decodedName)) return true;
   if (FETCH_ATTR_NAME.test(decodedName)) return true;
   if (value === undefined) return false;
-  return LINK_ATTR_NAME.test(decodedName) && !SAFE_URL_VALUE.test(decodeBounded(value).trim());
+  // The value is emitted as written and a browser decodes it once, so the scheme is read after
+  // one pass; an href that turns into http, https or mailto only after more passes is dropped. A
+  // browser reads an invalid reference as U+FFFD, which keeps the URL relative.
+  return LINK_ATTR_NAME.test(decodedName) && !SAFE_URL_VALUE.test(readUrl(value));
 }
 
 interface ScannedAttribute {

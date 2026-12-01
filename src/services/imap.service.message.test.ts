@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { unreadableSearchAnswer } from '../test-support/fake-imapflow.js';
+import { attachmentNode, nestedInMultipart } from '../test-support/imap-bodystructure.js';
 import {
   createMockConnectionManager,
   createMockImapClient,
@@ -7,6 +8,7 @@ import {
   fetchServesRows,
   rejectCommandsDuringFetch,
 } from '../test-support/imap-client-fake.js';
+import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import ImapService, { extractReferences } from './imap.service.js';
 
 /** A message as imapflow fetches it for get_email: ENVELOPE, FLAGS, BODYSTRUCTURE and the source. */
@@ -39,6 +41,81 @@ describe('ImapService', () => {
   });
 
   describe('getEmail', () => {
+    it('should read the body from the source when the structure nests 100000 levels', async () => {
+      fetchOneByUid(
+        client,
+        fetchedMessage(['Content-Type: text/plain'], 'Hello', {
+          bodyStructure: nestedInMultipart(100_000, { type: 'text/plain', part: '9' }),
+        }),
+      );
+
+      const email = await service.getEmail('test', '10');
+
+      expect(email.bodyText).toBe('Hello');
+    });
+
+    async function emailWithStructure(bodyStructure: object) {
+      fetchOneByUid(
+        client,
+        fetchedMessage(['Content-Type: text/plain'], 'Hello', { bodyStructure }),
+      );
+      return service.getEmail('test', '10');
+    }
+
+    const deepPdf = { type: 'application/pdf', part: '9', disposition: 'attachment' };
+
+    it.each([
+      [MAX_MIME_DEPTH, true],
+      [MAX_MIME_DEPTH + 1, false],
+    ])(
+      'should set hasAttachments for an attachment %i containers deep to %s',
+      async (depth, set) => {
+        const email = await emailWithStructure(nestedInMultipart(depth, deepPdf));
+        expect(email.hasAttachments).toBe(set);
+      },
+    );
+
+    it.each([
+      [MAX_MIME_DEPTH, 1],
+      [MAX_MIME_DEPTH + 1, 0],
+    ])('should list an attachment %i containers deep %i time(s)', async (depth, count) => {
+      const email = await emailWithStructure(nestedInMultipart(depth, deepPdf));
+      expect(email.attachments).toHaveLength(count);
+    });
+
+    // A signed message that forwards another as an attachment puts its PDF five containers down:
+    // signed, mixed, the forwarded message/rfc822, its mixed body, and a mixed part inside that.
+    it('should list a PDF five containers deep in a signed, forwarded message', async () => {
+      const pdf = attachmentNode('1.2.2.1', 'invoice.pdf', { type: 'application/pdf' });
+      const forwarded = attachmentNode('1.2', 'forwarded.eml', {
+        type: 'message/rfc822',
+        childNodes: [
+          {
+            type: 'multipart/mixed',
+            childNodes: [
+              { part: '1.2.1', type: 'text/plain', encoding: '7bit', size: 12 },
+              { part: '1.2.2', type: 'multipart/mixed', childNodes: [pdf] },
+            ],
+          },
+        ],
+      });
+      const email = await emailWithStructure({
+        type: 'multipart/signed',
+        childNodes: [
+          {
+            part: '1',
+            type: 'multipart/mixed',
+            childNodes: [
+              { part: '1.1', type: 'text/plain', encoding: '7bit', size: 28 },
+              forwarded,
+            ],
+          },
+        ],
+      });
+      // The forwarded message is itself an attachment, so it is listed before the PDF it holds.
+      expect(email.attachments.map((a) => a.filename)).toEqual(['forwarded.eml', 'invoice.pdf']);
+    });
+
     it('downloads leaf text parts rather than hardcoded part 1, and keeps Original Message', async () => {
       client.fetchOne.mockResolvedValue({
         uid: 10,

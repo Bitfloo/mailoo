@@ -72,6 +72,21 @@ describe('applyBodyFormat', () => {
     );
   });
 
+  it('for full format, removes an event handler with an invalid reference inside its name', () => {
+    expect(applyBodyFormat(undefined, '<p on&#0click="alert(1)">Hi</p>', 'full')).toBe('<p>Hi</p>');
+  });
+
+  it('for full format, removes an event handler with a surrogate reference inside its name', () => {
+    expect(applyBodyFormat(undefined, '<p on&#55296click="alert(1)">Hi</p>', 'full')).toBe(
+      '<p>Hi</p>',
+    );
+  });
+
+  it('for full format, keeps an attribute whose name holds the highest valid code point', () => {
+    const html = '<p on&#1114111click="x">Hi</p>';
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
+  });
+
   it('for full format, decodes a numeric reference that has no semicolon', () => {
     expect(applyBodyFormat(undefined, '<p on&#99lick="alert(1)">Hi</p>', 'full')).toBe('<p>Hi</p>');
     expect(applyBodyFormat(undefined, '<p/on&#99lick=alert(1)>Hi</p>', 'full')).toBe('<p>Hi</p>');
@@ -301,10 +316,30 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['a space-padded https URL', '" https://example.com/ "'],
     ['an entity-encoded https scheme', '"&#104;ttps://example.com/"'],
     ['an https scheme entity-encoded without a semicolon', '"&#104ttps://example.com/"'],
-    ['an https scheme entity-encoded twice', '"&amp;#104;ttps://example.com/"'],
-    ['an https scheme entity-encoded three times', '"&amp;amp;#104;ttps://example.com/"'],
+    ['an https scheme as a hex reference', '"&#x68;ttps://example.com/"'],
+    ['an https scheme as an upper-case hex reference', '"&#X68;ttps://example.com/"'],
+    [
+      'an https URL whose colon is a hex reference with a letter digit',
+      '"https&#x3a;//example.com/"',
+    ],
+    ['an https URL padded with a tab and a newline', '"\thttps://example.com/\n"'],
+    ['an https URL after a tab written as a numeric reference', '"&#9;https://example.com/"'],
+    ['an https URL after a space written as a numeric reference', '"&#32;https://example.com/"'],
+    ['an https URL after a control character and a space', '"&#1; https://example.com/"'],
   ];
   const HREF_DROPPED: [string, string][] = [
+    // A browser decodes an attribute value once, so these read as relative URLs, not https.
+    ['an https scheme behind a second encoding layer', '"&amp;#104;ttps://evil.example/"'],
+    ['an https scheme behind a third encoding layer', '"&amp;amp;#104;ttps://evil.example/"'],
+    ['an https scheme behind a numeric second layer', '"&#38;#104;ttps://evil.example/"'],
+    ['an https scheme behind a hex second layer', '"&#x26;#x68;ttps://evil.example/"'],
+    ['an https URL after a non-breaking space', '"\u00a0https://evil.example/"'],
+    ['an https URL after a named non-breaking space', '"&nbsp;https://evil.example/"'],
+    ['an https URL after an exclamation mark', '"!https://evil.example/"'],
+    // A browser reads an invalid numeric reference as U+FFFD, which a URL parser keeps.
+    ['an https URL after a null reference', '"&#0;https://evil.example/"'],
+    ['an https URL after a surrogate reference', '"&#xD800;https://evil.example/"'],
+    ['an https URL after an out-of-range reference', '"&#x110000;https://evil.example/"'],
     ['a javascript URL', '"javascript:alert(1)"'],
     ['a mixed-case javascript URL', '"JaVaScRiPt:alert(1)"'],
     [

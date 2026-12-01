@@ -88,8 +88,17 @@ it comes from:
   `style` attributes, and without any attribute that fetches or sends to a URL
   on its own (`src`, `srcset`, `lowsrc`, `dynsrc`, `background`, `poster`,
   `ping`, `action`, `formaction`, `xlink:href`, `data`, `codebase`,
-  `imagesrcset`, `manifest`), whatever its value. An `href` is kept only for
-  `http:`, `https:` and `mailto:`.
+  `imagesrcset`, `manifest`), whatever its value. An `href` is kept only when
+  its value, read the way a browser reads it (character references decoded
+  once, leading spaces and control characters skipped, tabs and newlines
+  removed), starts with `http:`, `https:` or `mailto:`.
+
+A `maxLength` cap on an escaped plain part ends before an entity it would
+split, so the body never ends in a partial `&amp;`, `&lt;` or `&gt;`.
+
+The search for body, attachment and calendar parts goes at most 32 multipart
+containers deep. Parts nested deeper are ignored, and the body is then read
+from the message source.
 
 ## Calendar and Reminders (macOS)
 

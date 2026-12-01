@@ -1,3 +1,4 @@
+import type { BodyFormat } from './email-body.js';
 import {
   applyBodyFormat,
   applyBodyFormatWithDefaultCap,
@@ -194,6 +195,71 @@ describe('applyBodyFormat', () => {
       `${'&lt;'.repeat(DEFAULT_BODY_MAX_LENGTH / 4)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`,
     );
   });
+
+  it('for full format, cuts an ampersand-dense plain part before an entity, not inside one', () => {
+    expect(applyBodyFormat('&'.repeat(30), undefined, 'full', 12)).toBe(
+      '&amp;&amp;\n\n… (140 more characters — increase maxLength to read the full body)',
+    );
+  });
+
+  it('for full format, keeps nothing when the cap is shorter than an opening entity', () => {
+    expect(applyBodyFormat('> quoted', undefined, 'full', 3)).toBe(
+      '\n\n… (11 more characters — increase maxLength to read the full body)',
+    );
+  });
+
+  it('for full format, cuts the default cap before an entity, not inside one', () => {
+    const plain = `a${'&'.repeat(DEFAULT_BODY_MAX_LENGTH / 5)}`;
+    expect(applyBodyFormatWithDefaultCap(plain, undefined, 'full')).toBe(
+      `a${'&amp;'.repeat(DEFAULT_BODY_MAX_LENGTH / 5 - 1)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`,
+    );
+  });
+
+  // Only an escaped plain part is cut back before an entity; any other body is cut at the cap.
+  const BARE_AMPERSAND_BODIES: [string, BodyFormat, string | undefined, string | undefined][] = [
+    ['text format', 'text', 'Tom & Jerry '.repeat(20), undefined],
+    ['stripped format', 'stripped', 'Tom & Jerry '.repeat(20), undefined],
+    ['full format from the HTML part', 'full', undefined, `<p>${'Tom & Jerry '.repeat(20)}</p>`],
+  ];
+  it.each(BARE_AMPERSAND_BODIES)(
+    'for %s, cuts a body with a bare ampersand at exactly maxLength',
+    (_case, format, text, html) => {
+      const whole = applyBodyFormat(text, html, format);
+      expect(applyBodyFormat(text, html, format, 100)).toBe(
+        `${whole.slice(0, 100)}\n\n… (${whole.length - 100} more characters — increase maxLength to read the full body)`,
+      );
+    },
+  );
+
+  it('leaves a body exactly DEFAULT_BODY_MAX_LENGTH long without a truncation note', () => {
+    const plain = 'x'.repeat(DEFAULT_BODY_MAX_LENGTH);
+    expect(applyBodyFormatWithDefaultCap(plain, undefined, 'text')).toBe(plain);
+  });
+
+  it('for text format, cuts a body with a bare ampersand at exactly the default cap', () => {
+    const plain = `Tom & Jerry ${'x'.repeat(DEFAULT_BODY_MAX_LENGTH)}`;
+    expect(applyBodyFormatWithDefaultCap(plain, undefined, 'text')).toBe(
+      `${plain.slice(0, DEFAULT_BODY_MAX_LENGTH)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`,
+    );
+  });
+
+  // Every cap that cuts a part mixing all three escaped characters.
+  const MIXED_PLAIN = 'a&<b>c&&>';
+  const MIXED_ESCAPED = 'a&amp;&lt;b&gt;c&amp;&amp;&gt;';
+  it.each(Array.from({ length: MIXED_ESCAPED.length - 1 }, (_, i) => i + 1))(
+    'for full format, a cap of %i keeps the longest run of whole escaped characters',
+    (cap) => {
+      const units = MIXED_ESCAPED.match(/&[a-z]+;|[^&]/g) ?? [];
+      let head = '';
+      for (const unit of units) {
+        if (head.length + unit.length > cap) break;
+        head += unit;
+      }
+      expect(applyBodyFormat(MIXED_PLAIN, undefined, 'full', cap)).toBe(
+        `${head}\n\n… (${MIXED_ESCAPED.length - head.length} more characters — increase maxLength to read the full body)`,
+      );
+    },
+  );
 
   it('for full format, keeps every character of a plain address line', () => {
     expect(applyBodyFormat('Ada <ada@example.com> wrote:\n> a < b', undefined, 'full')).toBe(

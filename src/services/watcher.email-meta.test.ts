@@ -1,3 +1,4 @@
+import { nestedInMultipart } from '../test-support/imap-bodystructure.js';
 import type { WatcherFetchMessage } from './watcher.service.js';
 import { buildEmailMeta } from './watcher.service.js';
 
@@ -114,5 +115,16 @@ describe('buildEmailMeta', () => {
       bodyStructure: { type: 'multipart/alternative', childNodes: [textPart] },
     });
     expect([withPdf.hasAttachments, textOnly.hasAttachments]).toEqual([true, false]);
+  });
+
+  // The depth docs/tools.md publishes, written out so a change to the limit has to change it.
+  it.each([
+    [32, true],
+    [33, false],
+    [100_000, false],
+  ])('should see an attachment %i containers deep: %s', (depth, expected) => {
+    const pdf = { part: '9', type: 'application/pdf', disposition: 'attachment' };
+    const meta = buildEmailMeta({ ...fetched, bodyStructure: nestedInMultipart(depth, pdf) });
+    expect(meta.hasAttachments).toBe(expected);
   });
 });

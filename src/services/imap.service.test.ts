@@ -1,7 +1,9 @@
+import { nestedInMultipart } from '../test-support/imap-bodystructure.js';
 import {
   createMockConnectionManager,
   createMockImapClient,
 } from '../test-support/imap-client-fake.js';
+import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import ImapService, { findTextMimeParts } from './imap.service.js';
 
 // ---------------------------------------------------------------------------
@@ -72,6 +74,62 @@ describe('ImapService', () => {
   });
 
   describe('findTextMimeParts', () => {
+    // A signed message whose body has inline images: the text leaves sit four containers deep.
+    it('should find the text parts of a signed message with related and alternative bodies', () => {
+      const parts = findTextMimeParts({
+        type: 'multipart/signed',
+        childNodes: [
+          {
+            part: '1',
+            type: 'multipart/mixed',
+            childNodes: [
+              {
+                part: '1.1',
+                type: 'multipart/related',
+                childNodes: [
+                  {
+                    part: '1.1.1',
+                    type: 'multipart/alternative',
+                    childNodes: [
+                      { part: '1.1.1.1', type: 'text/plain' },
+                      { part: '1.1.1.2', type: 'text/html' },
+                    ],
+                  },
+                  { part: '1.1.2', type: 'image/png', disposition: 'inline' },
+                ],
+              },
+            ],
+          },
+          { part: '2', type: 'application/pkcs7-signature' },
+        ],
+      });
+      expect(parts).toEqual({ plain: '1.1.1.1', html: '1.1.1.2' });
+    });
+
+    it('should find a text/plain part nested MAX_MIME_DEPTH containers deep', () => {
+      expect(
+        findTextMimeParts(nestedInMultipart(MAX_MIME_DEPTH, { type: 'text/plain', part: '9' })),
+      ).toEqual({
+        plain: '9',
+        html: undefined,
+      });
+    });
+
+    it('should ignore a text/plain part nested one container deeper than MAX_MIME_DEPTH', () => {
+      expect(
+        findTextMimeParts(nestedInMultipart(MAX_MIME_DEPTH + 1, { type: 'text/plain', part: '9' })),
+      ).toEqual({ plain: undefined, html: undefined });
+    });
+
+    it('should return no parts, not overflow the stack, for a hostile 100000-level nest', () => {
+      expect(
+        findTextMimeParts(nestedInMultipart(100_000, { type: 'text/plain', part: '9' })),
+      ).toEqual({
+        plain: undefined,
+        html: undefined,
+      });
+    });
+
     it('selects leaf 1.1/1.2 instead of container part 1', () => {
       const parts = findTextMimeParts({
         type: 'multipart/related',

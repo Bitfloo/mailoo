@@ -19,6 +19,7 @@ import type { AccessTokenSource } from '../connections/types.js';
 import { mcpLog } from '../logging.js';
 import type { AccountConfig, EmailMeta, WatcherConfig } from '../types/index.js';
 import toIsoDate from '../utils/iso-date.js';
+import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import type { EmailEventBus } from './event-bus.js';
 import eventBus from './event-bus.js';
 import OAuthService from './oauth.service.js';
@@ -74,11 +75,11 @@ export interface WatcherFetchMessage {
   bodyStructure?: unknown;
 }
 
-function structureHasAttachments(bodyStructure: unknown): boolean {
-  if (!bodyStructure || typeof bodyStructure !== 'object') return false;
+function structureHasAttachments(bodyStructure: unknown, depth = 0): boolean {
+  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return false;
   const bs = bodyStructure as { disposition?: string; childNodes?: unknown[] };
   if (bs.disposition === 'attachment') return true;
-  return bs.childNodes?.some((child) => structureHasAttachments(child)) ?? false;
+  return bs.childNodes?.some((child) => structureHasAttachments(child, depth + 1)) ?? false;
 }
 
 export function buildEmailMeta(msg: WatcherFetchMessage): EmailMeta {
