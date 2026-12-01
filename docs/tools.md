@@ -90,8 +90,8 @@ it comes from:
   `ping`, `action`, `formaction`, `xlink:href`, `data`, `codebase`,
   `imagesrcset`, `manifest`), whatever its value. An `href` is kept only when
   its value, read the way a browser reads it (character references decoded
-  once, leading spaces and control characters skipped), starts with `http:`,
-  `https:` or `mailto:`.
+  once, leading spaces and control characters skipped, tabs and newlines
+  removed), starts with `http:`, `https:` or `mailto:`.
 
 A `maxLength` cap on an escaped plain part ends before an entity it would
 split, so the body never ends in a partial `&amp;`, `&lt;` or `&gt;`.

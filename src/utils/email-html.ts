@@ -75,6 +75,21 @@ function stripLeadingUrlSpace(url: string): string {
   return url.slice(start);
 }
 
+/**
+ * An attribute value read as a browser reads a URL in it: references decoded once, leading C0
+ * controls and spaces skipped, and every tab and newline removed. The named references go first;
+ * what they spell holds no `&`, so the numeric pass after them still reads a single layer.
+ */
+function readUrl(value: string): string {
+  // The only named references that spell a scheme character or one a URL parser skips; HTML
+  // matches their names case-sensitively and needs the semicolon.
+  const named = value
+    .replaceAll('&colon;', ':')
+    .replaceAll('&Tab;', '\t')
+    .replaceAll('&NewLine;', '\n');
+  return stripLeadingUrlSpace(decodeNumericReferences(named, '\uFFFD')).replace(/[\t\n\r]/g, '');
+}
+
 function decodeBounded(input: string): string {
   let current = input;
   for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
@@ -91,13 +106,9 @@ function dropAttribute(name: string, value: string | undefined): boolean {
   if (FETCH_ATTR_NAME.test(decodedName)) return true;
   if (value === undefined) return false;
   // The value is emitted as written and a browser decodes it once, so the scheme is read after
-  // one pass. Of the references that pass reads, only numeric ones can spell a scheme letter; an
-  // href that turns into http, https or mailto only after more passes is dropped. A browser reads
-  // an invalid reference as U+FFFD, which keeps the URL relative.
-  return (
-    LINK_ATTR_NAME.test(decodedName) &&
-    !SAFE_URL_VALUE.test(stripLeadingUrlSpace(decodeNumericReferences(value, '\uFFFD')))
-  );
+  // one pass; an href that turns into http, https or mailto only after more passes is dropped. A
+  // browser reads an invalid reference as U+FFFD, which keeps the URL relative.
+  return LINK_ATTR_NAME.test(decodedName) && !SAFE_URL_VALUE.test(readUrl(value));
 }
 
 interface ScannedAttribute {
