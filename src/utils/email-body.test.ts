@@ -1,3 +1,4 @@
+import type { BodyFormat } from './email-body.js';
 import {
   applyBodyFormat,
   applyBodyFormatWithDefaultCap,
@@ -205,6 +206,29 @@ describe('applyBodyFormat', () => {
     const plain = `a${'&'.repeat(DEFAULT_BODY_MAX_LENGTH / 5)}`;
     expect(applyBodyFormatWithDefaultCap(plain, undefined, 'full')).toBe(
       `a${'&amp;'.repeat(DEFAULT_BODY_MAX_LENGTH / 5 - 1)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`,
+    );
+  });
+
+  // Only an escaped plain part is cut back before an entity; any other body is cut at the cap.
+  const BARE_AMPERSAND_BODIES: [string, BodyFormat, string | undefined, string | undefined][] = [
+    ['text format', 'text', 'Tom & Jerry '.repeat(20), undefined],
+    ['stripped format', 'stripped', 'Tom & Jerry '.repeat(20), undefined],
+    ['full format from the HTML part', 'full', undefined, `<p>${'Tom & Jerry '.repeat(20)}</p>`],
+  ];
+  it.each(BARE_AMPERSAND_BODIES)(
+    'for %s, cuts a body with a bare ampersand at exactly maxLength',
+    (_case, format, text, html) => {
+      const whole = applyBodyFormat(text, html, format);
+      expect(applyBodyFormat(text, html, format, 100)).toBe(
+        `${whole.slice(0, 100)}\n\n… (${whole.length - 100} more characters — increase maxLength to read the full body)`,
+      );
+    },
+  );
+
+  it('for text format, cuts a body with a bare ampersand at exactly the default cap', () => {
+    const plain = `Tom & Jerry ${'x'.repeat(DEFAULT_BODY_MAX_LENGTH)}`;
+    expect(applyBodyFormatWithDefaultCap(plain, undefined, 'text')).toBe(
+      `${plain.slice(0, DEFAULT_BODY_MAX_LENGTH)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`,
     );
   });
 

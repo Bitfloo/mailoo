@@ -54,21 +54,74 @@ describe('ImapService', () => {
       expect(email.bodyText).toBe('Hello');
     });
 
+    async function emailWithStructure(bodyStructure: object) {
+      fetchOneByUid(
+        client,
+        fetchedMessage(['Content-Type: text/plain'], 'Hello', { bodyStructure }),
+      );
+      return service.getEmail('test', '10');
+    }
+
+    const deepPdf = { type: 'application/pdf', part: '9', disposition: 'attachment' };
+
     it.each([
       [MAX_MIME_DEPTH, true],
       [MAX_MIME_DEPTH + 1, false],
-    ])('should list an attachment %i containers deep: %s', async (depth, listed) => {
-      const attachment = { type: 'application/pdf', part: '9', disposition: 'attachment' };
-      fetchOneByUid(
-        client,
-        fetchedMessage(['Content-Type: text/plain'], 'Hello', {
-          bodyStructure: nestedInMultipart(depth, attachment),
-        }),
-      );
+    ])(
+      'should set hasAttachments for an attachment %i containers deep to %s',
+      async (depth, set) => {
+        const email = await emailWithStructure(nestedInMultipart(depth, deepPdf));
+        expect(email.hasAttachments).toBe(set);
+      },
+    );
 
-      const email = await service.getEmail('test', '10');
+    it.each([
+      [MAX_MIME_DEPTH, 1],
+      [MAX_MIME_DEPTH + 1, 0],
+    ])('should list an attachment %i containers deep %i time(s)', async (depth, count) => {
+      const email = await emailWithStructure(nestedInMultipart(depth, deepPdf));
+      expect(email.attachments).toHaveLength(count);
+    });
 
-      expect([email.hasAttachments, email.attachments.length]).toEqual([listed, listed ? 1 : 0]);
+    // A forwarded, signed message can put a PDF five containers down.
+    it('should list a PDF five containers deep in a signed, forwarded message', async () => {
+      const email = await emailWithStructure({
+        type: 'multipart/signed',
+        childNodes: [
+          {
+            part: '1',
+            type: 'multipart/mixed',
+            childNodes: [
+              { part: '1.1', type: 'text/plain' },
+              {
+                part: '1.2',
+                type: 'multipart/mixed',
+                childNodes: [
+                  {
+                    part: '1.2.1',
+                    type: 'multipart/mixed',
+                    childNodes: [
+                      {
+                        part: '1.2.1.1',
+                        type: 'multipart/mixed',
+                        childNodes: [
+                          {
+                            part: '1.2.1.1.1',
+                            type: 'application/pdf',
+                            disposition: 'attachment',
+                            dispositionParameters: { filename: 'invoice.pdf' },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      expect(email.attachments.map((a) => a.filename)).toEqual(['invoice.pdf']);
     });
 
     it('downloads leaf text parts rather than hardcoded part 1, and keeps Original Message', async () => {
