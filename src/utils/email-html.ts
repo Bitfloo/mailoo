@@ -63,6 +63,17 @@ function decodeNumericReferences(input: string): string {
   });
 }
 
+/**
+ * A URL parser strips leading C0 controls and spaces (code points up to U+0020) and nothing else:
+ * a non-breaking space, which String.prototype.trim also removes, stays and makes the URL
+ * relative. Only the start matters here, since the scheme check reads the start.
+ */
+function stripLeadingUrlSpace(url: string): string {
+  let start = 0;
+  while (start < url.length && url.charCodeAt(start) <= 0x20) start += 1;
+  return url.slice(start);
+}
+
 function decodeBounded(input: string): string {
   let current = input;
   for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
@@ -78,7 +89,13 @@ function dropAttribute(name: string, value: string | undefined): boolean {
   if (EVENT_HANDLER_NAME.test(decodedName) || STYLE_NAME.test(decodedName)) return true;
   if (FETCH_ATTR_NAME.test(decodedName)) return true;
   if (value === undefined) return false;
-  return LINK_ATTR_NAME.test(decodedName) && !SAFE_URL_VALUE.test(decodeBounded(value).trim());
+  // The value is emitted as written and a browser decodes it once, so the scheme is read after
+  // one pass. Of the references that pass reads, only numeric ones can spell a scheme letter; an
+  // href that turns into http, https or mailto only after more passes is dropped.
+  return (
+    LINK_ATTR_NAME.test(decodedName) &&
+    !SAFE_URL_VALUE.test(stripLeadingUrlSpace(decodeNumericReferences(value)))
+  );
 }
 
 interface ScannedAttribute {
