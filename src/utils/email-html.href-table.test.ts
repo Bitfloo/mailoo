@@ -140,12 +140,15 @@ describe('href scheme reading, generated from the character-reference rules', ()
     '\r': 'return',
     ' ': 'space',
   };
+  const controlName = (ch: string) =>
+    CONTROL_NAME[ch] ?? `U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+  // Generated from LEADING so a new leading control cannot drift out of this table.
+  // The space-then-tab prefix is kept from the first follow-up rows; it is two characters, not one.
   const NUL_BEHIND_LEADING: [string, string][] = [
-    ['a newline then a raw null', '\n\0'],
     ['a space, a tab, then a raw null', ' \t\0'],
-    ...(['\t', '\n', '\r', ' '] as const).flatMap((ch) =>
+    ...LEADING.flatMap((ch) =>
       ONE_PASS.map(([how, spell]): [string, string] => [
-        `${how} of a ${CONTROL_NAME[ch]} then a raw null`,
+        `${how} of a ${controlName(ch)} then a raw null`,
         `${spell(ch)}\0`,
       ]),
     ),
