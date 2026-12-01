@@ -32,15 +32,12 @@ function message(id: string, bodyText: string | undefined, bodyHtml: string | un
 }
 
 describe('get_thread format full', () => {
-  it('should return every message body HTML-safe, from the plain part or the HTML part', async () => {
+  async function fullThread(bodyText: string | undefined, bodyHtml: string | undefined) {
     const getThread = vi.fn().mockResolvedValue({
       threadId: '<t@example.com>',
-      messageCount: 2,
+      messageCount: 1,
       participants: [{ name: 'Ada', address: 'ada@example.com' }],
-      messages: [
-        message('1', 'see <img src="https://evil.example/p.png"> & reply', undefined),
-        message('2', undefined, '<p>Ok</p><input type="image" src="https://evil.example/p.png">'),
-      ],
+      messages: [message('1', bodyText, bodyHtml)],
     });
     const run = captureGetThread({ getThread });
     const result = await run({
@@ -50,11 +47,22 @@ describe('get_thread format full', () => {
       format: 'full',
       newestFirst: false,
     });
-    const text = result.content[0]?.text ?? '';
     expect(result.isError).toBeUndefined();
+    return result.content[0]?.text ?? '';
+  }
+
+  it('should return the plain part with its markup escaped', async () => {
+    const text = await fullThread('see <img src="https://evil.example/p.png"> & reply', undefined);
     expect(text).toContain('see &lt;img src="https://evil.example/p.png"&gt; &amp; reply');
+    expect(text).not.toContain('<img');
+  });
+
+  it('should return the HTML part without remote loads when there is no plain part', async () => {
+    const text = await fullThread(
+      undefined,
+      '<p>Ok</p><input type="image" src="https://evil.example/p.png">',
+    );
     expect(text).toContain('<p>Ok</p><input type="image">');
-    // The only remaining mention of the remote URL is the escaped text of the plain part.
-    expect(text).not.toMatch(/<[a-z]+[^>]*evil\.example/i);
+    expect(text).not.toContain('evil.example');
   });
 });

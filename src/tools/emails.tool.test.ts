@@ -427,17 +427,24 @@ describe('get_email format full', () => {
 });
 
 describe('get_emails format full', () => {
-  it('should return each body HTML-safe, from the plain part or the HTML part', async () => {
-    const getEmail = vi.fn(async (_account: string, emailId: string) => ({
-      ...fetchedEmail(`Note ${emailId}`),
-      bodyText: emailId === '1' ? 'a <b> & c' : '',
-      bodyHtml:
-        emailId === '2' ? '<a href="https://example.com/" ping="https://evil.example/t">x</a>' : '',
-    }));
+  async function fullBody(email: { bodyText: string; bodyHtml: string }): Promise<string> {
+    const getEmail = vi.fn(async () => ({ ...fetchedEmail('Note'), ...email }));
     const run = captureNamedHandler('get_emails', { getEmail }, false);
-    const result = await run({ account: 'box', ids: ['1', '2'], mailbox: 'INBOX', format: 'full' });
-    const text = result.content[0]?.text ?? '';
-    expect(text).toContain('a &lt;b&gt; &amp; c');
+    const result = await run({ account: 'box', ids: ['1'], mailbox: 'INBOX', format: 'full' });
+    return result.content[0]?.text ?? '';
+  }
+
+  it('should return the plain part with its markup escaped', async () => {
+    expect(await fullBody({ bodyText: 'a <b> & c', bodyHtml: '' })).toContain(
+      'a &lt;b&gt; &amp; c',
+    );
+  });
+
+  it('should return the HTML part without remote loads when there is no plain part', async () => {
+    const text = await fullBody({
+      bodyText: '',
+      bodyHtml: '<a href="https://example.com/" ping="https://evil.example/t">x</a>',
+    });
     expect(text).toContain('<a href="https://example.com/">x</a>');
     expect(text).not.toContain('evil.example');
   });
