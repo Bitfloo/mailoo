@@ -97,7 +97,12 @@ const NOT_A_SCHEME_CHARACTER = [
   '&NEWLINE;',
   '&Tab',
   '&NewLine',
+  // HTML turns a raw U+0000 in an attribute value into U+FFFD, as it does `&#0;`.
+  '\u0000',
 ];
+
+/** A reference as a test title shows it: a raw control character written out. */
+const named = (reference: string) => JSON.stringify(reference).slice(1, -1);
 
 const hrefOf = (value: string) => `<a href="${value}">x</a>`;
 const kept = (value: string) => applyBodyFormat(undefined, hrefOf(value), 'full') === hrefOf(value);
@@ -119,8 +124,11 @@ describe('href scheme reading, generated from the character-reference rules', ()
   );
   const broken = SAFE_URLS.flatMap(([scheme, rest]) =>
     NOT_A_SCHEME_CHARACTER.flatMap((reference): [string, string][] => [
-      [`${scheme} after ${reference}`, `${reference}${scheme}${rest}`],
-      [`${scheme} with ${reference} for its colon`, `${scheme.slice(0, -1)}${reference}${rest}`],
+      [`${scheme} after ${named(reference)}`, `${reference}${scheme}${rest}`],
+      [
+        `${scheme} with ${named(reference)} for its colon`,
+        `${scheme.slice(0, -1)}${reference}${rest}`,
+      ],
     ]),
   );
 
