@@ -76,6 +76,11 @@ describe('applyBodyFormat', () => {
     expect(applyBodyFormat(undefined, '<p on&#0click="alert(1)">Hi</p>', 'full')).toBe('<p>Hi</p>');
   });
 
+  it('for full format, keeps an attribute whose name holds the highest valid code point', () => {
+    const html = '<p on&#1114111click="x">Hi</p>';
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
+  });
+
   it('for full format, decodes a numeric reference that has no semicolon', () => {
     expect(applyBodyFormat(undefined, '<p on&#99lick="alert(1)">Hi</p>', 'full')).toBe('<p>Hi</p>');
     expect(applyBodyFormat(undefined, '<p/on&#99lick=alert(1)>Hi</p>', 'full')).toBe('<p>Hi</p>');
