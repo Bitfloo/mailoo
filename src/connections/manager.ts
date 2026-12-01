@@ -23,6 +23,21 @@ function certificatesRequired(verifySsl: boolean | undefined): boolean {
   return verifySsl !== false;
 }
 
+/**
+ * Largest literal, and largest line without one, imapflow will take from the server; its own
+ * defaults are 1 GiB each. A server that ignores a partial FETCH answers with the whole part or
+ * message in one literal. It stays above the largest transfer a tool accepts: 50 MiB for an
+ * attachment or message written with savePath, measured as the server stores it.
+ */
+export const IMAP_MAX_LITERAL_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Largest single response, every line and literal of it together; imapflow's default is 2 GiB,
+ * so one FETCH answer could otherwise carry dozens of maximum-size literals. imapflow asks for
+ * headroom above the literal cap so a literal at that cap still fits with its framing.
+ */
+export const IMAP_MAX_RESPONSE_BYTES = IMAP_MAX_LITERAL_BYTES + 1024 * 1024;
+
 export function buildImapFlowOptions(
   account: AccountConfig,
   extra: Record<string, unknown> = {},
@@ -48,6 +63,10 @@ export function buildImapFlowOptions(
     logger: false,
     ...(account.imap.disableImap4rev2 ? { disableIMAP4rev2: true } : {}),
     ...rest,
+    // After the caller's extras, so none of them can lift a ceiling.
+    maxLiteralSize: IMAP_MAX_LITERAL_BYTES,
+    maxLineLength: IMAP_MAX_LITERAL_BYTES,
+    maxResponseSize: IMAP_MAX_RESPONSE_BYTES,
     tls: {
       ...tlsExtras,
       rejectUnauthorized: verifyCertificates,

@@ -69,6 +69,16 @@ describe('docs/tools.md', () => {
     expect(text).toContain(`capped at **${INLINE_MAX_BYTES / 1024 / 1024} MB**`);
   });
 
+  // A 7bit, 8bit or binary attachment comes back base64-encoded: floor(cap / 4) * 3 raw bytes fit.
+  it('should state the largest raw attachment inline and with savePath', async () => {
+    const text = await docSection('`download_attachment`');
+    const fitMb = (cap: number) => (Math.floor(cap / 4) * 3) / 1024 / 1024;
+
+    expect(text).toContain(
+      `at most ${fitMb(INLINE_MAX_BYTES)} MB inline and ${fitMb(SAVE_PATH_MAX_BYTES)} MB with \`savePath\``,
+    );
+  });
+
   it('should state the size limit of an attachment written to savePath', async () => {
     const text = await docSection('`download_attachment`');
 
