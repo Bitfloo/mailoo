@@ -249,6 +249,19 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['as written', (name) => name],
     ['in upper case', (name) => name.toUpperCase()],
     ['with its first letter entity-encoded', (name) => `&#${name.codePointAt(0)};${name.slice(1)}`],
+    [
+      'with its first letter entity-encoded without a semicolon',
+      (name) => `&#${name.codePointAt(0)}${name.slice(1)}`,
+    ],
+    [
+      'with its first letter entity-encoded twice',
+      (name) => `&amp;#${name.codePointAt(0)};${name.slice(1)}`,
+    ],
+    // One decoding pass reads &amp; and then &#NNN;, so a third layer needs a second pass.
+    [
+      'with its first letter entity-encoded three times',
+      (name) => `&amp;amp;#${name.codePointAt(0)};${name.slice(1)}`,
+    ],
   ];
   it.each(
     FETCH_NAMES.flatMap((name) =>
@@ -275,6 +288,9 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['an upper-case scheme', '"HTTPS://example.com/"'],
     ['a space-padded https URL', '" https://example.com/ "'],
     ['an entity-encoded https scheme', '"&#104;ttps://example.com/"'],
+    ['an https scheme entity-encoded without a semicolon', '"&#104ttps://example.com/"'],
+    ['an https scheme entity-encoded twice', '"&amp;#104;ttps://example.com/"'],
+    ['an https scheme entity-encoded three times', '"&amp;amp;#104;ttps://example.com/"'],
   ];
   const HREF_DROPPED: [string, string][] = [
     ['a javascript URL', '"javascript:alert(1)"'],
