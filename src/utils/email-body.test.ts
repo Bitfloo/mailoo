@@ -202,6 +202,12 @@ describe('applyBodyFormat', () => {
     );
   });
 
+  it('for full format, keeps nothing when the cap is shorter than an opening entity', () => {
+    expect(applyBodyFormat('> quoted', undefined, 'full', 3)).toBe(
+      '\n\n… (11 more characters — increase maxLength to read the full body)',
+    );
+  });
+
   it('for full format, cuts the default cap before an entity, not inside one', () => {
     const plain = `a${'&'.repeat(DEFAULT_BODY_MAX_LENGTH / 5)}`;
     expect(applyBodyFormatWithDefaultCap(plain, undefined, 'full')).toBe(
@@ -237,7 +243,7 @@ describe('applyBodyFormat', () => {
     );
   });
 
-  // Every cap from 1 to past the end of a part mixing all three escaped characters.
+  // Every cap that cuts a part mixing all three escaped characters.
   const MIXED_PLAIN = 'a&<b>c&&>';
   const MIXED_ESCAPED = 'a&amp;&lt;b&gt;c&amp;&amp;&gt;';
   it.each(Array.from({ length: MIXED_ESCAPED.length - 1 }, (_, i) => i + 1))(
