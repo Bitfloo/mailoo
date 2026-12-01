@@ -827,6 +827,59 @@ describe('install count', () => {
     );
   });
 
+  // Node's fetch adds headers of its own. The README names what a server actually receives.
+  async function headersAServerReceives(): Promise<http.IncomingHttpHeaders> {
+    const { fetch } = await firstSend();
+    const init = fetch.seen[0]?.init;
+    if (!init) throw new Error('no request was made');
+    let received: http.IncomingHttpHeaders = {};
+    const server = http.createServer((req, res) => {
+      received = req.headers;
+      res.statusCode = 204;
+      res.end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    onTestFinished(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    });
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const response = await globalThis.fetch(`http://127.0.0.1:${port}/install`, {
+      ...init,
+      signal: AbortSignal.timeout(5000),
+    });
+    await response.body?.cancel();
+    return received;
+  }
+
+  it('should name in the README every header a server receives from the request', async () => {
+    const received = await headersAServerReceives();
+    const readme = await readmeInstallCount();
+    const missing = Object.entries(received)
+      .filter(([name]) => name !== 'content-type' && name !== 'user-agent')
+      .map(([name, value]) =>
+        // host and content-length depend on the port and the body, so only the name is listed.
+        (name === 'host' || name === 'content-length' ? `\`${name}\`` : `\`${name}: ${value}\``),
+      )
+      .filter((listed) => !readme.includes(listed));
+    expect(missing).toEqual([]);
+  });
+
+  it('should send no cookie or authorization header, as the README says', async () => {
+    const received = await headersAServerReceives();
+    expect({ cookie: received.cookie, authorization: received.authorization }).toEqual({
+      cookie: undefined,
+      authorization: undefined,
+    });
+    expect(await readmeInstallCount()).toContain('No cookie or authorization header is sent.');
+  });
+
   it('should say in the README which file the count creates before the request', async () => {
     expect(await readmeInstallCount()).toContain(
       `the server creates \`$XDG_STATE_HOME/mailoo/${MARKER_NAME}\` (mode \`${MODE_TEXT}\`) containing the digit \`${MARKER_DIGIT}\` and nothing else`,

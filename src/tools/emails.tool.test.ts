@@ -411,6 +411,36 @@ describe('get_email format full', () => {
     expect(body).toContain('Hi &lt;img src="https://evil.example/p.png"&gt; &amp; bye');
     expect(body).not.toContain('<img');
   });
+
+  it('should return the HTML part without remote loads inside the fence when there is no plain part', async () => {
+    const getEmail = vi.fn().mockResolvedValue({
+      ...unreadEmail(),
+      bodyText: undefined,
+      bodyHtml: '<p>Hi</p><td background="https://evil.example/bg.png">x</td>',
+    });
+    const run = captureNamedHandler('get_email', { getEmail }, true);
+    const result = await run({ account: 'box', emailId: '1', mailbox: 'INBOX', format: 'full' });
+    const body = fenced(result.content[0]?.text ?? '');
+    expect(body).toContain('<p>Hi</p><td>x</td>');
+    expect(body).not.toContain('evil.example');
+  });
+});
+
+describe('get_emails format full', () => {
+  it('should return each body HTML-safe, from the plain part or the HTML part', async () => {
+    const getEmail = vi.fn(async (_account: string, emailId: string) => ({
+      ...fetchedEmail(`Note ${emailId}`),
+      bodyText: emailId === '1' ? 'a <b> & c' : '',
+      bodyHtml:
+        emailId === '2' ? '<a href="https://example.com/" ping="https://evil.example/t">x</a>' : '',
+    }));
+    const run = captureNamedHandler('get_emails', { getEmail }, false);
+    const result = await run({ account: 'box', ids: ['1', '2'], mailbox: 'INBOX', format: 'full' });
+    const text = result.content[0]?.text ?? '';
+    expect(text).toContain('a &lt;b&gt; &amp; c');
+    expect(text).toContain('<a href="https://example.com/">x</a>');
+    expect(text).not.toContain('evil.example');
+  });
 });
 
 describe('get_emails partial failure', () => {

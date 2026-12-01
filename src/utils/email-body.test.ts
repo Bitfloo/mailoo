@@ -172,11 +172,13 @@ describe('applyBodyFormat', () => {
     );
   });
 
-  it('for text and stripped format, returns markup in the plain part as written', () => {
-    const plain = 'Ada <ada@example.com> wrote: a < b & c';
-    expect(applyBodyFormat(plain, undefined, 'text')).toBe(plain);
-    expect(applyBodyFormat(plain, undefined, 'stripped')).toBe(plain);
-  });
+  it.each(['text', 'stripped'] as const)(
+    'for %s format, returns markup in the plain part as written',
+    (format) => {
+      const plain = 'Ada <ada@example.com> wrote: a < b & c';
+      expect(applyBodyFormat(plain, undefined, format)).toBe(plain);
+    },
+  );
 
   it('for full format, keeps every character of a plain address line', () => {
     expect(applyBodyFormat('Ada <ada@example.com> wrote:\n> a < b', undefined, 'full')).toBe(

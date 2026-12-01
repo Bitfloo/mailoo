@@ -134,7 +134,7 @@ describe('applyBodyFormat', () => {
     );
   });
 
-  it('for full format, removes any formaction and a style expression', () => {
+  it('for full format, removes any formaction', () => {
     expect(
       applyBodyFormat(undefined, '<button formaction="javascript:alert(1)">go</button>', 'full'),
     ).toBe('<button>go</button>');
@@ -151,6 +151,9 @@ describe('applyBodyFormat', () => {
     expect(applyBodyFormat(undefined, '<input formaction="javascript:alert(1)">', 'full')).toBe(
       '<input>',
     );
+  });
+
+  it('for full format, removes a style expression', () => {
     expect(
       applyBodyFormat(undefined, '<p style="background:url(javascript:alert(1))">Hi</p>', 'full'),
     ).toBe('<p>Hi</p>');
@@ -196,7 +199,7 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
       '<a href="https://example.com/" ping="https://evil.example/t">x</a>',
       '<a href="https://example.com/">x</a>',
     ],
-    ['video poster', '<video poster="https://evil.example/p.png"></video>', ''],
+    ['a video tag with its poster', '<video poster="https://evil.example/p.png"></video>', ''],
     ['poster on a kept tag', '<div poster="https://evil.example/p.png">x</div>', '<div>x</div>'],
     ['srcset', '<span srcset="https://evil.example/a.png 1x">x</span>', '<span>x</span>'],
     ['lowsrc', '<input type="image" lowsrc="https://evil.example/p.png">', '<input type="image">'],
@@ -219,10 +222,10 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
       '<input type="image">',
     ],
     ['unquoted value', '<td background=https://evil.example/bg.png>x</td>', '<td>x</td>'],
+    ['background with no value', '<td background>x</td>', '<td>x</td>'],
+    ['src with no value', '<input type="image" src>', '<input type="image">'],
   ])('drops %s', (_vector, html, expected) => {
-    const body = applyBodyFormat(undefined, html, 'full');
-    expect(body).toBe(expected);
-    expect(body).not.toContain('evil.example');
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(expected);
   });
 
   it('drops an image tag, which an HTML parser reads as img', () => {
@@ -231,9 +234,19 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ).toBe('<p>Hi</p>');
   });
 
-  it('keeps attributes whose names only contain a fetching name, and text that quotes one', () => {
-    const html =
-      '<td data-src="https://example.com/a.png" title="background=https://example.com/b.png">x</td>';
+  it.each([
+    ['data-src', '<td data-src="https://example.com/a.png">x</td>'],
+    ['a title that quotes background', '<td title="background=https://example.com/b.png">x</td>'],
+    ['data-href with a relative value', '<a data-href="/local">x</a>'],
+    ['hreflang', '<a href="https://example.com/" hreflang="en">x</a>'],
+    ['an href whose https scheme is entity-encoded', '<a href="&#104;ttps://example.com/">x</a>'],
+  ])('keeps %s', (_case, html) => {
     expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
+  });
+
+  it('drops an upper-case HREF with a javascript URL', () => {
+    expect(applyBodyFormat(undefined, '<a HREF="javascript:alert(1)">x</a>', 'full')).toBe(
+      '<a>x</a>',
+    );
   });
 });
