@@ -141,25 +141,38 @@ describe('ImapService part ceilings', () => {
   describe('source fallback', () => {
     const HEADER = 'Content-Type: text/plain\r\n\r\n';
 
-    async function bodyFromSource(sourceBytes: number) {
+    async function emailFromSource(sourceBytes: number, header = HEADER) {
       client.fetchOne
         .mockResolvedValueOnce({
           uid: 11,
           envelope: { subject: 'No text leaf', from: [{ address: 'a@example.com' }] },
           flags: new Set<string>(),
-          headers: Buffer.from(HEADER),
+          headers: Buffer.from(header),
           bodyStructure: { type: 'application/octet-stream', disposition: 'attachment' },
         })
         .mockResolvedValueOnce({
           uid: 11,
-          source: Buffer.from(`${HEADER}${'a'.repeat(sourceBytes - HEADER.length)}`),
+          source: Buffer.from(`${header}${'a'.repeat(sourceBytes - header.length)}`),
         });
-      return (await service.getEmail('test', '11')).bodyText;
+      return service.getEmail('test', '11');
+    }
+
+    async function bodyFromSource(sourceBytes: number) {
+      return (await emailFromSource(sourceBytes)).bodyText;
     }
 
     it('should cut a source the server sent past 64 KiB and say so', async () => {
       expect(await bodyFromSource(FALLBACK_SOURCE_BYTES + 4 * MIB)).toBe(
         `${'a'.repeat(FALLBACK_SOURCE_BYTES - HEADER.length)}\n\n… (message source cut at 65536 bytes when downloaded)`,
+      );
+    });
+
+    it('should cut an HTML source the server sent past 64 KiB and say so', async () => {
+      const htmlHeader = 'Content-Type: text/html; charset=utf-8\r\n\r\n';
+      const { bodyHtml } = await emailFromSource(FALLBACK_SOURCE_BYTES + MIB, htmlHeader);
+
+      expect(bodyHtml).toBe(
+        `${'a'.repeat(FALLBACK_SOURCE_BYTES - htmlHeader.length)}\n\n… (message source cut at 65536 bytes when downloaded)`,
       );
     });
 
@@ -336,22 +349,33 @@ describe('ImapService part ceilings', () => {
       );
     }
 
-    it('should stop reading the attachment soon after the cap and refuse it', async () => {
+    it('should reach the service as size 0', async () => {
       const message = await parsedMessage();
-      fetchOneByUid(client, { ...message, uid: message.uid });
+
+      expect(message.bodyStructure?.childNodes?.[1]?.size).toBe(0);
+    });
+
+    async function downloadParsed() {
+      fetchOneByUid(client, { ...(await parsedMessage()), uid: 9 });
       const part = meteredPart(16 * MIB);
       client.download.mockResolvedValue({ content: part.stream });
-
       const error = await service.downloadAttachment('test', '9', 'INBOX', 'a.bin', 16).then(
         () => undefined,
-        (err: unknown) => (err instanceof Error ? err.message : err),
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
       );
+      return { error, produced: part.produced() };
+    }
 
-      expect({
-        parsedSize: message.bodyStructure?.childNodes?.[1]?.size,
-        refused: typeof error === 'string' && error.includes('is over 12 bytes'),
-        readAtMostTwoMib: part.produced() <= 2 * MIB,
-      }).toEqual({ parsedSize: 0, refused: true, readAtMostTwoMib: true });
+    it('should refuse the attachment once its bytes pass what the cap allows', async () => {
+      const { error } = await downloadParsed();
+
+      expect(error).toContain('is over 12 bytes, so its base64 form exceeds');
+    });
+
+    it('should stop reading the attachment soon after the cap', async () => {
+      const { produced } = await downloadParsed();
+
+      expect(produced).toBeLessThanOrEqual(2 * MIB);
     });
   });
 

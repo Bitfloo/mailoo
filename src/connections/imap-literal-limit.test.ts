@@ -113,6 +113,28 @@ function twoLiteralAnswer(firstBytes: number, secondBytes: number): FetchAnswer 
   };
 }
 
+/** A complete FETCH response: BODY[TEXT] as a `textBytes` literal, then BODY[1] as a `secondBytes` one. */
+function literalPairAnswer(textBytes: number, secondBytes: number): FetchAnswer {
+  return (socket, tag) => {
+    socket.write(`* 1 FETCH (UID 1 BODY[TEXT] {${textBytes}}\r\n`);
+    socket.write(Buffer.alloc(textBytes, 0x61));
+    socket.write(` BODY[1] {${secondBytes}}\r\n`);
+    socket.write(Buffer.alloc(secondBytes, 0x62));
+    socket.write(`)\r\n${tag} OK fetched\r\n`);
+  };
+}
+
+/** A complete FETCH response whose one line, CRLF included, is `lineBytes` long, with no literal. */
+function quotedLineAnswer(lineBytes: number): FetchAnswer {
+  return (socket, tag) => {
+    const head = '* 1 FETCH (UID 1 BODY[TEXT] "';
+    const tail = '")\r\n';
+    socket.write(head);
+    socket.write(Buffer.alloc(lineBytes - head.length - tail.length, 0x61));
+    socket.write(`${tail}${tag} OK fetched\r\n`);
+  };
+}
+
 function localAccount(port: number): AccountConfig {
   return {
     name: 'local',
@@ -198,6 +220,27 @@ describe('IMAP response ceilings', () => {
   // Each literal is under the literal ceiling; together they are over what one answer may hold.
   it('should refuse a second literal that takes one response past 65 MiB', async () => {
     expect(await fetchWith(twoLiteralAnswer(IMAP_MAX_LITERAL_BYTES, 2 * MIB))).toEqual({
+      connectionError: 'ResponseTooLarge',
+    });
+  });
+
+  it('should receive a line without a literal of exactly 64 MiB', async () => {
+    const head = '* 1 FETCH (UID 1 BODY[TEXT] "';
+    expect(await fetchWith(quotedLineAnswer(IMAP_MAX_LITERAL_BYTES))).toEqual({
+      length: IMAP_MAX_LITERAL_BYTES - head.length - '")\r\n'.length,
+    });
+  });
+
+  // The framing around the two literals is well under 1 KiB, so these land just under and just
+  // over the 65 MiB response ceiling.
+  it('should receive a 64 MiB literal and a second one that keeps the response under 65 MiB', async () => {
+    expect(await fetchWith(literalPairAnswer(IMAP_MAX_LITERAL_BYTES, MIB - 1024))).toEqual({
+      length: IMAP_MAX_LITERAL_BYTES,
+    });
+  });
+
+  it('should refuse a second literal that takes the response just over 65 MiB', async () => {
+    expect(await fetchWith(literalPairAnswer(IMAP_MAX_LITERAL_BYTES, MIB + 1024))).toEqual({
       connectionError: 'ResponseTooLarge',
     });
   });
