@@ -47,8 +47,9 @@ describe('get_thread format full', () => {
       format: 'full',
       newestFirst: false,
     });
-    expect(result.isError).toBeUndefined();
-    return result.content[0]?.text ?? '';
+    const text = result.content[0]?.text ?? '';
+    if (result.isError) throw new Error(`get_thread failed: ${text}`);
+    return text;
   }
 
   it('should return the plain part with its markup escaped', async () => {
