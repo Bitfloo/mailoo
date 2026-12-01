@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
+import parseImapResponse from 'imapflow/lib/handler/imap-parser';
+import { formatMessageResponse } from 'imapflow/lib/tools';
+
 import { attachmentNode, mixedStructure } from '../test-support/imap-bodystructure.js';
 import {
   createMockConnectionManager,
@@ -313,6 +316,43 @@ describe('ImapService part ceilings', () => {
           : expect(download).rejects.toThrow('base64 form exceeds'));
       },
     );
+  });
+
+  // imapflow's parser stores Number(token) || 0, so a size token that is not a number reaches
+  // the service as 0, a valid size: the download cap is then what bounds the bytes.
+  describe('a BODYSTRUCTURE size token that is not a number', () => {
+    const FETCH_LINE =
+      '* 1 FETCH (UID 9 BODYSTRUCTURE (("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 13 1 NIL NIL NIL NIL)' +
+      '("APPLICATION" "OCTET-STREAM" ("NAME" "a.bin") NIL NIL "7BIT" huge NIL ("ATTACHMENT" ("FILENAME" "a.bin")) NIL NIL)' +
+      ' "MIXED" ("BOUNDARY" "b1") NIL NIL NIL))';
+
+    /** The message imapflow's own parser and formatter build from that FETCH line. */
+    async function parsedMessage() {
+      return formatMessageResponse(
+        await parseImapResponse(FETCH_LINE),
+        {} as never,
+        undefined,
+        undefined,
+      );
+    }
+
+    it('should stop reading the attachment soon after the cap and refuse it', async () => {
+      const message = await parsedMessage();
+      fetchOneByUid(client, { ...message, uid: message.uid });
+      const part = meteredPart(16 * MIB);
+      client.download.mockResolvedValue({ content: part.stream });
+
+      const error = await service.downloadAttachment('test', '9', 'INBOX', 'a.bin', 16).then(
+        () => undefined,
+        (err: unknown) => (err instanceof Error ? err.message : err),
+      );
+
+      expect({
+        parsedSize: message.bodyStructure?.childNodes?.[1]?.size,
+        refused: typeof error === 'string' && error.includes('is over 12 bytes'),
+        readAtMostTwoMib: part.produced() <= 2 * MIB,
+      }).toEqual({ parsedSize: 0, refused: true, readAtMostTwoMib: true });
+    });
   });
 
   describe('saveEmailAttachments size', () => {
