@@ -115,12 +115,17 @@ read too, within the 32-container limit above.
   forwarded as an `.eml` file) stays an attachment. `get_email` lists it, as it
   lists any attachment, and its text is not put into the body or the preview.
 - The text of an embedded message that has a single text part is read from the
-  message as a whole: its header block, up to 64 KiB, is skipped, and the text
-  after it is cut at the same ceiling as any other text part.
-- Not read: a message that is itself a single `message/rfc822` part, a
-  `message/rfc822` whose body is another `message/rfc822`, and other `message/*`
-  parts such as `message/global` or `message/delivery-status`. Their body comes
-  from the message source, as before.
+  message as a whole. The part is fetched in a window of 64 KiB plus the text
+  ceiling (or 64 KiB plus 4096 octets for a preview). The first blank line in
+  that window ends the header block; a blank line past 64 KiB still yields the
+  body. The text after it is cut at the same ceiling as any other text part.
+  When no blank line is in the window, the text is left unread.
+- Not read by the text walk: a message that is itself a single `message/rfc822`
+  part, a `message/rfc822` whose body is another `message/rfc822`, and other
+  `message/*` parts such as `message/global` or `message/delivery-status`. The
+  source fallback that can then fill the body covers only a single-part outer
+  message. A `message/rfc822` nested in a multipart message stays unread when
+  the walk finds no text.
 
 ## Calendar and Reminders (macOS)
 

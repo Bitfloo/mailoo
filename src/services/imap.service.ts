@@ -411,8 +411,11 @@ async function downloadPart(
 }
 
 /**
- * Most bytes of an encapsulated message's header block that the text after it is still read from.
- * A header block longer than that is never one a person wrote: the text is left unread.
+ * Extra octets fetched ahead of the text (or preview) ceiling of an encapsulated
+ * message, so a long header block does not eat the text after it. The blank line
+ * that ends the headers is searched in the whole download: this many bytes plus
+ * the ceiling. A blank line past this many bytes still yields the body; when no
+ * blank line is in the window, the text is left unread.
  */
 export const EMBEDDED_HEADERS_MAX_BYTES = 64 * 1024;
 
