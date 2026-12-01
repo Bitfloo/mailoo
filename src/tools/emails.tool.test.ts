@@ -398,6 +398,58 @@ function fetchedEmail(subject: string) {
   };
 }
 
+describe('get_email format full', () => {
+  it('should return the text/plain part with its markup escaped inside the fence', async () => {
+    const getEmail = vi.fn().mockResolvedValue({
+      ...unreadEmail(),
+      bodyText: 'Hi <img src="https://evil.example/p.png"> & bye',
+      bodyHtml: '<p>Hi</p>',
+    });
+    const run = captureNamedHandler('get_email', { getEmail }, true);
+    const result = await run({ account: 'box', emailId: '1', mailbox: 'INBOX', format: 'full' });
+    const body = fenced(result.content[0]?.text ?? '');
+    expect(body).toContain('Hi &lt;img src="https://evil.example/p.png"&gt; &amp; bye');
+    expect(body).not.toContain('<img');
+  });
+
+  it('should return the HTML part without remote loads inside the fence when there is no plain part', async () => {
+    const getEmail = vi.fn().mockResolvedValue({
+      ...unreadEmail(),
+      bodyText: undefined,
+      bodyHtml: '<p>Hi</p><td background="https://evil.example/bg.png">x</td>',
+    });
+    const run = captureNamedHandler('get_email', { getEmail }, true);
+    const result = await run({ account: 'box', emailId: '1', mailbox: 'INBOX', format: 'full' });
+    const body = fenced(result.content[0]?.text ?? '');
+    expect(body).toContain('<p>Hi</p><td>x</td>');
+    expect(body).not.toContain('evil.example');
+  });
+});
+
+describe('get_emails format full', () => {
+  async function fullBody(email: { bodyText: string; bodyHtml: string }): Promise<string> {
+    const getEmail = vi.fn(async () => ({ ...fetchedEmail('Note'), ...email }));
+    const run = captureNamedHandler('get_emails', { getEmail }, false);
+    const result = await run({ account: 'box', ids: ['1'], mailbox: 'INBOX', format: 'full' });
+    return result.content[0]?.text ?? '';
+  }
+
+  it('should return the plain part with its markup escaped', async () => {
+    expect(await fullBody({ bodyText: 'a <b> & c', bodyHtml: '' })).toContain(
+      'a &lt;b&gt; &amp; c',
+    );
+  });
+
+  it('should return the HTML part without remote loads when there is no plain part', async () => {
+    const text = await fullBody({
+      bodyText: '',
+      bodyHtml: '<a href="https://example.com/" ping="https://evil.example/t">x</a>',
+    });
+    expect(text).toContain('<a href="https://example.com/">x</a>');
+    expect(text).not.toContain('evil.example');
+  });
+});
+
 describe('get_emails partial failure', () => {
   it('should return the fetched subject and the failed id without isError', async () => {
     const getEmail = vi.fn(async (_account: string, emailId: string) => {

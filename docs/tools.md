@@ -52,7 +52,8 @@ attachments that share a name are saved as `name.ext`, `name-2.ext`, and so on.
 
 Returns one message as its raw RFC 822 source (`.eml`, `message/rfc822`):
 the octets the server sends for `BODY.PEEK[]`, headers and every MIME part
-included. `get_email` with `format="full"` returns the decoded body text,
+included. `get_email` with `format="full"` returns the decoded body, made
+safe to render as HTML (see [HTML bodies](#html-bodies-get_email-get_emails-get_thread)),
 not this source. Use `export_email` to archive a message that has no PDF,
 such as a receipt sent only as the mail body.
 
@@ -74,6 +75,21 @@ server reports (`RFC822.SIZE`) is checked before the source is fetched.
 An HTML part is converted (to text, or to sanitized HTML for `format="full"`)
 from its first 2,097,152 characters only. A longer part ends with a note
 that it was cut. Use `export_email` for the complete source.
+
+`format="full"` returns a body that is safe to render as HTML, whichever part
+it comes from:
+
+- When the message has a text/plain part, that part is returned with `&`, `<`
+  and `>` written as `&amp;`, `&lt;` and `&gt;`, so markup typed into it shows
+  as text.
+- Otherwise the HTML part is returned without `script`, `style`, `iframe`,
+  `object`, `embed`, `svg`, `img`, `image`, `video`, `audio`, `form` and the
+  other tags that run code or load a resource, without `on*` event handlers or
+  `style` attributes, and without any attribute that fetches or sends to a URL
+  on its own (`src`, `srcset`, `lowsrc`, `dynsrc`, `background`, `poster`,
+  `ping`, `action`, `formaction`, `xlink:href`, `data`, `codebase`,
+  `imagesrcset`, `manifest`), whatever its value. An `href` is kept only for
+  `http:`, `https:` and `mailto:`.
 
 ## Calendar and Reminders (macOS)
 

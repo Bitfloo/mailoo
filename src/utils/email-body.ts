@@ -37,6 +37,8 @@ const DROP_TAG = new Set([
   'meta',
   'base',
   'img',
+  // An HTML parser reads <image> as <img>.
+  'image',
   'video',
   'audio',
   'source',
@@ -188,6 +190,14 @@ function sanitizeEmailHtml(html: string): string {
   return walkHtml(capped.html, 'html') + capped.note;
 }
 
+/**
+ * Escapes a text/plain part for format="full", so a client that renders the result as HTML shows
+ * the text and loads nothing. `&` first, so a written `&lt;` stays text as well.
+ */
+function escapePlainForHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 /** Removes quoted reply chains and signatures from plain text. */
 export function stripReplyChain(text: string): string {
   const lines = text.split('\n');
@@ -233,7 +243,8 @@ export const DEFAULT_BODY_MAX_LENGTH = 20_000;
 /**
  * Applies the requested body format and optional character cap.
  *
- * - full:     bodyText, else sanitized bodyHtml (skips raw MIME dumps)
+ * - full:     HTML-safe output: bodyText with `&`, `<` and `>` escaped, else sanitized bodyHtml
+ *             (skips raw MIME dumps). Either way, nothing in it runs or loads a remote resource.
  * - text:     prefers plain; uses richer HTML-derived text when the plain part is a stub
  * - stripped: like text, then removes quoted reply chains and signatures
  */
@@ -247,7 +258,8 @@ export function applyBodyFormat(
 
   if (format === 'full') {
     const plain = bodyText && !looksLikeRawMime(bodyText) ? bodyText : undefined;
-    body = plain ?? (bodyHtml !== undefined ? sanitizeEmailHtml(bodyHtml) : '(no content)');
+    if (plain !== undefined) body = escapePlainForHtml(plain);
+    else body = bodyHtml !== undefined ? sanitizeEmailHtml(bodyHtml) : '(no content)';
   } else {
     const base = preferRicherPlain(bodyText, bodyHtml) || '(no content)';
     body = format === 'stripped' ? stripReplyChain(base) : base;

@@ -34,7 +34,7 @@ export default function registerThreadTools(server: McpServer, imapService: Imap
           .enum(['full', 'text', 'stripped'])
           .default('text')
           .describe(
-            'Body format: text=plain text (strips HTML, default), full=raw, stripped=plain text without quoted replies or signatures',
+            'Body format: text=plain text (strips HTML, default), full=HTML-safe body (the plain part with & < > escaped, else the HTML part without scripts, styles, event handlers or remote loads), stripped=plain text without quoted replies or signatures',
           ),
         maxLength: z
           .number()

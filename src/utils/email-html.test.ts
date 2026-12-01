@@ -134,23 +134,19 @@ describe('applyBodyFormat', () => {
     );
   });
 
-  it('for full format, removes a javascript formaction and a style expression', () => {
-    expect(
-      applyBodyFormat(undefined, '<button formaction="javascript:alert(1)">go</button>', 'full'),
-    ).toBe('<button>go</button>');
-    expect(
-      applyBodyFormat(
-        undefined,
-        '<button FORMACTION="JAVASCRIPT:alert(1)" class="x">go</button>',
-        'full',
-      ),
-    ).toBe('<button class="x">go</button>');
-    expect(
-      applyBodyFormat(undefined, '<button formaction="https://example.com/go">go</button>', 'full'),
-    ).toBe('<button formaction="https://example.com/go">go</button>');
-    expect(applyBodyFormat(undefined, '<input formaction="javascript:alert(1)">', 'full')).toBe(
-      '<input>',
-    );
+  it.each([
+    ['<button formaction="javascript:alert(1)">go</button>', '<button>go</button>'],
+    [
+      '<button FORMACTION="JAVASCRIPT:alert(1)" class="x">go</button>',
+      '<button class="x">go</button>',
+    ],
+    ['<button formaction="https://example.com/go">go</button>', '<button>go</button>'],
+    ['<input formaction="javascript:alert(1)">', '<input>'],
+  ])('for full format, removes the formaction in %s', (html, expected) => {
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(expected);
+  });
+
+  it('for full format, removes a style expression', () => {
     expect(
       applyBodyFormat(undefined, '<p style="background:url(javascript:alert(1))">Hi</p>', 'full'),
     ).toBe('<p>Hi</p>');
@@ -172,5 +168,197 @@ describe('applyBodyFormat', () => {
     expect(applyBodyFormat(undefined, '<p class="x" style="color:red">Hi</p>', 'full')).toBe(
       '<p class="x">Hi</p>',
     );
+  });
+});
+
+describe('applyBodyFormat full format, attributes that fetch a remote resource', () => {
+  // A client that renders format="full" as HTML loads these without a click, or on a click
+  // for ping and formaction. An https value is no safer than any other here.
+  it.each([
+    [
+      'input type=image src',
+      '<input type="image" src="https://evil.example/p.png">',
+      '<input type="image">',
+    ],
+    ['td background', '<td background="https://evil.example/bg.png">x</td>', '<td>x</td>'],
+    [
+      'table background',
+      '<table background="https://evil.example/bg.png" class="t">',
+      '<table class="t">',
+    ],
+    ['body background', '<body background="https://evil.example/bg.png">', '<body>'],
+    [
+      'a ping',
+      '<a href="https://example.com/" ping="https://evil.example/t">x</a>',
+      '<a href="https://example.com/">x</a>',
+    ],
+    ['a video tag with its poster', '<video poster="https://evil.example/p.png"></video>', ''],
+    ['poster on a kept tag', '<div poster="https://evil.example/p.png">x</div>', '<div>x</div>'],
+    ['srcset', '<span srcset="https://evil.example/a.png 1x">x</span>', '<span>x</span>'],
+    ['lowsrc', '<input type="image" lowsrc="https://evil.example/p.png">', '<input type="image">'],
+    ['dynsrc', '<input type="image" dynsrc="https://evil.example/v.avi">', '<input type="image">'],
+    [
+      'https formaction',
+      '<button formaction="https://evil.example/go">go</button>',
+      '<button>go</button>',
+    ],
+    ['xlink:href', '<a xlink:href="https://evil.example/x">x</a>', '<a>x</a>'],
+    ['https action', '<isindex action="https://evil.example/q">', '<isindex>'],
+    ['object-style data', '<span data="https://evil.example/x">x</span>', '<span>x</span>'],
+    ['codebase', '<span codebase="https://evil.example/">x</span>', '<span>x</span>'],
+    ['imagesrcset', '<span imagesrcset="https://evil.example/a.png 1x">x</span>', '<span>x</span>'],
+    ['manifest', '<html manifest="https://evil.example/app.appcache">', '<html>'],
+  ])('drops %s', (_vector, html, expected) => {
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(expected);
+  });
+
+  // Every fetching name crossed with every way its value can be written: none of them may survive.
+  const FETCH_NAMES = [
+    'src',
+    'srcset',
+    'lowsrc',
+    'dynsrc',
+    'background',
+    'poster',
+    'ping',
+    'action',
+    'formaction',
+    'xlink:href',
+    'data',
+    'codebase',
+    'imagesrcset',
+    'manifest',
+  ];
+  const VALUE_FORMS: [string, string][] = [
+    ['an https URL', '="https://evil.example/a"'],
+    ['an http URL', '="http://evil.example/a"'],
+    ['a mailto URL', '="mailto:a@evil.example"'],
+    ['a javascript URL', '="javascript:alert(1)"'],
+    ['a data URL', '="data:image/png;base64,AAAA"'],
+    ['a protocol-relative URL', '="//evil.example/a"'],
+    ['a root-relative path', '="/a.png"'],
+    ['a relative path', '="a.png"'],
+    ['an empty value', '=""'],
+    ['a space-padded https URL', '=" https://evil.example/a "'],
+    ['an entity-encoded https URL', '="&#104;ttps://evil.example/a"'],
+    ['an unquoted https URL', '=https://evil.example/a'],
+    ['a single-quoted https URL', "='https://evil.example/a'"],
+    ['no value', ''],
+  ];
+  const NAME_FORMS: [string, (name: string) => string][] = [
+    ['as written', (name) => name],
+    ['in upper case', (name) => name.toUpperCase()],
+    ['with its first letter entity-encoded', (name) => `&#${name.codePointAt(0)};${name.slice(1)}`],
+    [
+      'with its first letter entity-encoded without a semicolon',
+      (name) => `&#${name.codePointAt(0)}${name.slice(1)}`,
+    ],
+    [
+      'with its first letter entity-encoded twice',
+      (name) => `&amp;#${name.codePointAt(0)};${name.slice(1)}`,
+    ],
+    // One decoding pass reads &amp; and then &#NNN;, so a third layer needs a second pass.
+    [
+      'with its first letter entity-encoded three times',
+      (name) => `&amp;amp;#${name.codePointAt(0)};${name.slice(1)}`,
+    ],
+    // Four layers take all MAX_DECODE_PASSES (3) passes.
+    [
+      'with its first letter entity-encoded four times',
+      (name) => `&amp;amp;amp;#${name.codePointAt(0)};${name.slice(1)}`,
+    ],
+  ];
+  it.each(
+    FETCH_NAMES.flatMap((name) =>
+      NAME_FORMS.flatMap(([nameForm, spell]) =>
+        VALUE_FORMS.map(([valueForm, value]) => [
+          name,
+          nameForm,
+          valueForm,
+          `${spell(name)}${value}`,
+        ]),
+      ),
+    ),
+  )('drops %s %s with %s', (_name, _nameForm, _valueForm, attribute) => {
+    expect(
+      applyBodyFormat(undefined, `<span class="k" ${attribute} title="t">x</span>`, 'full'),
+    ).toBe('<span class="k" title="t">x</span>');
+  });
+
+  // Decoding stops after MAX_DECODE_PASSES (3) passes, so a fifth layer is left as text. No HTML
+  // parser decodes references in an attribute name, so the name it leaves is not a fetching one.
+  it.each(FETCH_NAMES)('leaves %s behind five layers of encoding as written', (name) => {
+    const html = `<span class="k" &amp;amp;amp;amp;#${name.codePointAt(0)};${name.slice(1)}="https://evil.example/a" title="t">x</span>`;
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
+  });
+
+  // Each value is written with its quotes, as it appears after the equals sign.
+  const HREF_KEPT: [string, string][] = [
+    ['an https URL', '"https://example.com/"'],
+    ['an http URL', '"http://example.com/"'],
+    ['a mailto URL', '"mailto:a@example.com"'],
+    ['an upper-case scheme', '"HTTPS://example.com/"'],
+    ['a space-padded https URL', '" https://example.com/ "'],
+    ['an entity-encoded https scheme', '"&#104;ttps://example.com/"'],
+    ['an https scheme entity-encoded without a semicolon', '"&#104ttps://example.com/"'],
+    ['an https scheme entity-encoded twice', '"&amp;#104;ttps://example.com/"'],
+    ['an https scheme entity-encoded three times', '"&amp;amp;#104;ttps://example.com/"'],
+  ];
+  const HREF_DROPPED: [string, string][] = [
+    ['a javascript URL', '"javascript:alert(1)"'],
+    ['a mixed-case javascript URL', '"JaVaScRiPt:alert(1)"'],
+    [
+      'a javascript URL that names an https URL later',
+      '"javascript:location=\'https://evil.example/\'"',
+    ],
+    ['a data URL', '"data:text/html,x"'],
+    ['a vbscript URL', '"vbscript:msgbox(1)"'],
+    ['a protocol-relative URL', '"//evil.example/a"'],
+    ['a root-relative path', '"/local"'],
+    ['a relative path', '"local.html"'],
+    ['an empty value', '""'],
+  ];
+  const HREF_SPELLINGS = [
+    'href',
+    'HREF',
+    '&#104;ref',
+    '&#104ref',
+    '&amp;#104;ref',
+    '&amp;amp;#104;ref',
+    '&amp;amp;amp;#104;ref',
+  ];
+
+  it.each(HREF_SPELLINGS.flatMap((name) => HREF_KEPT.map(([form, value]) => [name, form, value])))(
+    'keeps %s with %s',
+    (name, _form, value) => {
+      const html = `<a ${name}=${value}>x</a>`;
+      expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
+    },
+  );
+
+  it.each(
+    HREF_SPELLINGS.flatMap((name) => HREF_DROPPED.map(([form, value]) => [name, form, value])),
+  )('drops %s with %s', (name, _form, value) => {
+    expect(applyBodyFormat(undefined, `<a ${name}=${value}>x</a>`, 'full')).toBe('<a>x</a>');
+  });
+
+  it('drops an image tag, which an HTML parser reads as img', () => {
+    expect(
+      applyBodyFormat(
+        undefined,
+        '<p>Hi</p><image src="https://evil.example/p.png"><p>After</p>',
+        'full',
+      ),
+    ).toBe('<p>Hi</p><p>After</p>');
+  });
+
+  it.each([
+    ['data-src', '<td data-src="https://example.com/a.png">x</td>'],
+    ['a title that quotes background', '<td title="background=https://example.com/b.png">x</td>'],
+    ['data-href with a relative value', '<a data-href="/local">x</a>'],
+    ['an href with no value', '<a href>x</a>'],
+    ['hreflang', '<a href="https://example.com/" hreflang="en">x</a>'],
+  ])('keeps %s', (_case, html) => {
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
   });
 });

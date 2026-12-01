@@ -1,5 +1,5 @@
 /**
- * Decode email HTML and drop event-handler attributes and unsafe URLs.
+ * Decode email HTML and drop event-handler, style and remote-fetch attributes and unsafe links.
  */
 
 /**
@@ -36,7 +36,14 @@ export function decodeEntities(input: string): string {
 
 const EVENT_HANDLER_NAME = /^on[a-z]+$/i;
 const STYLE_NAME = /^style$/i;
-const URL_ATTR_NAME = /^(?:href|src|action|formaction|poster|background)$/i;
+/**
+ * Attributes a renderer fetches or sends to on its own: loads without a click, and `ping` /
+ * `formaction` / `action` on one. Dropped whatever the value, since an https URL still tracks.
+ */
+const FETCH_ATTR_NAME =
+  /^(?:src|srcset|lowsrc|dynsrc|background|poster|ping|action|formaction|xlink:href|data|codebase|imagesrcset|manifest)$/i;
+/** A link the reader has to follow; kept only for these schemes. */
+const LINK_ATTR_NAME = /^href$/i;
 const SAFE_URL_VALUE = /^(?:https?:|mailto:)/i;
 
 /**
@@ -69,8 +76,9 @@ function decodeBounded(input: string): string {
 function dropAttribute(name: string, value: string | undefined): boolean {
   const decodedName = decodeBounded(name);
   if (EVENT_HANDLER_NAME.test(decodedName) || STYLE_NAME.test(decodedName)) return true;
+  if (FETCH_ATTR_NAME.test(decodedName)) return true;
   if (value === undefined) return false;
-  return URL_ATTR_NAME.test(decodedName) && !SAFE_URL_VALUE.test(decodeBounded(value).trim());
+  return LINK_ATTR_NAME.test(decodedName) && !SAFE_URL_VALUE.test(decodeBounded(value).trim());
 }
 
 interface ScannedAttribute {

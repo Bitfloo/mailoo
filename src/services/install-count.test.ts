@@ -823,7 +823,7 @@ describe('install count', () => {
     const { fetch } = await firstSend();
     const headers = fetch.seen[0]?.init.headers;
     expect(await readmeInstallCount()).toContain(
-      `Request headers are \`content-type: ${headers?.['content-type']}\` and \`user-agent: ${headers?.['user-agent']}\`.`,
+      `Mailoo sets two request headers, \`content-type: ${headers?.['content-type']}\` and \`user-agent: ${headers?.['user-agent']}\`.`,
     );
   });
 
@@ -1084,6 +1084,92 @@ describe('install count through the process environment and the global fetch', (
       });
     },
   );
+
+  // noteInstall sends through the real global fetch, which adds headers of its own. The README
+  // lists what a collector receives, so these rows read it from a loopback collector.
+  async function headersACollectorReceives(): Promise<http.IncomingHttpHeaders> {
+    let received: http.IncomingHttpHeaders | undefined;
+    const server = http.createServer((req, res) => {
+      received = req.headers;
+      res.statusCode = 204;
+      res.end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    onTestFinished(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    });
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const bound = await processBound(undefined, {
+      MAILOO_INSTALL_COUNTER_URL: `http://127.0.0.1:${port}/install`,
+    });
+    await bound.noteInstall(VERSION);
+    if (received === undefined) throw new Error('the collector received no request');
+    return received;
+  }
+
+  /** The backticked headers in the README sentence about the ones fetch adds. */
+  async function readmeGenericHeaders(): Promise<string[]> {
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+    const sentence = /Node's built-in `fetch` adds its generic ones: ([^\n]*?)\. /.exec(readme);
+    expect(sentence, 'README names the headers fetch adds').not.toBeNull();
+    return [...(sentence?.[1] ?? '').matchAll(/`([^`]+)`/g)].map((match) => match[1] ?? '');
+  }
+
+  it('should list in the README exactly the generic headers a collector receives', async () => {
+    const received = await headersACollectorReceives();
+    // host and content-length depend on the port and the body, and accept-encoding on the scheme,
+    // so the README names them only.
+    const nameOnly = new Set(['host', 'content-length', 'accept-encoding']);
+    const expected = Object.entries(received)
+      .filter(([name]) => name !== 'content-type' && name !== 'user-agent')
+      .map(([name, value]) => (nameOnly.has(name) ? name : `${name}: ${value}`));
+    expect((await readmeGenericHeaders()).sort()).toEqual(expected.sort());
+  });
+
+  // The fixture collector is http. Over https Node's fetch also offers br, which the README says.
+  it('should offer an http collector gzip and deflate', async () => {
+    const received = await headersACollectorReceives();
+    expect(received['accept-encoding']).toBe('gzip, deflate');
+  });
+
+  it('should name in the README gzip and deflate, and br over https, for accept-encoding', async () => {
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+    expect(readme).toContain('`accept-encoding` (gzip and deflate, and br as well over https)');
+  });
+
+  it('should send a collector the two headers the README says Mailoo sets', async () => {
+    const received = await headersACollectorReceives();
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+    const sentence =
+      /Mailoo sets two request headers, `content-type: ([^`]+)` and `user-agent: ([^`]+)`\./.exec(
+        readme,
+      );
+    expect(sentence, 'README names the headers Mailoo sets').not.toBeNull();
+    expect({ type: received['content-type'], agent: received['user-agent'] }).toEqual({
+      type: sentence?.[1],
+      agent: sentence?.[2],
+    });
+  });
+
+  it('should send a collector no cookie or authorization header', async () => {
+    const received = await headersACollectorReceives();
+    expect({ cookie: received.cookie, authorization: received.authorization }).toEqual({
+      cookie: undefined,
+      authorization: undefined,
+    });
+  });
+
+  it('should say in the README that no cookie or authorization header is sent', async () => {
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+    expect(readme).toContain('No cookie or authorization header is sent.');
+  });
 
   it('should not follow a redirect to a second server through the real fetch', async () => {
     const second = await loopback(204);
