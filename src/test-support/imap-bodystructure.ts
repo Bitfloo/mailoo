@@ -64,3 +64,31 @@ export function nestedInMultipart(depth: number, leaf: object): object {
   }
   return node;
 }
+
+/**
+ * `depth` multipart/mixed containers around `leaf`, as imapflow nests them, with `leaf` inside a
+ * message/rfc822 part numbered `part`: the wrapper sits `depth` levels down, its body one more.
+ */
+export function embeddedAtDepth(depth: number, part: string, body: object): object {
+  return nestedInMultipart(depth, {
+    type: 'message/rfc822',
+    part,
+    childNodes: [body],
+  });
+}
+
+/**
+ * `levels` message/rfc822 parts one inside the other, each holding a multipart/mixed whose
+ * second child is the next message, and `leaf` inside the innermost; built without recursion.
+ */
+export function forwardedChain(levels: number, leaf: object): object {
+  let node: object = leaf;
+  for (let level = 0; level < levels; level += 1) {
+    node = {
+      type: 'message/rfc822',
+      part: '1',
+      childNodes: [{ type: 'multipart/mixed', part: '1', childNodes: [node] }],
+    };
+  }
+  return { type: 'multipart/mixed', childNodes: [node] };
+}

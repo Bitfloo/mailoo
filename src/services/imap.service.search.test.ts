@@ -6,6 +6,8 @@ import {
   fetchServesRows,
   requireUidRange,
 } from '../test-support/imap-client-fake.js';
+import type { MimeSpec } from '../test-support/imap-wire-structure.js';
+import { parsedBodystructure } from '../test-support/imap-wire-structure.js';
 import ImapService from './imap.service.js';
 
 /** A row of the ENVELOPE FETCH; a message without a Date header has no envelope date. */
@@ -634,6 +636,63 @@ describe('ImapService', () => {
         });
       },
     );
+
+    // A message that is only a forwarded one has the forwarded text for its preview. Its section is
+    // the whole forwarded message, which is cut at the header block and decoded by the encoding the
+    // forwarded message states. The headers get a window of their own ahead of the 4096 octets.
+    const forwarded = (disposition?: 'inline' | 'attachment'): MimeSpec => ({
+      type: 'multipart/mixed',
+      parts: [
+        {
+          type: 'message/rfc822',
+          disposition,
+          body: { type: 'text/plain', charset: 'utf-8', encoding: 'quoted-printable' },
+        },
+      ],
+    });
+    const FORWARDED_SECTION =
+      'From: a@example.com\r\nSubject: Original\r\n\r\nZa=C5=BC=C3=B3=C5=82=C4=87';
+
+    it.each(listers)(
+      'should preview the text of a message inside a message in %s',
+      async (_name, list) => {
+        listPage(await parsedBodystructure(forwarded()));
+        const { asked } = serveSections({ 1: { 1: FORWARDED_SECTION } });
+
+        expect(await previewsById(list)).toEqual({ 1: 'Zażółć' });
+        expect(asked).toEqual([{ key: '1', start: 0, maxLength: 65_536 + 4096 }]);
+      },
+    );
+
+    it('should preview a long forwarded header block and the text after it', async () => {
+      listPage(await parsedBodystructure(forwarded()));
+      const headers = `X-Trace: ${'t'.repeat(60_000)}\r\n\r\n`;
+      serveSections({ 1: { 1: `${headers}Za=C5=BC=C3=B3=C5=82=C4=87` } });
+
+      expect(await previewsById()).toEqual({ 1: 'Zażółć' });
+    });
+
+    it('should give a message of its own part 1 a window of its own beside plain part 1 mail', async () => {
+      listPage(await parsedBodystructure(forwarded()), alternative);
+      const { asked } = serveSections({
+        1: { 1: FORWARDED_SECTION },
+        2: { 1: BASE64_UTF8 },
+      });
+
+      expect(await previewsById()).toEqual({ 1: 'Zażółć', 2: POLISH });
+      expect(asked.map((section) => [section.key, section.maxLength])).toEqual([
+        ['1', 65_536 + 4096],
+        ['1', 4096],
+      ]);
+    });
+
+    it('should list an attachment message/rfc822 without a preview from its body', async () => {
+      listPage(await parsedBodystructure(forwarded('attachment')));
+      const { asked } = serveSections({ 1: { 1: FORWARDED_SECTION, TEXT: 'Raw' } });
+
+      expect(await previewsById()).toEqual({ 1: undefined });
+      expect(asked).toEqual([]);
+    });
 
     it('should preview HTML-only mail as text', async () => {
       listPage(htmlSinglePart);

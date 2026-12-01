@@ -25,7 +25,7 @@ const ONE_PASS: [string, Spell][] = [
   ['upper-case hex references', (char) => `&#X${hex(char).toUpperCase()};`],
   ['hex references without a semicolon', (char) => `&#x${hex(char)}`],
   ['hex references with leading zeros', (char) => `&#x${'0'.repeat(20)}${hex(char)};`],
-  ['named references where HTML has one', (char) => NAMED[char] ?? char],
+  ['named references where HTML has one, else the character', (char) => NAMED[char] ?? char],
 ];
 
 // The rest of each URL starts with a character that cannot extend a reference without a
@@ -163,10 +163,10 @@ describe('href scheme reading, generated from the character-reference rules', ()
   // A raw U+0000 after a valid scheme does not change the scheme. The value is emitted as written,
   // including the NUL, which is what the reader sees.
   const nulAfterPrefix: [string, string][] = [
-    ['https: with a raw null after the path', 'https://example.com/\0a'],
-    ['http: with a raw null after the path', 'http://example.com/\0a'],
-    ['mailto: with a raw null after the local part', 'mailto:user\0@example.com'],
-    ['HtTpS: with a raw null after the path', 'HtTpS://example.com/\0a'],
+    ['https: with a raw null inside the path', 'https://example.com/\0a'],
+    ['http: with a raw null inside the path', 'http://example.com/\0a'],
+    ['mailto: with a raw null inside the local part', 'mailto:user\0@example.com'],
+    ['HtTpS: with a raw null inside the path', 'HtTpS://example.com/\0a'],
   ];
 
   it.each([...safe, ...nulAfterPrefix])('keeps %s', (_form, value) => {

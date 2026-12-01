@@ -266,6 +266,12 @@ export interface TextMimeParts {
 interface TextMimeLeaf {
   part: string;
   node: Record<string, unknown>;
+  /**
+   * `part` is a message/rfc822 part whose body is this one text part. Its section is the whole
+   * encapsulated message, header block first, which is not decoded: the reader cuts the headers
+   * off and decodes the rest by `node`.
+   */
+  wholeMessage?: true;
 }
 
 interface TextMimeLeaves {
@@ -273,16 +279,42 @@ interface TextMimeLeaves {
   html?: TextMimeLeaf;
 }
 
+/** A message/rfc822 part the body walk passed, to be read when the enclosing message has no text. */
+interface EmbeddedMessage {
+  part: string;
+  body: Record<string, unknown>;
+  depth: number;
+}
+
 /**
  * The leaves findTextMimeParts names, with their bodyStructure nodes: a listing preview is
- * decoded by the encoding and charset of the node its part was fetched from.
+ * decoded by the encoding and charset of the node its part was fetched from. Attachments and
+ * message/* parts are not text of this message; each message/rfc822 that is not an attachment is
+ * added to `embedded` for findTextMimeLeaves to fall back on.
  */
-function findTextMimeLeaves(bodyStructure: unknown, partPath = '', depth = 0): TextMimeLeaves {
+function collectTextMimeLeaves(
+  bodyStructure: unknown,
+  partPath: string,
+  depth: number,
+  embedded: EmbeddedMessage[],
+): TextMimeLeaves {
   if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return {};
   const bs = bodyStructure as Record<string, unknown>;
   const mime = mimeTypeOf(bs);
   if (bs.disposition === 'attachment') return {};
-  if (mime === 'message/rfc822' || mime.startsWith('message/')) return {};
+  if (mime.startsWith('message/')) {
+    const [body] = Array.isArray(bs.childNodes) ? bs.childNodes : [];
+    // imapflow numbers the body of a root message/rfc822 as if it were the message itself.
+    if (
+      mime === 'message/rfc822' &&
+      typeof bs.part === 'string' &&
+      body &&
+      typeof body === 'object'
+    ) {
+      embedded.push({ part: bs.part, body: body as Record<string, unknown>, depth });
+    }
+    return {};
+  }
 
   const currentPart = (typeof bs.part === 'string' && bs.part ? bs.part : partPath) || '1';
   const here: TextMimeLeaves = {};
@@ -296,7 +328,7 @@ function findTextMimeLeaves(bodyStructure: unknown, partPath = '', depth = 0): T
     const childPart =
       (typeof childRecord?.part === 'string' && childRecord.part) ||
       (currentPart && currentPart !== '1' ? `${currentPart}.${i + 1}` : String(i + 1));
-    const nested = findTextMimeLeaves(child, childPart, depth + 1);
+    const nested = collectTextMimeLeaves(child, childPart, depth + 1, embedded);
     return {
       plain: acc.plain ?? nested.plain,
       html: acc.html ?? nested.html,
@@ -304,9 +336,38 @@ function findTextMimeLeaves(bodyStructure: unknown, partPath = '', depth = 0): T
   }, here);
 }
 
+/** The leaf for the text of a message/rfc822 part whose body is that one text part. */
+function wholeMessageLeaf(part: string, leaf: TextMimeLeaf | undefined): TextMimeLeaf | undefined {
+  return leaf && { ...leaf, part, wholeMessage: true };
+}
+
 /**
- * Walk ImapFlow bodyStructure and return the first non-attachment text/plain
- * and text/html leaf part numbers. Skips message/rfc822 subtrees.
+ * What the walk names for a message: its own text, else the text of the first message inside it.
+ *
+ * imapflow numbers the body of an encapsulated multipart message as RFC 3501 does (2.1, 2.2). It
+ * gives a single-part body the number of its wrapper, whose section is the whole encapsulated
+ * message with its headers, so that is a leaf of its own kind. A body that is itself
+ * message/rfc822 shares the number too and is left unread.
+ */
+function findTextMimeLeaves(bodyStructure: unknown, partPath = '', depth = 0): TextMimeLeaves {
+  const embedded: EmbeddedMessage[] = [];
+  const own = collectTextMimeLeaves(bodyStructure, partPath, depth, embedded);
+  if (own.plain || own.html) return own;
+  // Never plain from one message and html from another: the first embedded message with text wins.
+  return embedded.reduce<TextMimeLeaves>((found, { part, body, depth: at }) => {
+    if (found.plain || found.html) return found;
+    const mime = mimeTypeOf(body);
+    if (mime.startsWith('multipart/')) return findTextMimeLeaves(body, part, at + 1);
+    if (!mime.startsWith('text/')) return found;
+    const { plain, html } = findTextMimeLeaves(body, part, at + 1);
+    return { plain: wholeMessageLeaf(part, plain), html: wholeMessageLeaf(part, html) };
+  }, {});
+}
+
+/**
+ * Walk ImapFlow bodyStructure and return the first non-attachment text/plain and text/html leaf
+ * part numbers. A message/rfc822 part is read only when the message has no text of its own, and
+ * one that is an attachment is never read.
  */
 export function findTextMimeParts(bodyStructure: unknown): TextMimeParts {
   const { plain, html } = findTextMimeLeaves(bodyStructure);
@@ -350,6 +411,35 @@ async function downloadPart(
 }
 
 /**
+ * Most bytes of an encapsulated message's header block that the text after it is still read from.
+ * A header block longer than that is never one a person wrote: the text is left unread.
+ */
+export const EMBEDDED_HEADERS_MAX_BYTES = 64 * 1024;
+
+/** The octets after the header block of a message, or undefined when no blank line ends it. */
+function messageBody(message: Buffer): Buffer | undefined {
+  // No header at all: the message starts with the blank line.
+  if (message[0] === 0x0a) return message.subarray(1);
+  if (message[0] === 0x0d && message[1] === 0x0a) return message.subarray(2);
+  const ends = [
+    { at: message.indexOf('\r\n\r\n'), length: 4 },
+    { at: message.indexOf('\n\n'), length: 2 },
+  ].filter(({ at }) => at >= 0);
+  const [first] = ends.sort((x, y) => x.at - y.at);
+  return first && message.subarray(first.at + first.length);
+}
+
+/** A text leaf's octets as text, by the transfer encoding and charset its bodyStructure node gives. */
+function decodeLeafText(octets: Buffer, leaf: TextMimeLeaf): string {
+  const { encoding, parameters } = leaf.node;
+  return decodePartPrefix(
+    octets,
+    typeof encoding === 'string' ? encoding : undefined,
+    (parameters as Record<string, string> | undefined)?.charset,
+  );
+}
+
+/**
  * Bytes of a text part get_email, get_thread and the arrival hooks read. The HTML conversion
  * stops at MAX_HTML_INPUT_CHARS characters; UTF-8 takes at most 4 bytes for one, so the text
  * that conversion would use always fits, and the cut there stays the one a reader sees.
@@ -360,14 +450,24 @@ export const TEXT_PART_TRUNCATED_NOTE = `\n\n… (text part cut at ${TEXT_PART_M
 async function downloadMimePart(
   client: ImapFlow,
   uid: number,
-  part: string,
+  leaf: TextMimeLeaf,
 ): Promise<string | undefined> {
   try {
-    const downloaded = await downloadPart(client, String(uid), part, TEXT_PART_MAX_BYTES);
+    const { wholeMessage } = leaf;
+    const downloaded = await downloadPart(
+      client,
+      String(uid),
+      leaf.part,
+      wholeMessage ? EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES : TEXT_PART_MAX_BYTES,
+    );
     if (!downloaded) return undefined;
-    const text = downloaded.content.toString('utf-8');
+    const octets = wholeMessage ? messageBody(downloaded.content) : downloaded.content;
+    if (!octets) return undefined;
+    const cut = downloaded.truncated || octets.length > TEXT_PART_MAX_BYTES;
+    const kept = octets.subarray(0, TEXT_PART_MAX_BYTES);
+    const text = wholeMessage ? decodeLeafText(kept, leaf) : kept.toString('utf-8');
     if (looksLikeRawMime(text)) return undefined;
-    return downloaded.truncated ? `${text}${TEXT_PART_TRUNCATED_NOTE}` : text;
+    return cut ? `${text}${TEXT_PART_TRUNCATED_NOTE}` : text;
   } catch {
     return undefined;
   }
@@ -585,20 +685,25 @@ function cleanPreviewCandidate(raw: string): string | undefined {
 
 /** The preview of one listed message from the octets its section FETCH returned. */
 function previewOf(octets: Buffer, leaf: TextMimeLeaf): string | undefined {
-  const { encoding, parameters } = leaf.node;
-  return cleanPreviewCandidate(
-    decodePartPrefix(
-      // A server that ignores the partial FETCH sends the whole part; only the prefix is read.
-      octets.subarray(0, PREVIEW_PART_MAX_BYTES),
-      typeof encoding === 'string' ? encoding : undefined,
-      (parameters as Record<string, string> | undefined)?.charset,
-    ),
-  );
+  // A server that ignores the partial FETCH sends the whole part; only the prefix is read.
+  const body = leaf.wholeMessage ? messageBody(octets) : octets;
+  if (!body) return undefined;
+  return cleanPreviewCandidate(decodeLeafText(body.subarray(0, PREVIEW_PART_MAX_BYTES), leaf));
+}
+
+/** One section of listed messages, fetched with one FETCH. */
+interface PreviewSection {
+  section: string;
+  maxLength: number;
+  leaves: Map<number, TextMimeLeaf>;
 }
 
 /**
  * Previews of listed messages by UID. Each text section the page uses is fetched once for all
  * its messages, cut at PREVIEW_PART_MAX_BYTES, so a page of single-part mail costs one FETCH.
+ * A message whose text is the body of an encapsulated message is fetched whole, headers
+ * included, so its window starts with room for them. Part 2 of one message is not part 2 of
+ * another then, so those are sections of their own.
  * The answers are read one message at a time, as imapflow's fetch() hands them over, so an
  * oversized answer is dropped before the next one arrives.
  */
@@ -606,24 +711,29 @@ async function fetchPreviews(
   client: ImapFlow,
   rows: FetchMessageObject[],
 ): Promise<Map<number, string>> {
-  const sections = new Map<string, Map<number, TextMimeLeaf>>();
+  const sections = new Map<string, PreviewSection>();
   rows.forEach((row) => {
     const { plain, html } = findTextMimeLeaves(row.bodyStructure);
     const leaf = plain ?? html;
     if (!leaf) return;
     // A single-part body is fetched as TEXT, as imapflow's download() fetches it.
     const section = row.bodyStructure?.childNodes ? leaf.part : 'TEXT';
-    const leaves = sections.get(section) ?? new Map<number, TextMimeLeaf>();
-    sections.set(section, leaves.set(row.uid, leaf));
+    const maxLength = leaf.wholeMessage
+      ? EMBEDDED_HEADERS_MAX_BYTES + PREVIEW_PART_MAX_BYTES
+      : PREVIEW_PART_MAX_BYTES;
+    const key = `${maxLength}:${section}`;
+    const entry = sections.get(key) ?? { section, maxLength, leaves: new Map() };
+    sections.set(key, entry);
+    entry.leaves.set(row.uid, leaf);
   });
 
   const previews = new Map<number, string>();
   /* eslint-disable no-await-in-loop, no-restricted-syntax -- one FETCH at a time per connection */
-  for (const [section, leaves] of sections) {
+  for (const { section, maxLength, leaves } of sections.values()) {
     try {
       for await (const { uid, bodyParts } of client.fetch(
         [...leaves.keys()].join(','),
-        { uid: true, bodyParts: [{ key: section, start: 0, maxLength: PREVIEW_PART_MAX_BYTES }] },
+        { uid: true, bodyParts: [{ key: section, start: 0, maxLength }] },
         { uid: true },
       )) {
         const leaf = leaves.get(uid);
@@ -744,7 +854,7 @@ async function messageToEmail(
     }
   }
 
-  const parts = findTextMimeParts(msg.bodyStructure);
+  const parts = findTextMimeLeaves(msg.bodyStructure);
   if (parts.plain) {
     const plain = await downloadMimePart(client, uid, parts.plain);
     if (plain !== undefined) bodyText = plain;
@@ -1785,7 +1895,7 @@ export default class ImapService {
       const msg = await client.fetchOne(uidText, { uid: true, bodyStructure: true }, { uid: true });
       if (!msg) return '';
       const raw = msg as unknown as Record<string, unknown>;
-      const parts = findTextMimeParts(raw.bodyStructure);
+      const parts = findTextMimeLeaves(raw.bodyStructure);
       let bodyText: string | undefined;
       let bodyHtml: string | undefined;
       if (parts.plain) bodyText = await downloadMimePart(client, uid, parts.plain);

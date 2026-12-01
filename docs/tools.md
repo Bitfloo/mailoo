@@ -100,6 +100,28 @@ The search for body, attachment and calendar parts goes at most 32 multipart
 containers deep. Parts nested deeper are ignored, and the body is then read
 from the message source.
 
+## Forwarded and embedded messages (`get_email`, `get_emails`, `get_thread`, previews)
+
+A message whose text is only in a `message/rfc822` part, such as a forwarded
+message sent inline, gets the text of the message inside it as its body and
+its `list_emails` / `search_emails` preview. Messages inside messages are
+read too, within the 32-container limit above.
+
+- The enclosing message's own text part always wins. The embedded message is
+  read only when the enclosing one has no text/plain and no text/html part, and
+  the first embedded message that has any text supplies both, so a body is
+  never plain text from one message and HTML from another.
+- A `message/rfc822` part with `Content-Disposition: attachment` (a message
+  forwarded as an `.eml` file) stays an attachment. `get_email` lists it, as it
+  lists any attachment, and its text is not put into the body or the preview.
+- The text of an embedded message that has a single text part is read from the
+  message as a whole: its header block, up to 64 KiB, is skipped, and the text
+  after it is cut at the same ceiling as any other text part.
+- Not read: a message that is itself a single `message/rfc822` part, a
+  `message/rfc822` whose body is another `message/rfc822`, and other `message/*`
+  parts such as `message/global` or `message/delivery-status`. Their body comes
+  from the message source, as before.
+
 ## Calendar and Reminders (macOS)
 
 `list_calendars`, `list_events` and `list_reminders` return an error when
