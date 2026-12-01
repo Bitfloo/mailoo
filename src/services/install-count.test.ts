@@ -1141,6 +1141,20 @@ describe('install count through the process environment and the global fetch', (
     expect(readme).toContain('`accept-encoding` (gzip and deflate, and br as well over https)');
   });
 
+  it('should send a collector the two headers the README says Mailoo sets', async () => {
+    const received = await headersACollectorReceives();
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+    const sentence =
+      /Mailoo sets two request headers, `content-type: ([^`]+)` and `user-agent: ([^`]+)`\./.exec(
+        readme,
+      );
+    expect(sentence, 'README names the headers Mailoo sets').not.toBeNull();
+    expect({ type: received['content-type'], agent: received['user-agent'] }).toEqual({
+      type: sentence?.[1],
+      agent: sentence?.[2],
+    });
+  });
+
   it('should send a collector no cookie or authorization header', async () => {
     const received = await headersACollectorReceives();
     expect({ cookie: received.cookie, authorization: received.authorization }).toEqual({

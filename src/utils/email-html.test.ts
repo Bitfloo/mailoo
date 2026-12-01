@@ -134,23 +134,16 @@ describe('applyBodyFormat', () => {
     );
   });
 
-  it('for full format, removes any formaction', () => {
-    expect(
-      applyBodyFormat(undefined, '<button formaction="javascript:alert(1)">go</button>', 'full'),
-    ).toBe('<button>go</button>');
-    expect(
-      applyBodyFormat(
-        undefined,
-        '<button FORMACTION="JAVASCRIPT:alert(1)" class="x">go</button>',
-        'full',
-      ),
-    ).toBe('<button class="x">go</button>');
-    expect(
-      applyBodyFormat(undefined, '<button formaction="https://example.com/go">go</button>', 'full'),
-    ).toBe('<button>go</button>');
-    expect(applyBodyFormat(undefined, '<input formaction="javascript:alert(1)">', 'full')).toBe(
-      '<input>',
-    );
+  it.each([
+    ['<button formaction="javascript:alert(1)">go</button>', '<button>go</button>'],
+    [
+      '<button FORMACTION="JAVASCRIPT:alert(1)" class="x">go</button>',
+      '<button class="x">go</button>',
+    ],
+    ['<button formaction="https://example.com/go">go</button>', '<button>go</button>'],
+    ['<input formaction="javascript:alert(1)">', '<input>'],
+  ])('for full format, removes the formaction in %s', (html, expected) => {
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(expected);
   });
 
   it('for full format, removes a style expression', () => {
@@ -223,6 +216,8 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ],
     ['unquoted value', '<td background=https://evil.example/bg.png>x</td>', '<td>x</td>'],
     ['background with no value', '<td background>x</td>', '<td>x</td>'],
+    ['protocol-relative background', '<td background="//evil.example/bg.png">x</td>', '<td>x</td>'],
+    ['relative srcset', '<span srcset="/a.png 1x">x</span>', '<span>x</span>'],
     ['src with no value', '<input type="image" src>', '<input type="image">'],
   ])('drops %s', (_vector, html, expected) => {
     expect(applyBodyFormat(undefined, html, 'full')).toBe(expected);
@@ -230,8 +225,12 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
 
   it('drops an image tag, which an HTML parser reads as img', () => {
     expect(
-      applyBodyFormat(undefined, '<p>Hi</p><image src="https://evil.example/p.png">', 'full'),
-    ).toBe('<p>Hi</p>');
+      applyBodyFormat(
+        undefined,
+        '<p>Hi</p><image src="https://evil.example/p.png"><p>After</p>',
+        'full',
+      ),
+    ).toBe('<p>Hi</p><p>After</p>');
   });
 
   it.each([
@@ -239,6 +238,7 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['a title that quotes background', '<td title="background=https://example.com/b.png">x</td>'],
     ['data-href with a relative value', '<a data-href="/local">x</a>'],
     ['an href with no value', '<a href>x</a>'],
+    ['an https href padded with spaces', '<a href=" https://example.com/ ">x</a>'],
     ['hreflang', '<a href="https://example.com/" hreflang="en">x</a>'],
     ['an href whose https scheme is entity-encoded', '<a href="&#104;ttps://example.com/">x</a>'],
   ])('keeps %s', (_case, html) => {
