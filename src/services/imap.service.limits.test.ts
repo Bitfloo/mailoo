@@ -204,7 +204,8 @@ describe('ImapService part ceilings', () => {
         'should read the text when the blank line sits past 64 KiB but inside the window in %s',
         async (_name, read) => {
           await forwardedMessage();
-          const longHeaders = `X-Spam: ${'h'.repeat(EMBEDDED_HEADERS_MAX_BYTES + 1000)}\r\n\r\n`;
+          // Past 64 KiB + 4096, so a search capped at the preview window would miss this blank line.
+          const longHeaders = `X-Spam: ${'h'.repeat(EMBEDDED_HEADERS_MAX_BYTES + 8192)}\r\n\r\n`;
           client.download.mockResolvedValue({
             content: section(longHeaders, Readable.from([Buffer.from('hello')])),
           });
