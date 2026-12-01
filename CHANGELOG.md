@@ -10,6 +10,25 @@ it starts a new minor or major line.
 Mailoo is a fork of [email-mcp](https://github.com/codefuturist/email-mcp);
 its history before the fork is at the end of this file.
 
+## Unreleased
+#### ⚠️ Behaviour changes
+
+- `get_email`, `get_emails` and `get_thread` with `format="full"` now return a
+  body that is safe to render as HTML. A text/plain part comes back with `&`,
+  `<` and `>` escaped as `&amp;`, `&lt;` and `&gt;`; before, it was returned as
+  written. In an HTML part, attributes that fetch or send to a URL on their own
+  (`src`, `srcset`, `lowsrc`, `dynsrc`, `background`, `poster`, `ping`,
+  `action`, `formaction`, `xlink:href`, `data`, `codebase`, `imagesrcset`,
+  `manifest`) are removed on every tag whatever the URL, and an `<image>` tag
+  is removed like `<img>`. Before, an `https` value was kept for `src`,
+  `background`, `poster`, `action` and `formaction`, and the others were kept
+  as written. If you read the `full` body as plain text, decode those three
+  entities. The default `text` and the `stripped` format are unchanged.
+
+#### 🔒 Security
+- Remote images and tracking pings in a mail body no longer reach a client
+  that renders `format="full"` as HTML.
+
 - - -
 ## [v0.3.6](https://github.com/bitfloo/mailoo/compare/v0.3.5..v0.3.6) - 2026-11-24
 #### 🐛 Bug Fixes
