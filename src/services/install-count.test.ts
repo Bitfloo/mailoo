@@ -861,12 +861,11 @@ describe('install count', () => {
   it('should name in the README every header a server receives from the request', async () => {
     const received = await headersAServerReceives();
     const readme = await readmeInstallCount();
+    // host and content-length depend on the port and the body, so only the name is listed.
+    const nameOnly = new Set(['host', 'content-length']);
     const missing = Object.entries(received)
       .filter(([name]) => name !== 'content-type' && name !== 'user-agent')
-      .map(([name, value]) =>
-        // host and content-length depend on the port and the body, so only the name is listed.
-        (name === 'host' || name === 'content-length' ? `\`${name}\`` : `\`${name}: ${value}\``),
-      )
+      .map(([name, value]) => (nameOnly.has(name) ? `\`${name}\`` : `\`${name}: ${value}\``))
       .filter((listed) => !readme.includes(listed));
     expect(missing).toEqual([]);
   });
