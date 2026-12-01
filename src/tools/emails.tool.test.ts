@@ -398,6 +398,21 @@ function fetchedEmail(subject: string) {
   };
 }
 
+describe('get_email format full', () => {
+  it('should return the text/plain part with its markup escaped inside the fence', async () => {
+    const getEmail = vi.fn().mockResolvedValue({
+      ...unreadEmail(),
+      bodyText: 'Hi <img src="https://evil.example/p.png"> & bye',
+      bodyHtml: '<p>Hi</p>',
+    });
+    const run = captureNamedHandler('get_email', { getEmail }, true);
+    const result = await run({ account: 'box', emailId: '1', mailbox: 'INBOX', format: 'full' });
+    const body = fenced(result.content[0]?.text ?? '');
+    expect(body).toContain('Hi &lt;img src="https://evil.example/p.png"&gt; &amp; bye');
+    expect(body).not.toContain('<img');
+  });
+});
+
 describe('get_emails partial failure', () => {
   it('should return the fetched subject and the failed id without isError', async () => {
     const getEmail = vi.fn(async (_account: string, emailId: string) => {

@@ -158,6 +158,26 @@ describe('applyBodyFormat', () => {
     expect(applyBodyFormat(mimeBoundaryDump, html, 'full')).toBe(html);
   });
 
+  // A client that renders format="full" as HTML must not load or run markup typed into a plain part.
+  it('for full format, escapes markup in the text/plain part it returns', () => {
+    const plain = '<script>alert(1)</script><img src="https://evil.example/p.png">';
+    expect(applyBodyFormat(plain, '<p>Safe</p>', 'full')).toBe(
+      '&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src="https://evil.example/p.png"&gt;',
+    );
+  });
+
+  it('for full format, escapes an ampersand so encoded markup in the plain part stays text', () => {
+    expect(applyBodyFormat('&lt;img src=x&gt; Tom & Jerry', undefined, 'full')).toBe(
+      '&amp;lt;img src=x&amp;gt; Tom &amp; Jerry',
+    );
+  });
+
+  it('for full format, keeps every character of a plain address line', () => {
+    expect(applyBodyFormat('Ada <ada@example.com> wrote:\n> a < b', undefined, 'full')).toBe(
+      'Ada &lt;ada@example.com&gt; wrote:\n&gt; a &lt; b',
+    );
+  });
+
   it('for full format, keeps a text/plain body that quotes Original Message', () => {
     const body = 'See below.\n\n-----Original Message-----\nFrom: Alice\nCan we meet?';
     expect(applyBodyFormat(body, undefined, 'full')).toBe(body);

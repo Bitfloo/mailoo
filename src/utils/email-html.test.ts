@@ -134,7 +134,7 @@ describe('applyBodyFormat', () => {
     );
   });
 
-  it('for full format, removes a javascript formaction and a style expression', () => {
+  it('for full format, removes any formaction and a style expression', () => {
     expect(
       applyBodyFormat(undefined, '<button formaction="javascript:alert(1)">go</button>', 'full'),
     ).toBe('<button>go</button>');
@@ -147,7 +147,7 @@ describe('applyBodyFormat', () => {
     ).toBe('<button class="x">go</button>');
     expect(
       applyBodyFormat(undefined, '<button formaction="https://example.com/go">go</button>', 'full'),
-    ).toBe('<button formaction="https://example.com/go">go</button>');
+    ).toBe('<button>go</button>');
     expect(applyBodyFormat(undefined, '<input formaction="javascript:alert(1)">', 'full')).toBe(
       '<input>',
     );
@@ -172,5 +172,68 @@ describe('applyBodyFormat', () => {
     expect(applyBodyFormat(undefined, '<p class="x" style="color:red">Hi</p>', 'full')).toBe(
       '<p class="x">Hi</p>',
     );
+  });
+});
+
+describe('applyBodyFormat full format, attributes that fetch a remote resource', () => {
+  // A client that renders format="full" as HTML loads these without a click, or on a click
+  // for ping and formaction. An https value is no safer than any other here.
+  it.each([
+    [
+      'input type=image src',
+      '<input type="image" src="https://evil.example/p.png">',
+      '<input type="image">',
+    ],
+    ['td background', '<td background="https://evil.example/bg.png">x</td>', '<td>x</td>'],
+    [
+      'table background',
+      '<table background="https://evil.example/bg.png" class="t">',
+      '<table class="t">',
+    ],
+    ['body background', '<body background="https://evil.example/bg.png">', '<body>'],
+    [
+      'a ping',
+      '<a href="https://example.com/" ping="https://evil.example/t">x</a>',
+      '<a href="https://example.com/">x</a>',
+    ],
+    ['video poster', '<video poster="https://evil.example/p.png"></video>', ''],
+    ['poster on a kept tag', '<div poster="https://evil.example/p.png">x</div>', '<div>x</div>'],
+    ['srcset', '<span srcset="https://evil.example/a.png 1x">x</span>', '<span>x</span>'],
+    ['lowsrc', '<input type="image" lowsrc="https://evil.example/p.png">', '<input type="image">'],
+    ['dynsrc', '<input type="image" dynsrc="https://evil.example/v.avi">', '<input type="image">'],
+    [
+      'https formaction',
+      '<button formaction="https://evil.example/go">go</button>',
+      '<button>go</button>',
+    ],
+    ['xlink:href', '<a xlink:href="https://evil.example/x">x</a>', '<a>x</a>'],
+    ['https action', '<isindex action="https://evil.example/q">', '<isindex>'],
+    ['object-style data', '<span data="https://evil.example/x">x</span>', '<span>x</span>'],
+    ['codebase', '<span codebase="https://evil.example/">x</span>', '<span>x</span>'],
+    ['imagesrcset', '<span imagesrcset="https://evil.example/a.png 1x">x</span>', '<span>x</span>'],
+    ['manifest', '<html manifest="https://evil.example/app.appcache">', '<html>'],
+    ['upper-case name', '<td BACKGROUND="https://evil.example/bg.png">x</td>', '<td>x</td>'],
+    [
+      'entity-encoded name',
+      '<input type="image" s&#114;c="https://evil.example/p.png">',
+      '<input type="image">',
+    ],
+    ['unquoted value', '<td background=https://evil.example/bg.png>x</td>', '<td>x</td>'],
+  ])('drops %s', (_vector, html, expected) => {
+    const body = applyBodyFormat(undefined, html, 'full');
+    expect(body).toBe(expected);
+    expect(body).not.toContain('evil.example');
+  });
+
+  it('drops an image tag, which an HTML parser reads as img', () => {
+    expect(
+      applyBodyFormat(undefined, '<p>Hi</p><image src="https://evil.example/p.png">', 'full'),
+    ).toBe('<p>Hi</p>');
+  });
+
+  it('keeps attributes whose names only contain a fetching name, and text that quotes one', () => {
+    const html =
+      '<td data-src="https://example.com/a.png" title="background=https://example.com/b.png">x</td>';
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
   });
 });
