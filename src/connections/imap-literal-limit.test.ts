@@ -131,6 +131,14 @@ describe('IMAP literal ceiling', () => {
     });
   });
 
+  // 64 MiB: room above the 50 MiB savePath cap for a part that arrives whole, far below 1 GiB.
+  it('should give every connection a 64 MiB literal ceiling', () => {
+    expect({
+      ceiling: IMAP_MAX_LITERAL_BYTES,
+      connection: buildImapFlowOptions(localAccount(993))?.maxLiteralSize,
+    }).toEqual({ ceiling: 64 * 1024 * 1024, connection: 64 * 1024 * 1024 });
+  });
+
   // The largest part download_attachment accepts with savePath arrives whole from such a server.
   it('should accept a literal the size of the largest saved attachment', async () => {
     expect(await fetchLiteral(SAVE_PATH_MAX_BYTES, true)).toEqual({

@@ -552,6 +552,8 @@ describe('ImapService', () => {
       refused: string[] = [],
       { ignorePartial = false, failAtUid }: { ignorePartial?: boolean; failAtUid?: number } = {},
     ) {
+      const asked: { key: string; start: number; maxLength?: number }[] = [];
+      const sent = new Map<number, number>();
       const pageFetch = client.fetch.getMockImplementation();
       client.fetch.mockImplementation(
         (
@@ -561,6 +563,7 @@ describe('ImapService', () => {
         ) => {
           if (!query.bodyParts) return pageFetch?.(range, query, options);
           requireUidRange('fetch', range, options);
+          asked.push(...query.bodyParts);
           const [{ key, start, maxLength }] = query.bodyParts;
           const end = maxLength === undefined || ignorePartial ? undefined : start + maxLength;
           async function* sectionFetch() {
@@ -569,6 +572,7 @@ describe('ImapService', () => {
               if (uid === failAtUid) throw new Error('Literal too large');
               const text = byUid[uid]?.[key];
               const octets = text === undefined ? false : Buffer.from(text).subarray(start, end);
+              if (octets) sent.set(uid, (sent.get(uid) ?? 0) + octets.length);
               yield { uid, bodyParts: new Map([[key.toLowerCase(), octets]]) };
             }
           }
@@ -581,6 +585,7 @@ describe('ImapService', () => {
         for await (const row of client.fetch(...args)) rows.push(row);
         return rows;
       });
+      return { asked, sent };
     }
 
     /** One page of messages with these BODYSTRUCTUREs, UIDs 1, 2, … in order. */
@@ -651,6 +656,36 @@ describe('ImapService', () => {
         expect(await previewsById()).toEqual({ 1: preview });
       },
     );
+
+    // A server that honours the partial FETCH sends only 4096 octets of a 1 MiB part.
+    it('should ask the server for 4096 octets of each previewed part', async () => {
+      listPage(plainSinglePart, alternative);
+      const server = serveSections({
+        1: { TEXT: `Large ${'x'.repeat(1024 * 1024)}` },
+        2: { 1: `${BASE64_UTF8}${'A'.repeat(1024 * 1024)}` },
+      });
+
+      await previewsById();
+
+      expect({ asked: server.asked, sent: Object.fromEntries(server.sent) }).toEqual({
+        asked: [
+          { key: 'TEXT', start: 0, maxLength: 4096 },
+          { key: '1', start: 0, maxLength: 4096 },
+        ],
+        sent: { 1: 4096, 2: 4096 },
+      });
+    });
+
+    it('should still ask for 4096 octets from a server that sends the whole part', async () => {
+      listPage(plainSinglePart);
+      const server = serveSections({ 1: { TEXT: `Large ${'x'.repeat(8192)}` } }, [], {
+        ignorePartial: true,
+      });
+
+      await previewsById();
+
+      expect(server.asked).toEqual([{ key: 'TEXT', start: 0, maxLength: 4096 }]);
+    });
 
     it('should list a message without a preview when the server answers NIL', async () => {
       listPage(alternative);
