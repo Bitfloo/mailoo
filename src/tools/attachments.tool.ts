@@ -41,6 +41,11 @@ export function savePathLimitSentence(subject: string, writtenAs: string): strin
   return `Returns base64-encoded content for ${subject} ≤${inlineMb}MB. Pass savePath to write ${writtenAs} to disk instead (up to ${saveMb}MB) and skip base64.`;
 }
 
+/** Largest raw attachment, in MB, whose base64 form fits a cap: floor(cap / 4) * 3 bytes. */
+function base64FitMb(capBytes: number): number {
+  return (Math.floor(capBytes / 4) * 3) / BYTES_PER_MEBIBYTE;
+}
+
 const OUTSIDE_ROOT = 'savePath must stay under the working directory';
 const SAVE_NOT_ALLOWED = 'savePath is not allowed';
 
@@ -232,7 +237,7 @@ export default function registerAttachmentTools(
       description: `Download an email attachment by filename. First use get_email to see available attachments and their filenames. ${savePathLimitSentence(
         'files',
         'the file',
-      )} The limits compare the encoded size in the message, which for base64 is larger than the size get_email marks with ~.`,
+      )} The limits compare the encoded size in the message, which for base64 is larger than the size get_email marks with ~. A 7bit, 8bit or binary attachment must also fit once base64-encoded: at most ${base64FitMb(INLINE_MAX_BYTES)}MB inline and ${base64FitMb(SAVE_PATH_MAX_BYTES)}MB with savePath.`,
       inputSchema: {
         account: accountParam,
         ...emailIdInputFields('Email ID (UID) from list_emails or get_email'),

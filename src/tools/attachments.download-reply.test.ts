@@ -11,7 +11,7 @@ import {
   createMockImapClient,
   fetchOneByUid,
 } from '../test-support/imap-client-fake.js';
-import { SAVE_PATH_MAX_BYTES } from './attachments.tool.js';
+import registerAttachmentTools, { SAVE_PATH_MAX_BYTES } from './attachments.tool.js';
 import registerEmailsTools from './emails.tool.js';
 
 const { auditHome } = await vi.hoisted(async () => {
@@ -239,5 +239,22 @@ describe('download_attachment savePath cap', () => {
 
   it('should refuse a raw part one byte over 37.5 MiB and write nothing', async () => {
     expect(await saveRaw(LARGEST_RAW + 1)).toEqual({ isError: true, files: [], size: 0 });
+  });
+});
+
+// The bytes come back base64-encoded, so the description must name the bound for raw parts too.
+describe('download_attachment description', () => {
+  it('should state the largest 7bit, 8bit or binary attachment inline and with savePath', () => {
+    let description = '';
+    const server = {
+      registerTool: (name: string, config: { description?: string }) => {
+        if (name === 'download_attachment') description = config.description ?? '';
+      },
+    };
+    registerAttachmentTools(server as never, {} as never, false);
+
+    expect(description).toContain(
+      'A 7bit, 8bit or binary attachment must also fit once base64-encoded: at most 3.75MB inline and 37.5MB with savePath.',
+    );
   });
 });

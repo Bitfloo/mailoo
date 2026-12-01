@@ -10,7 +10,8 @@ Reporting security issues: [SECURITY.md](../SECURITY.md).
 
 Always registered (including `read_only`). Default response is base64,
 capped at **5 MB**. When `read_only` is true, `savePath` is rejected and
-no file is written.
+no file is written. A 7bit, 8bit or binary attachment must fit once
+base64-encoded: at most 3.75 MB inline and 37.5 MB with `savePath`.
 
 `savePath` (optional) writes a new file under a **specific** working
 directory and returns metadata only — no base64. Cap is **50 MB**.
