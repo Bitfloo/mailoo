@@ -823,7 +823,7 @@ describe('install count', () => {
     const { fetch } = await firstSend();
     const headers = fetch.seen[0]?.init.headers;
     expect(await readmeInstallCount()).toContain(
-      `Request headers are \`content-type: ${headers?.['content-type']}\` and \`user-agent: ${headers?.['user-agent']}\`.`,
+      `Mailoo sets two request headers, \`content-type: ${headers?.['content-type']}\` and \`user-agent: ${headers?.['user-agent']}\`.`,
     );
   });
 
