@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { FetchMessageObject, ImapFlow } from 'imapflow';
 import type { IConnectionManager } from '../connections/types.js';
 import { sanitizeAttachmentFilename } from '../safety/local-paths.js';
+import { delimitUntrusted } from '../safety/untrusted-content.js';
 import {
   parseMessageUid,
   sanitizeMailboxName,
@@ -36,6 +37,7 @@ import {
   BASE64_QUANTUM_CHARS,
   decodePartPrefix,
   looksLikeRawMime,
+  MAX_HTML_INPUT_CHARS,
   preferRicherPlain,
   stripHtml,
 } from '../utils/email-body.js';
@@ -155,10 +157,18 @@ function partParameters(bs: Record<string, unknown>): Record<string, string> {
 interface AttachmentPart extends Pick<AttachmentMeta, 'filename' | 'mimeType'> {
   /** IMAP part number (BODY[part]); empty for the root of a single-part message. */
   part: string;
-  /** BODYSTRUCTURE size: octets in the transfer encoding, not decoded (RFC 3501 section 7.4.2). */
-  encodedSize: number;
+  /**
+   * BODYSTRUCTURE size: octets in the transfer encoding, not decoded (RFC 3501 section 7.4.2).
+   * Undefined when the server reported none, or nothing a size can be.
+   */
+  encodedSize: number | undefined;
   /** Content-Transfer-Encoding, which imapflow lowercases; empty when the part has none. */
   encoding: string;
+}
+
+/** A BODYSTRUCTURE size the size caps can trust: a safe, non-negative integer. */
+function reportedSize(size: unknown): number | undefined {
+  return Number.isSafeInteger(size) && (size as number) >= 0 ? (size as number) : undefined;
 }
 
 /**
@@ -177,7 +187,7 @@ function listAttachmentParts(bodyStructure: unknown, partPath = ''): AttachmentP
       filename: params.filename ?? params.name ?? 'unnamed',
       mimeType: mimeTypeOf(bs) || 'application/octet-stream',
       part: effectivePath,
-      encodedSize: (bs.size as number) ?? 0,
+      encodedSize: reportedSize(bs.size),
       encoding: typeof bs.encoding === 'string' ? bs.encoding : '',
     });
   }
@@ -209,15 +219,22 @@ export function decodedBase64Size(encodedSize: number): number {
   return Math.round((encodedSize * lineBytes) / lineOctets);
 }
 
+/** Most bytes whose base64 form, 4 characters for each 3 bytes or part of them, fits in `limit`. */
+function largestBase64Fit(limit: number): number {
+  return Math.floor(limit / BASE64_QUANTUM_CHARS) * BASE64_QUANTUM_BYTES;
+}
+
 function attachmentMeta({
   filename,
   mimeType,
   encodedSize,
   encoding,
 }: AttachmentPart): AttachmentMeta {
+  // get_email lists an attachment whose size the server left out as 0, as it always has.
+  const size = encodedSize ?? 0;
   // Quoted-printable keeps the reported size: unlike base64, its overhead depends on the content.
-  if (encoding !== 'base64') return { filename, mimeType, size: encodedSize };
-  return { filename, mimeType, size: decodedBase64Size(encodedSize), sizeIsEstimate: true };
+  if (encoding !== 'base64') return { filename, mimeType, size };
+  return { filename, mimeType, size: decodedBase64Size(size), sizeIsEstimate: true };
 }
 
 function extractAttachments(bodyStructure: unknown): AttachmentMeta[] {
@@ -293,21 +310,49 @@ export function findTextMimeParts(bodyStructure: unknown): TextMimeParts {
   return { plain: plain?.part, html: html?.part };
 }
 
-/** Content of one MIME part with its transfer encoding (base64, quoted-printable) removed. */
+interface DownloadedPart {
+  /** At most the ceiling the caller set. */
+  content: Buffer;
+  /** The part went on past the ceiling; `content` is its first bytes only. */
+  truncated: boolean;
+}
+
+/**
+ * Content of one MIME part with its transfer encoding (base64, quoted-printable) removed, read up
+ * to `maxBytes`. imapflow is asked for one byte more, so it stops fetching chunks once the part is
+ * known to be over; the read itself stops there too, for a stream that goes on regardless.
+ */
 async function downloadPart(
   client: ImapFlow,
   uid: string,
   part: string,
-): Promise<Buffer | undefined> {
-  const downloaded = await client.download(uid, part, { uid: true });
+  maxBytes: number,
+): Promise<DownloadedPart | undefined> {
+  const downloaded = await client.download(uid, part, { uid: true, maxBytes: maxBytes + 1 });
   if (!downloaded?.content) return undefined;
+  const stream = downloaded.content;
   const chunks: Buffer[] = [];
+  let received = 0;
   // eslint-disable-next-line no-restricted-syntax
-  for await (const chunk of downloaded.content) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  for await (const chunk of stream) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    received += bytes.length;
+    chunks.push(bytes);
+    // Leaving a for await loop early destroys the stream, so the server is read no further.
+    if (received > maxBytes) {
+      return { content: Buffer.concat(chunks).subarray(0, maxBytes), truncated: true };
+    }
   }
-  return Buffer.concat(chunks);
+  return { content: Buffer.concat(chunks), truncated: false };
 }
+
+/**
+ * Bytes of a text part get_email, get_thread and the arrival hooks read. The HTML conversion
+ * stops at MAX_HTML_INPUT_CHARS characters; UTF-8 takes at most 4 bytes for one, so the text
+ * that conversion would use always fits, and the cut there stays the one a reader sees.
+ */
+export const TEXT_PART_MAX_BYTES = 4 * MAX_HTML_INPUT_CHARS;
+export const TEXT_PART_TRUNCATED_NOTE = `\n\n… (text part cut at ${TEXT_PART_MAX_BYTES} bytes when downloaded)`;
 
 async function downloadMimePart(
   client: ImapFlow,
@@ -315,11 +360,11 @@ async function downloadMimePart(
   part: string,
 ): Promise<string | undefined> {
   try {
-    const content = await downloadPart(client, String(uid), part);
-    if (!content) return undefined;
-    const text = content.toString('utf-8');
+    const downloaded = await downloadPart(client, String(uid), part, TEXT_PART_MAX_BYTES);
+    if (!downloaded) return undefined;
+    const text = downloaded.content.toString('utf-8');
     if (looksLikeRawMime(text)) return undefined;
-    return text;
+    return downloaded.truncated ? `${text}${TEXT_PART_TRUNCATED_NOTE}` : text;
   } catch {
     return undefined;
   }
@@ -337,6 +382,7 @@ async function writeAttachmentParts(
   uid: string,
   parts: AttachmentPart[],
   destDir: string,
+  maxBytes: number,
 ): Promise<SavedAttachment[]> {
   const { mkdir, writeFile } = await import('node:fs/promises');
   await mkdir(destDir, { recursive: true });
@@ -348,9 +394,13 @@ async function writeAttachmentParts(
     const localPath = join(destDir, name);
     try {
       // imapflow runs one command at a time per connection.
-      // eslint-disable-next-line no-await-in-loop
-      const content = meta.part ? await downloadPart(client, uid, meta.part) : undefined;
-      if (content) {
+      const downloaded = meta.part
+        ? // eslint-disable-next-line no-await-in-loop
+          await downloadPart(client, uid, meta.part, maxBytes)
+        : undefined;
+      // A part whose bytes outgrow the cap its reported size passed is skipped, not cut.
+      if (downloaded && !downloaded.truncated) {
+        const { content } = downloaded;
         // eslint-disable-next-line no-await-in-loop
         await writeFile(localPath, content);
         saved.push({
@@ -529,9 +579,24 @@ function cleanPreviewCandidate(raw: string): string | undefined {
   return stripped ? stripped.slice(0, PREVIEW_MAX_CHARS) : undefined;
 }
 
+/** The preview of one listed message from the octets its section FETCH returned. */
+function previewOf(octets: Buffer, leaf: TextMimeLeaf): string | undefined {
+  const { encoding, parameters } = leaf.node;
+  return cleanPreviewCandidate(
+    decodePartPrefix(
+      // A server that ignores the partial FETCH sends the whole part; only the prefix is read.
+      octets.subarray(0, PREVIEW_PART_MAX_BYTES),
+      typeof encoding === 'string' ? encoding : undefined,
+      (parameters as Record<string, string> | undefined)?.charset,
+    ),
+  );
+}
+
 /**
  * Previews of listed messages by UID. Each text section the page uses is fetched once for all
  * its messages, cut at PREVIEW_PART_MAX_BYTES, so a page of single-part mail costs one FETCH.
+ * The answers are read one message at a time, as imapflow's fetch() hands them over, so an
+ * oversized answer is dropped before the next one arrives.
  */
 async function fetchPreviews(
   client: ImapFlow,
@@ -549,33 +614,26 @@ async function fetchPreviews(
   });
 
   const previews = new Map<number, string>();
-  // eslint-disable-next-line no-restricted-syntax
+  /* eslint-disable no-await-in-loop, no-restricted-syntax -- one FETCH at a time per connection */
   for (const [section, leaves] of sections) {
-    // eslint-disable-next-line no-await-in-loop
-    const answered = await client
-      .fetchAll(
+    try {
+      for await (const { uid, bodyParts } of client.fetch(
         [...leaves.keys()].join(','),
         { uid: true, bodyParts: [{ key: section, start: 0, maxLength: PREVIEW_PART_MAX_BYTES }] },
         { uid: true },
-      )
-      // A preview must never cost the listing: a refused section leaves its messages without one.
-      .catch((): FetchMessageObject[] => []);
-    answered.forEach(({ uid, bodyParts }) => {
-      const leaf = leaves.get(uid);
-      if (!leaf) return;
-      const octets = bodyParts?.get(section.toLowerCase());
-      // Typed Map<string, Buffer>, but imapflow answers a NIL section with false.
-      if (!Buffer.isBuffer(octets)) return;
-      const { encoding, parameters } = leaf.node;
-      const text = decodePartPrefix(
-        octets,
-        typeof encoding === 'string' ? encoding : undefined,
-        (parameters as Record<string, string> | undefined)?.charset,
-      );
-      const preview = cleanPreviewCandidate(text);
-      if (preview) previews.set(uid, preview);
-    });
+      )) {
+        const leaf = leaves.get(uid);
+        const octets = bodyParts?.get(section.toLowerCase());
+        // Typed Map<string, Buffer>, but imapflow answers a NIL section with false.
+        const preview = leaf && Buffer.isBuffer(octets) ? previewOf(octets, leaf) : undefined;
+        if (preview) previews.set(uid, preview);
+      }
+    } catch {
+      // A preview must never cost the listing: a refused section, or one that failed at a later
+      // message, leaves the messages it had not answered without one.
+    }
   }
+  /* eslint-enable no-await-in-loop, no-restricted-syntax */
   return previews;
 }
 
@@ -1848,39 +1906,59 @@ export default class ImapService {
         throw new Error(`Email ${emailId} not found in ${mailbox}`);
       }
 
+      // Names come from the sender's BODYSTRUCTURE and may carry newlines and instructions, so an
+      // error, which is otherwise the tool's own sentence, fences every name it repeats.
+      const name = delimitUntrusted(filename);
       const attachments = listAttachmentParts(msg.bodyStructure);
       const matches = attachments.filter((a) => a.filename === filename);
       if (matches.length === 0) {
+        const available = attachments.map((a) => a.filename).join(', ');
         throw new Error(
-          `Attachment "${filename}" not found. Available: ${attachments.map((a) => a.filename).join(', ') || 'none'}`,
+          `Attachment ${name} not found. Available: ${available ? delimitUntrusted(available) : 'none'}`,
         );
       }
       if (matches.length > 1) {
         throw new Error(
-          `Attachment name "${filename}" matches ${matches.length} attachments in email ${uidText} (MIME parts ${matches.map((a) => a.part).join(', ')}); refusing to guess which one to return.`,
+          `Attachment name ${name} matches ${matches.length} attachments in email ${uidText} (MIME parts ${matches.map((a) => a.part).join(', ')}); refusing to guess which one to return.`,
         );
       }
       const [attachment] = matches;
+      const { encodedSize } = attachment;
+      const limitMb = Math.round(maxSizeBytes / 1024 / 1024);
 
-      // The encoded size, not the decoded estimate: the inline cap bounds the base64 response.
-      if (attachment.encodedSize > maxSizeBytes) {
-        // Leads with the size get_email showed, so a "~3.7MB" file refused at 5MB reads as one story.
-        const shown = attachmentMeta(attachment);
-        const encoded = `${formatSize(attachment.encodedSize)} encoded`;
-        const size = shown.sizeIsEstimate ? `~${formatSize(shown.size)} (${encoded})` : encoded;
+      // Without a size the cap below would compare nothing and let any part through.
+      if (encodedSize === undefined) {
         throw new Error(
-          `Attachment "${filename}" is ${size}, exceeds ${Math.round(maxSizeBytes / 1024 / 1024)}MB limit`,
+          `Attachment ${name} reports no valid size in the message structure; refusing to download it against the ${limitMb}MB limit`,
         );
       }
 
-      if (!attachment.part) {
-        throw new Error(`Could not locate MIME part for "${filename}"`);
+      // The encoded size, not the decoded estimate: the inline cap bounds the base64 response.
+      if (encodedSize > maxSizeBytes) {
+        // Leads with the size get_email showed, so a "~3.7MB" file refused at 5MB reads as one story.
+        const shown = attachmentMeta(attachment);
+        const encoded = `${formatSize(encodedSize)} encoded`;
+        const size = shown.sizeIsEstimate ? `~${formatSize(shown.size)} (${encoded})` : encoded;
+        throw new Error(`Attachment ${name} is ${size}, exceeds ${limitMb}MB limit`);
       }
 
-      const content = await downloadPart(client, uidText, attachment.part);
-      if (!content) {
-        throw new Error(`Failed to download attachment "${filename}"`);
+      if (!attachment.part) {
+        throw new Error(`Could not locate MIME part for ${name}`);
       }
+
+      // The reported size is the server's claim. The bytes are returned base64-encoded, so the
+      // cap also holds for that form: 7bit, 8bit and binary parts grow by a third in it.
+      const maxDecodedBytes = largestBase64Fit(maxSizeBytes);
+      const downloaded = await downloadPart(client, uidText, attachment.part, maxDecodedBytes);
+      if (!downloaded) {
+        throw new Error(`Failed to download attachment ${name}`);
+      }
+      if (downloaded.truncated) {
+        throw new Error(
+          `Attachment ${name} sent more than its reported size; its base64 form exceeds the ${limitMb}MB limit`,
+        );
+      }
+      const { content } = downloaded;
 
       return {
         filename: attachment.filename,
@@ -1960,7 +2038,8 @@ export default class ImapService {
    * Download and save all non-ICS attachments from an email to a local directory.
    * Returns metadata including the saved file paths and file:// URLs.
    *
-   * Attachments whose encoded size exceeds maxSizeBytes are skipped.
+   * Attachments with no valid reported size, an encoded size over maxSizeBytes, or more
+   * downloaded bytes than maxSizeBytes are skipped.
    */
   async saveEmailAttachments(
     accountName: string,
@@ -1977,9 +2056,9 @@ export default class ImapService {
       const msg = await client.fetchOne(uidText, { uid: true, bodyStructure: true }, { uid: true });
       if (!msg) return [];
       // biome-ignore format: line too long; eslint implicit-arrow-linebreak prevents multi-line implicit return
-      const parts = listAttachmentParts(msg.bodyStructure).filter((a) => a.encodedSize <= maxSizeBytes && !a.mimeType.includes('calendar') && !a.filename.toLowerCase().endsWith('.ics'));
+      const parts = listAttachmentParts(msg.bodyStructure).filter((a) => a.encodedSize !== undefined && a.encodedSize <= maxSizeBytes && !a.mimeType.includes('calendar') && !a.filename.toLowerCase().endsWith('.ics'));
       if (parts.length === 0) return [];
-      return await writeAttachmentParts(client, uidText, parts, destDir);
+      return await writeAttachmentParts(client, uidText, parts, destDir, maxSizeBytes);
     } finally {
       lock.release();
     }
@@ -2327,8 +2406,11 @@ export default class ImapService {
       // after the structure fetch has finished. A part fetched inside an open
       // FETCH loop never starts.
       for (const partId of this.findCalendarParts(msg.bodyStructure)) {
-        const content = await downloadPart(client, uidText, partId);
-        if (content) icsContents.push(content.toString('utf-8'));
+        const downloaded = await downloadPart(client, uidText, partId, TEXT_PART_MAX_BYTES);
+        // A calendar cut short does not parse; the message's other calendar parts still count.
+        if (downloaded && !downloaded.truncated) {
+          icsContents.push(downloaded.content.toString('utf-8'));
+        }
       }
 
       return icsContents;

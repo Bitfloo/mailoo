@@ -23,6 +23,14 @@ function certificatesRequired(verifySsl: boolean | undefined): boolean {
   return verifySsl !== false;
 }
 
+/**
+ * Largest literal imapflow will take from the server; its own default is 1 GiB. A server that
+ * ignores a partial FETCH answers with the whole part or message in one literal, so this bounds
+ * what one answer can hold in memory. It stays above the largest transfer a tool accepts: 50 MiB
+ * for an attachment or message written with savePath, measured as the server stores it.
+ */
+export const IMAP_MAX_LITERAL_BYTES = 64 * 1024 * 1024;
+
 export function buildImapFlowOptions(
   account: AccountConfig,
   extra: Record<string, unknown> = {},
@@ -46,6 +54,7 @@ export function buildImapFlowOptions(
     // with both false it stays unset because false would drop the opportunistic upgrade.
     ...(!account.imap.tls && account.imap.starttls ? { doSTARTTLS: true } : {}),
     logger: false,
+    maxLiteralSize: IMAP_MAX_LITERAL_BYTES,
     ...(account.imap.disableImap4rev2 ? { disableIMAP4rev2: true } : {}),
     ...rest,
     tls: {

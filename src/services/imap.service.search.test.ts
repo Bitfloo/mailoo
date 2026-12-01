@@ -542,26 +542,45 @@ describe('ImapService', () => {
     /**
      * UID FETCH BODY.PEEK[section]<start.maxLength> as a server answers it: those octets of each
      * message's section, or NIL, which imapflow hands over as false, for a section it lacks.
-     * A FETCH of a section in `refused` fails as a server's NO does.
+     * A FETCH of a section in `refused` fails as a server's NO does. With `ignorePartial` the
+     * server sends the whole section whatever maxLength asked, as some servers do; with
+     * `failAtUid` the FETCH fails when it reaches that message, as imapflow does when a literal
+     * is over its ceiling. Page FETCHes (no bodyParts) go to the rows listPage set up.
      */
-    function serveSections(byUid: Record<number, Record<string, string>>, refused: string[] = []) {
-      client.fetchAll.mockImplementation(
-        async (
+    function serveSections(
+      byUid: Record<number, Record<string, string>>,
+      refused: string[] = [],
+      { ignorePartial = false, failAtUid }: { ignorePartial?: boolean; failAtUid?: number } = {},
+    ) {
+      const pageFetch = client.fetch.getMockImplementation();
+      client.fetch.mockImplementation(
+        (
           range: string,
-          query: { bodyParts: { key: string; start: number; maxLength?: number }[] },
+          query: { bodyParts?: { key: string; start: number; maxLength?: number }[] },
           options?: { uid?: boolean },
         ) => {
-          requireUidRange('fetchAll', range, options);
+          if (!query.bodyParts) return pageFetch?.(range, query, options);
+          requireUidRange('fetch', range, options);
           const [{ key, start, maxLength }] = query.bodyParts;
-          if (refused.includes(key)) throw new Error('Command failed');
-          const end = maxLength === undefined ? undefined : start + maxLength;
-          return range.split(',').map((uid) => {
-            const text = byUid[Number(uid)]?.[key];
-            const octets = text === undefined ? false : Buffer.from(text).subarray(start, end);
-            return { uid: Number(uid), bodyParts: new Map([[key.toLowerCase(), octets]]) };
-          });
+          const end = maxLength === undefined || ignorePartial ? undefined : start + maxLength;
+          async function* sectionFetch() {
+            if (refused.includes(key)) throw new Error('Command failed');
+            for (const uid of range.split(',').map(Number)) {
+              if (uid === failAtUid) throw new Error('Literal too large');
+              const text = byUid[uid]?.[key];
+              const octets = text === undefined ? false : Buffer.from(text).subarray(start, end);
+              yield { uid, bodyParts: new Map([[key.toLowerCase(), octets]]) };
+            }
+          }
+          return sectionFetch();
         },
       );
+      // imapflow's fetchAll drains fetch and returns the rows after the FETCH completes.
+      client.fetchAll.mockImplementation(async (...args: unknown[]) => {
+        const rows: unknown[] = [];
+        for await (const row of client.fetch(...args)) rows.push(row);
+        return rows;
+      });
     }
 
     /** One page of messages with these BODYSTRUCTUREs, UIDs 1, 2, … in order. */
@@ -650,9 +669,38 @@ describe('ImapService', () => {
 
     it('should list a message without a preview when the preview FETCH fails', async () => {
       listPage(alternative);
-      client.fetchAll.mockRejectedValue(new Error('Command failed'));
+      serveSections({ 1: { 1: BASE64_UTF8 } }, ['1']);
 
       expect(await previewsById()).toEqual({ 1: undefined });
+    });
+
+    // Some servers ignore the partial FETCH and send the whole part; only the asked-for octets
+    // may be decoded, or a preview costs as much as reading the message.
+    it.each([
+      [2045, 'Text 1'],
+      [2100, undefined],
+    ])(
+      'should decode only the first 4096 octets when the server sends the whole part (text after %i blank lines → %s)',
+      async (blankLines, preview) => {
+        listPage(plainSinglePart);
+        serveSections({ 1: { TEXT: `${'\r\n'.repeat(blankLines)}Text 123456789` } }, [], {
+          ignorePartial: true,
+        });
+
+        expect(await previewsById()).toEqual({ 1: preview });
+      },
+    );
+
+    // A literal over the connection ceiling fails the FETCH at that message: what came before stays.
+    it('should keep the previews answered before the preview FETCH failed at a later message', async () => {
+      listPage(plainSinglePart, plainSinglePart, plainSinglePart);
+      serveSections(
+        { 1: { TEXT: 'First message' }, 2: { TEXT: 'Second' }, 3: { TEXT: 'Third message' } },
+        [],
+        { failAtUid: 2 },
+      );
+
+      expect(await previewsById()).toEqual({ 1: 'First message', 2: undefined, 3: undefined });
     });
   });
 });
