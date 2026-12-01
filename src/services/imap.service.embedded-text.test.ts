@@ -141,6 +141,10 @@ describe('text of an embedded message/rfc822', () => {
     // and a message/rfc822 body shares its wrapper's number, so neither has a section to name.
     it.each<[string, MimeSpec]>([
       ['a message that is itself message/rfc822', message(text())],
+      [
+        'a message that is itself message/rfc822 with a multipart body',
+        message(alternative(text(), html)),
+      ],
       ['a message/rfc822 inside a message/rfc822', mixed(message(message(text())))],
     ])('should read no text from %s', async (_n, spec) => {
       expect(await partsOf(spec)).toEqual({ plain: undefined, html: undefined });
@@ -297,6 +301,16 @@ describe('text of an embedded message/rfc822', () => {
     it.each<[string, string, string | undefined]>([
       ['CRLF line ends', `${HEADERS}\r\nfirst\r\n\r\nsecond`, 'first\r\n\r\nsecond'],
       [
+        'an LF blank line before a CRLF one',
+        'Subject: x\n\nfirst\r\n\r\nsecond',
+        'first\r\n\r\nsecond',
+      ],
+      [
+        'a CRLF blank line before an LF one',
+        'Subject: x\r\n\r\nfirst\n\nsecond',
+        'first\n\nsecond',
+      ],
+      [
         'LF line ends',
         'Subject: x\nContent-Type: text/plain\n\nfirst\n\nsecond',
         'first\n\nsecond',
@@ -359,6 +373,20 @@ describe('text of an embedded message/rfc822', () => {
       const email = await service.getEmail('test', '10');
 
       expect([email.hasAttachments, client.download.mock.calls.length]).toEqual([true, 0]);
+    });
+
+    // No section names the text of a root message/rfc822, so nothing is asked of the server for it.
+    it.each<[string, MimeSpec]>([
+      ['single-part body', message(text())],
+      ['multipart body', message(alternative(text(), html))],
+      ['message/rfc822 body', mixed(message(message(text())))],
+    ])('should download nothing for a root message/rfc822 with a %s', async (_n, spec) => {
+      await fetched(spec);
+      downloadReturnsPartName(client);
+
+      await service.getEmail('test', '10');
+
+      expect(client.download).not.toHaveBeenCalled();
     });
 
     it('should list no attachment for an inline message/rfc822', async () => {
