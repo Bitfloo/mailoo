@@ -96,9 +96,10 @@ it comes from:
 A `maxLength` cap on an escaped plain part ends before an entity it would
 split, so the body never ends in a partial `&amp;`, `&lt;` or `&gt;`.
 
-The search for body, attachment and calendar parts goes at most 32 multipart
-containers deep. Parts nested deeper are ignored, and the body is then read
-from the message source.
+The search for body, attachment and calendar parts goes at most 32 containers
+deep. Parts nested deeper are ignored. The source fallback that can then fill
+the body does so only when the message content-type is not multipart;
+otherwise the body stays empty.
 
 ## Forwarded and embedded messages (`get_email`, `get_emails`, `get_thread`, previews)
 
