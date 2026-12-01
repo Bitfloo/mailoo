@@ -8,7 +8,7 @@ import {
 } from '../test-support/imap-client-fake.js';
 import type { MimeSpec } from '../test-support/imap-wire-structure.js';
 import { parsedBodystructure } from '../test-support/imap-wire-structure.js';
-import ImapService from './imap.service.js';
+import ImapService, { EMBEDDED_HEADERS_MAX_BYTES } from './imap.service.js';
 
 /** A row of the ENVELOPE FETCH; a message without a Date header has no envelope date. */
 function listedMessage(uid: number, date?: string, fields: object = {}) {
@@ -667,6 +667,14 @@ describe('ImapService', () => {
     it('should preview a long forwarded header block and the text after it', async () => {
       listPage(await parsedBodystructure(forwarded()));
       const headers = `X-Trace: ${'t'.repeat(60_000)}\r\n\r\n`;
+      serveSections({ 1: { 1: `${headers}Za=C5=BC=C3=B3=C5=82=C4=87` } });
+
+      expect(await previewsById()).toEqual({ 1: 'Zażółć' });
+    });
+
+    it('should preview the text when the blank line sits past 64 KiB but inside the preview window', async () => {
+      listPage(await parsedBodystructure(forwarded()));
+      const headers = `X-Trace: ${'t'.repeat(EMBEDDED_HEADERS_MAX_BYTES + 100)}\r\n\r\n`;
       serveSections({ 1: { 1: `${headers}Za=C5=BC=C3=B3=C5=82=C4=87` } });
 
       expect(await previewsById()).toEqual({ 1: 'Zażółć' });
