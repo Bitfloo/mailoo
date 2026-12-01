@@ -105,7 +105,6 @@ const NOT_A_SCHEME_CHARACTER = [
 const named = (reference: string) => JSON.stringify(reference).slice(1, -1);
 
 const hrefOf = (value: string) => `<a href="${value}">x</a>`;
-const kept = (value: string) => applyBodyFormat(undefined, hrefOf(value), 'full') === hrefOf(value);
 
 describe('href scheme reading, generated from the character-reference rules', () => {
   const safe = SAFE_URLS.flatMap(spellings);
@@ -132,11 +131,49 @@ describe('href scheme reading, generated from the character-reference rules', ()
     ]),
   );
 
-  it.each(safe)('keeps %s', (_form, value) => {
-    expect(kept(value)).toBe(true);
+  // A raw U+0000 behind other leading C0 controls or spaces is still read as U+FFFD, so after
+  // those controls are skipped the URL stays relative. Mapping only a leading run of NULs would
+  // leave these as http, https or mailto.
+  const CONTROL_NAME: Record<string, string> = {
+    '\t': 'tab',
+    '\n': 'newline',
+    '\r': 'return',
+    ' ': 'space',
+  };
+  const controlName = (ch: string) =>
+    CONTROL_NAME[ch] ?? `U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+  // Generated from LEADING so a new leading control cannot drift out of this table.
+  // The space-then-tab prefix is kept from the first follow-up rows; it is two characters, not one.
+  const NUL_BEHIND_LEADING: [string, string][] = [
+    ['a space, a tab, then a raw null', ' \t\0'],
+    ...LEADING.flatMap((ch) =>
+      ONE_PASS.map(([how, spell]): [string, string] => [
+        `${how} of a ${controlName(ch)} then a raw null`,
+        `${spell(ch)}\0`,
+      ]),
+    ),
+  ];
+  const nulBehind = SAFE_URLS.flatMap(([scheme, rest]) =>
+    NUL_BEHIND_LEADING.map(([how, prefix]): [string, string] => [
+      `${scheme} after ${how}`,
+      `${prefix}${scheme}${rest}`,
+    ]),
+  );
+
+  // A raw U+0000 after a valid scheme does not change the scheme. The value is emitted as written,
+  // including the NUL, which is what the reader sees.
+  const nulAfterPrefix: [string, string][] = [
+    ['https: with a raw null after the path', 'https://example.com/\0a'],
+    ['http: with a raw null after the path', 'http://example.com/\0a'],
+    ['mailto: with a raw null after the local part', 'mailto:user\0@example.com'],
+    ['HtTpS: with a raw null after the path', 'HtTpS://example.com/\0a'],
+  ];
+
+  it.each([...safe, ...nulAfterPrefix])('keeps %s', (_form, value) => {
+    expect(applyBodyFormat(undefined, hrefOf(value), 'full')).toBe(hrefOf(value));
   });
 
-  it.each([...unsafe, ...nested, ...broken])('drops %s', (_form, value) => {
+  it.each([...unsafe, ...nested, ...broken, ...nulBehind])('drops %s', (_form, value) => {
     expect(applyBodyFormat(undefined, hrefOf(value), 'full')).toBe('<a>x</a>');
   });
 
