@@ -63,9 +63,9 @@ describe('ImapService', () => {
     });
 
     it.each([
-      [MAX_MIME_DEPTH, ['body-of-part-9']],
-      [MAX_MIME_DEPTH + 1, []],
-    ])('should find a calendar part %i containers deep: %j', async (depth, expected) => {
+      [['body-of-part-9'], MAX_MIME_DEPTH],
+      [[], MAX_MIME_DEPTH + 1],
+    ])('should return %j for a calendar part %i containers deep', async (expected, depth) => {
       fetchOneByUid(client, {
         uid: 9,
         bodyStructure: nestedInMultipart(depth, { part: '9', ...calendarPart }),

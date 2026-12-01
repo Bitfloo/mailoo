@@ -225,6 +225,11 @@ describe('applyBodyFormat', () => {
     },
   );
 
+  it('leaves a body exactly DEFAULT_BODY_MAX_LENGTH long without a truncation note', () => {
+    const plain = 'x'.repeat(DEFAULT_BODY_MAX_LENGTH);
+    expect(applyBodyFormatWithDefaultCap(plain, undefined, 'text')).toBe(plain);
+  });
+
   it('for text format, cuts a body with a bare ampersand at exactly the default cap', () => {
     const plain = `Tom & Jerry ${'x'.repeat(DEFAULT_BODY_MAX_LENGTH)}`;
     expect(applyBodyFormatWithDefaultCap(plain, undefined, 'text')).toBe(

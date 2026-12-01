@@ -1,5 +1,4 @@
 import { nestedInMultipart } from '../test-support/imap-bodystructure.js';
-import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import type { WatcherFetchMessage } from './watcher.service.js';
 import { buildEmailMeta } from './watcher.service.js';
 
@@ -118,9 +117,10 @@ describe('buildEmailMeta', () => {
     expect([withPdf.hasAttachments, textOnly.hasAttachments]).toEqual([true, false]);
   });
 
+  // The depth docs/tools.md publishes, written out so a change to the limit has to change it.
   it.each([
-    [MAX_MIME_DEPTH, true],
-    [MAX_MIME_DEPTH + 1, false],
+    [32, true],
+    [33, false],
     [100_000, false],
   ])('should see an attachment %i containers deep: %s', (depth, expected) => {
     const pdf = { part: '9', type: 'application/pdf', disposition: 'attachment' };
