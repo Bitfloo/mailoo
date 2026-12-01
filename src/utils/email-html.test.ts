@@ -262,6 +262,11 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
       'with its first letter entity-encoded three times',
       (name) => `&amp;amp;#${name.codePointAt(0)};${name.slice(1)}`,
     ],
+    // Four layers take all MAX_DECODE_PASSES (3) passes.
+    [
+      'with its first letter entity-encoded four times',
+      (name) => `&amp;amp;amp;#${name.codePointAt(0)};${name.slice(1)}`,
+    ],
   ];
   it.each(
     FETCH_NAMES.flatMap((name) =>
@@ -278,6 +283,13 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     expect(
       applyBodyFormat(undefined, `<span class="k" ${attribute} title="t">x</span>`, 'full'),
     ).toBe('<span class="k" title="t">x</span>');
+  });
+
+  // Decoding stops after MAX_DECODE_PASSES (3) passes, so a fifth layer is left as text. No HTML
+  // parser decodes references in an attribute name, so the name it leaves is not a fetching one.
+  it.each(FETCH_NAMES)('leaves %s behind five layers of encoding as written', (name) => {
+    const html = `<span class="k" &amp;amp;amp;amp;#${name.codePointAt(0)};${name.slice(1)}="https://evil.example/a" title="t">x</span>`;
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
   });
 
   // Each value is written with its quotes, as it appears after the equals sign.
@@ -306,7 +318,15 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['a relative path', '"local.html"'],
     ['an empty value', '""'],
   ];
-  const HREF_SPELLINGS = ['href', 'HREF'];
+  const HREF_SPELLINGS = [
+    'href',
+    'HREF',
+    '&#104;ref',
+    '&#104ref',
+    '&amp;#104;ref',
+    '&amp;amp;#104;ref',
+    '&amp;amp;amp;#104;ref',
+  ];
 
   it.each(HREF_SPELLINGS.flatMap((name) => HREF_KEPT.map(([form, value]) => [name, form, value])))(
     'keeps %s with %s',
