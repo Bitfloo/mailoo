@@ -186,6 +186,33 @@ describe('ImapService part ceilings', () => {
         },
       );
 
+      // The blank line is searched in the whole download (64 KiB plus the text ceiling), not
+      // only in the first 64 KiB.
+      it.each(textReaders)(
+        'should read the text after a blank line inside the 64 KiB header allowance in %s',
+        async (_name, read) => {
+          await forwardedMessage();
+          client.download.mockResolvedValue({
+            content: section('Subject: Original\r\n\r\n', Readable.from([Buffer.from('hello')])),
+          });
+
+          expect(await read(service)).toBe('hello');
+        },
+      );
+
+      it.each(textReaders)(
+        'should read the text when the blank line sits past 64 KiB but inside the window in %s',
+        async (_name, read) => {
+          await forwardedMessage();
+          const longHeaders = `X-Spam: ${'h'.repeat(EMBEDDED_HEADERS_MAX_BYTES + 1000)}\r\n\r\n`;
+          client.download.mockResolvedValue({
+            content: section(longHeaders, Readable.from([Buffer.from('hello')])),
+          });
+
+          expect(await read(service)).toBe('hello');
+        },
+      );
+
       it.each(textReaders)(
         'should return text exactly at the ceiling whole after a long header block in %s',
         async (_name, read) => {
@@ -225,7 +252,7 @@ describe('ImapService part ceilings', () => {
         ]);
       });
 
-      // A header block that outgrows its window is no message a person wrote: no text, and no more read.
+      // No blank line in the download window: the text is left unread, and the read stops there.
       it.each(textReaders)(
         'should read no text from a header block that never ends within its window in %s',
         async (_name, read) => {

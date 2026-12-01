@@ -26,10 +26,15 @@ const pdf: MimeSpec = { type: 'application/pdf', disposition: 'attachment' };
 const image: MimeSpec = { type: 'image/png', disposition: 'inline' };
 const mixed = (...parts: MimeSpec[]): MimeSpec => ({ type: 'multipart/mixed', parts });
 const alternative = (...parts: MimeSpec[]): MimeSpec => ({ type: 'multipart/alternative', parts });
-const message = (body: MimeSpec, disposition?: 'inline' | 'attachment'): MimeSpec => ({
+const message = (
+  body: MimeSpec,
+  disposition?: 'inline' | 'attachment',
+  labels: { filename?: string; name?: string } = {},
+): MimeSpec => ({
   type: 'message/rfc822',
   body,
   disposition,
+  ...labels,
 });
 
 async function partsOf(spec: MimeSpec) {
@@ -124,6 +129,61 @@ describe('text of an embedded message/rfc822', () => {
     it('should read the same message/rfc822 when it is shown inline', async () => {
       expect(await partsOf(mixed(message(text(), 'inline')))).toEqual({
         plain: '1',
+        html: undefined,
+      });
+    });
+
+    // Fixtures emit the disposition and name parameters a server sends, parsed by imapflow.
+    it('should parse inline, name-only and attachment message/rfc822 parameters as imapflow does', async () => {
+      expect(
+        await parsedBodystructure(mixed(message(text(), 'inline', { filename: 'fwd.eml' }))),
+      ).toMatchObject({
+        childNodes: [
+          {
+            type: 'message/rfc822',
+            disposition: 'inline',
+            dispositionParameters: { filename: 'fwd.eml' },
+          },
+        ],
+      });
+      expect(
+        await parsedBodystructure(mixed(message(text(), undefined, { name: 'fwd.eml' }))),
+      ).toMatchObject({
+        childNodes: [{ type: 'message/rfc822', parameters: { name: 'fwd.eml' } }],
+      });
+      expect(
+        await parsedBodystructure(
+          mixed(message(text(), 'attachment', { filename: 'fwd.eml', name: 'fwd.eml' })),
+        ),
+      ).toMatchObject({
+        childNodes: [
+          {
+            type: 'message/rfc822',
+            disposition: 'attachment',
+            dispositionParameters: { filename: 'fwd.eml' },
+            parameters: { name: 'fwd.eml' },
+          },
+        ],
+      });
+    });
+
+    it('should read an inline message/rfc822 that names a file', async () => {
+      expect(await partsOf(mixed(message(text(), 'inline', { filename: 'fwd.eml' })))).toEqual({
+        plain: '1',
+        html: undefined,
+      });
+    });
+
+    it('should read a message/rfc822 that has only a name parameter as the body', async () => {
+      expect(await partsOf(mixed(message(text(), undefined, { name: 'fwd.eml' })))).toEqual({
+        plain: '1',
+        html: undefined,
+      });
+    });
+
+    it('should not read an attachment message/rfc822 that names a file', async () => {
+      expect(await partsOf(mixed(message(text(), 'attachment', { filename: 'fwd.eml' })))).toEqual({
+        plain: undefined,
         html: undefined,
       });
     });
@@ -373,6 +433,42 @@ describe('text of an embedded message/rfc822', () => {
       const email = await service.getEmail('test', '10');
 
       expect([email.hasAttachments, client.download.mock.calls.length]).toEqual([true, 0]);
+    });
+
+    // The source fallback fills a single-part outer only; a multipart that holds an unread
+    // message/rfc822 keeps an empty body even when the raw source is already in the FETCH.
+    it('should not fill the body from the source of a multipart that holds only an attachment message', async () => {
+      const source = [
+        'Content-Type: multipart/mixed; boundary="b1"',
+        '',
+        '--b1',
+        'Content-Type: message/rfc822; name=fwd.eml',
+        'Content-Disposition: attachment; filename=fwd.eml',
+        '',
+        'From: original@example.com',
+        '',
+        'Forwarded secret',
+        '--b1--',
+        '',
+      ].join('\r\n');
+      fetchOneByUid(client, {
+        uid: 10,
+        envelope: { subject: 'Fwd', from: [{ address: 'a@example.com' }] },
+        flags: new Set<string>(),
+        source: Buffer.from(source),
+        bodyStructure: await parsedBodystructure(
+          mixed(message(text(), 'attachment', { filename: 'fwd.eml' })),
+        ),
+      });
+
+      const email = await service.getEmail('test', '10');
+
+      expect([
+        email.bodyText,
+        email.bodyHtml,
+        email.hasAttachments,
+        email.attachments.map((a) => [a.filename, a.mimeType]),
+      ]).toEqual([undefined, undefined, true, [['fwd.eml', 'message/rfc822']]]);
     });
 
     // No section names the text of a root message/rfc822, so nothing is asked of the server for it.

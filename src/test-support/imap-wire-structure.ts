@@ -1,23 +1,42 @@
 import { parser } from 'imapflow/lib/handler/imap-handler';
 import { parseBodystructure } from 'imapflow/lib/tools';
 
+/** Disposition and Content-Type name fields a BODYSTRUCTURE may carry. */
+interface MimeDisposition {
+  disposition?: 'inline' | 'attachment';
+  /** Content-Disposition filename parameter. */
+  filename?: string;
+  /** Content-Type name parameter. */
+  name?: string;
+}
+
 /** A MIME tree to write as the BODYSTRUCTURE a server sends. */
 export type MimeSpec =
-  | { type: `multipart/${string}`; parts: MimeSpec[]; disposition?: 'inline' | 'attachment' }
-  | { type: 'message/rfc822'; body: MimeSpec; disposition?: 'inline' | 'attachment' }
-  | {
+  | ({ type: `multipart/${string}`; parts: MimeSpec[] } & MimeDisposition)
+  | ({ type: 'message/rfc822'; body: MimeSpec } & MimeDisposition)
+  | ({
       type: string;
       encoding?: string;
       charset?: string;
-      disposition?: 'inline' | 'attachment';
-    };
+    } & MimeDisposition);
 
 function quoted(text: string): string {
   return `"${text.toUpperCase()}"`;
 }
 
+/** body-fld-dsp: `(disposition (filename))`, or NIL when the part has none. */
 function dispositionOf(spec: MimeSpec): string {
-  return spec.disposition ? `(${quoted(spec.disposition)} NIL)` : 'NIL';
+  if (!spec.disposition) return 'NIL';
+  const params = spec.filename ? `("FILENAME" "${spec.filename}")` : 'NIL';
+  return `(${quoted(spec.disposition)} ${params})`;
+}
+
+/** body-fld-params: charset and name, or NIL when the part has neither. */
+function bodyParameters(spec: MimeSpec): string {
+  const params: string[] = [];
+  if ('charset' in spec && spec.charset) params.push(`"CHARSET" "${spec.charset}"`);
+  if (spec.name) params.push(`"NAME" "${spec.name}"`);
+  return params.length > 0 ? `(${params.join(' ')})` : 'NIL';
 }
 
 const SIZE = 42;
@@ -32,8 +51,7 @@ export function wireBodystructure(spec: MimeSpec): string {
   }
   const [type, subtype] = spec.type.split('/');
   const encoding = quoted('encoding' in spec && spec.encoding ? spec.encoding : '7bit');
-  const charset = 'charset' in spec && spec.charset ? `("CHARSET" "${spec.charset}")` : 'NIL';
-  const head = `${quoted(type ?? '')} ${quoted(subtype ?? '')} ${charset} NIL NIL ${encoding} ${SIZE}`;
+  const head = `${quoted(type ?? '')} ${quoted(subtype ?? '')} ${bodyParameters(spec)} NIL NIL ${encoding} ${SIZE}`;
   const tail = `NIL ${dispositionOf(spec)} NIL`;
   if ('body' in spec) {
     return `(${head} ${ENVELOPE} ${wireBodystructure(spec.body)} ${LINES} ${tail})`;
