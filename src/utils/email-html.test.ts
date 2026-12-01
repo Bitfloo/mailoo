@@ -72,6 +72,10 @@ describe('applyBodyFormat', () => {
     );
   });
 
+  it('for full format, removes an event handler with an invalid reference inside its name', () => {
+    expect(applyBodyFormat(undefined, '<p on&#0click="alert(1)">Hi</p>', 'full')).toBe('<p>Hi</p>');
+  });
+
   it('for full format, decodes a numeric reference that has no semicolon', () => {
     expect(applyBodyFormat(undefined, '<p on&#99lick="alert(1)">Hi</p>', 'full')).toBe('<p>Hi</p>');
     expect(applyBodyFormat(undefined, '<p/on&#99lick=alert(1)>Hi</p>', 'full')).toBe('<p>Hi</p>');
@@ -314,6 +318,11 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['an https scheme behind a hex second layer', '"&#x26;#x68;ttps://evil.example/"'],
     ['an https URL after a non-breaking space', '"\u00a0https://evil.example/"'],
     ['an https URL after a named non-breaking space', '"&nbsp;https://evil.example/"'],
+    ['an https URL after an exclamation mark', '"!https://evil.example/"'],
+    // A browser reads an invalid numeric reference as U+FFFD, which a URL parser keeps.
+    ['an https URL after a null reference', '"&#0;https://evil.example/"'],
+    ['an https URL after a surrogate reference', '"&#xD800;https://evil.example/"'],
+    ['an https URL after an out-of-range reference', '"&#x110000;https://evil.example/"'],
     ['a javascript URL', '"javascript:alert(1)"'],
     ['a mixed-case javascript URL', '"JaVaScRiPt:alert(1)"'],
     [

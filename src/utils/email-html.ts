@@ -49,16 +49,17 @@ const SAFE_URL_VALUE = /^(?:https?:|mailto:)/i;
 /**
  * HTML consumes a numeric character reference without a semicolon
  * (`on&#99lick` is `onclick`). Named references stay semicolon-terminated
- * so `&amp` inside a word is left alone.
+ * so `&amp` inside a word is left alone. A reference to no valid character
+ * (zero, a surrogate, past U+10FFFF) becomes `invalid`.
  */
-function decodeNumericReferences(input: string): string {
+function decodeNumericReferences(input: string, invalid = ''): string {
   return input.replace(/&#(x[0-9a-f]+|\d+);?/gi, (_entity, body: string) => {
     const hex = body.startsWith('x') || body.startsWith('X');
     const digits = hex ? body.slice(1) : body;
     const code = Number.parseInt(digits, hex ? 16 : 10);
-    if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return '';
+    if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return invalid;
     // fromCodePoint throws on a lone surrogate.
-    if (code >= 0xd800 && code <= 0xdfff) return '';
+    if (code >= 0xd800 && code <= 0xdfff) return invalid;
     return String.fromCodePoint(code);
   });
 }
@@ -91,10 +92,11 @@ function dropAttribute(name: string, value: string | undefined): boolean {
   if (value === undefined) return false;
   // The value is emitted as written and a browser decodes it once, so the scheme is read after
   // one pass. Of the references that pass reads, only numeric ones can spell a scheme letter; an
-  // href that turns into http, https or mailto only after more passes is dropped.
+  // href that turns into http, https or mailto only after more passes is dropped. A browser reads
+  // an invalid reference as U+FFFD, which keeps the URL relative.
   return (
     LINK_ATTR_NAME.test(decodedName) &&
-    !SAFE_URL_VALUE.test(stripLeadingUrlSpace(decodeNumericReferences(value)))
+    !SAFE_URL_VALUE.test(stripLeadingUrlSpace(decodeNumericReferences(value, '\uFFFD')))
   );
 }
 
