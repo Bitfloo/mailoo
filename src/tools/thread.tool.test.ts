@@ -1,4 +1,5 @@
 import type ImapService from '../services/imap.service.js';
+import type { Email } from '../types/index.js';
 import registerThreadTools from './thread.tool.js';
 
 type Handler = (args: Record<string, unknown>) => Promise<{
@@ -25,10 +26,17 @@ function message(id: string, bodyText: string | undefined, bodyHtml: string | un
     from: { name: 'Ada', address: 'ada@example.com' },
     to: [{ name: 'Me', address: 'me@example.com' }],
     date: '2026-02-01T10:00:00.000Z',
+    seen: true,
+    flagged: false,
+    answered: false,
+    hasAttachments: false,
+    labels: [],
+    messageId: `<${id}@example.com>`,
+    headers: {},
     attachments: [],
     bodyText,
     bodyHtml,
-  };
+  } satisfies Email;
 }
 
 describe('get_thread format full', () => {
