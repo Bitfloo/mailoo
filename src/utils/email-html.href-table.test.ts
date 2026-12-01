@@ -134,9 +134,21 @@ describe('href scheme reading, generated from the character-reference rules', ()
   // A raw U+0000 behind other leading C0 controls or spaces is still read as U+FFFD, so after
   // those controls are skipped the URL stays relative. Mapping only a leading run of NULs would
   // leave these as http, https or mailto.
+  const CONTROL_NAME: Record<string, string> = {
+    '\t': 'tab',
+    '\n': 'newline',
+    '\r': 'return',
+    ' ': 'space',
+  };
   const NUL_BEHIND_LEADING: [string, string][] = [
     ['a newline then a raw null', '\n\0'],
     ['a space, a tab, then a raw null', ' \t\0'],
+    ...(['\t', '\n', '\r', ' '] as const).flatMap((ch) =>
+      ONE_PASS.map(([how, spell]): [string, string] => [
+        `${how} of a ${CONTROL_NAME[ch]} then a raw null`,
+        `${spell(ch)}\0`,
+      ]),
+    ),
   ];
   const nulBehind = SAFE_URLS.flatMap(([scheme, rest]) =>
     NUL_BEHIND_LEADING.map(([how, prefix]): [string, string] => [
