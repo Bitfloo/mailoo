@@ -93,6 +93,10 @@ const NOT_A_SCHEME_CHARACTER = [
   '&COLON;',
   '&nbsp;',
   '&tab;',
+  '&newline;',
+  '&NEWLINE;',
+  '&Tab',
+  '&NewLine',
 ];
 
 const hrefOf = (value: string) => `<a href="${value}">x</a>`;
@@ -128,25 +132,25 @@ describe('href scheme reading, generated from the character-reference rules', ()
     expect(applyBodyFormat(undefined, hrefOf(value), 'full')).toBe('<a>x</a>');
   });
 
-  // The same decoder reads attribute names, which a browser never decodes: a reference that
-  // spells a letter makes an event handler and is removed, so is one that spells no valid
-  // character, and one with no digits or that spells a non-letter leaves the name as written.
-  // These references have no semicolon, so this decoder, not the named-entity pass, reads them.
-  const NAME_REFERENCES: [string, boolean][] = [
-    ['&#99', false],
-    ['&#0', false],
-    ['&#55296', false],
-    ['&#57343', false],
-    ['&#1114112', false],
-    ['&#1114111', true],
-    ['&#55295', true],
-    ['&#57344', true],
-    ['&#;', true],
-    ['&#x;', true],
-    ['&#X;', true],
-  ];
-  it.each(NAME_REFERENCES)('keeps an attribute named on%sclick: %s', (reference, keeps) => {
-    const html = `<p on${reference}click="x">Hi</p>`;
-    expect(applyBodyFormat(undefined, html, 'full')).toBe(keeps ? html : '<p>Hi</p>');
-  });
+  // The same decoder reads attribute names, which a browser never decodes. These references have
+  // no semicolon, so this decoder, not the named-entity pass, reads them.
+  // A reference that spells a letter makes an event handler, and so does one that spells no valid
+  // character: the name is removed.
+  it.each(['&#99', '&#0', '&#55296', '&#57343', '&#1114112'])(
+    'removes an attribute named on%sclick',
+    (reference) => {
+      expect(applyBodyFormat(undefined, `<p on${reference}click="x">Hi</p>`, 'full')).toBe(
+        '<p>Hi</p>',
+      );
+    },
+  );
+
+  // One with no digits, or that spells a valid non-letter, leaves the name as written.
+  it.each(['&#1114111', '&#55295', '&#57344', '&#;', '&#x;', '&#X;'])(
+    'keeps an attribute named on%sclick',
+    (reference) => {
+      const html = `<p on${reference}click="x">Hi</p>`;
+      expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
+    },
+  );
 });
