@@ -195,6 +195,37 @@ describe('applyBodyFormat', () => {
     );
   });
 
+  it('for full format, cuts an ampersand-dense plain part before an entity, not inside one', () => {
+    expect(applyBodyFormat('&'.repeat(30), undefined, 'full', 12)).toBe(
+      '&amp;&amp;\n\n… (140 more characters — increase maxLength to read the full body)',
+    );
+  });
+
+  it('for full format, cuts the default cap before an entity, not inside one', () => {
+    const plain = `a${'&'.repeat(DEFAULT_BODY_MAX_LENGTH / 5)}`;
+    expect(applyBodyFormatWithDefaultCap(plain, undefined, 'full')).toBe(
+      `a${'&amp;'.repeat(DEFAULT_BODY_MAX_LENGTH / 5 - 1)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`,
+    );
+  });
+
+  // Every cap from 1 to past the end of a part mixing all three escaped characters.
+  const MIXED_PLAIN = 'a&<b>c&&>';
+  const MIXED_ESCAPED = 'a&amp;&lt;b&gt;c&amp;&amp;&gt;';
+  it.each(Array.from({ length: MIXED_ESCAPED.length - 1 }, (_, i) => i + 1))(
+    'for full format, a cap of %i keeps the longest run of whole escaped characters',
+    (cap) => {
+      const units = MIXED_ESCAPED.match(/&[a-z]+;|[^&]/g) ?? [];
+      let head = '';
+      for (const unit of units) {
+        if (head.length + unit.length > cap) break;
+        head += unit;
+      }
+      expect(applyBodyFormat(MIXED_PLAIN, undefined, 'full', cap)).toBe(
+        `${head}\n\n… (${MIXED_ESCAPED.length - head.length} more characters — increase maxLength to read the full body)`,
+      );
+    },
+  );
+
   it('for full format, keeps every character of a plain address line', () => {
     expect(applyBodyFormat('Ada <ada@example.com> wrote:\n> a < b', undefined, 'full')).toBe(
       'Ada &lt;ada@example.com&gt; wrote:\n&gt; a &lt; b',

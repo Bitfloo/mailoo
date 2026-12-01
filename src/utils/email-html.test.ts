@@ -301,10 +301,15 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['a space-padded https URL', '" https://example.com/ "'],
     ['an entity-encoded https scheme', '"&#104;ttps://example.com/"'],
     ['an https scheme entity-encoded without a semicolon', '"&#104ttps://example.com/"'],
-    ['an https scheme entity-encoded twice', '"&amp;#104;ttps://example.com/"'],
-    ['an https scheme entity-encoded three times', '"&amp;amp;#104;ttps://example.com/"'],
+    ['an https scheme as a hex reference', '"&#x68;ttps://example.com/"'],
+    ['an https URL padded with a tab and a newline', '"\thttps://example.com/\n"'],
   ];
   const HREF_DROPPED: [string, string][] = [
+    // A browser decodes an attribute value once, so these read as relative URLs, not https.
+    ['an https scheme behind a second encoding layer', '"&amp;#104;ttps://evil.example/"'],
+    ['an https scheme behind a third encoding layer', '"&amp;amp;#104;ttps://evil.example/"'],
+    ['an https URL after a non-breaking space', '"\u00a0https://evil.example/"'],
+    ['an https URL after a named non-breaking space', '"&nbsp;https://evil.example/"'],
     ['a javascript URL', '"javascript:alert(1)"'],
     ['a mixed-case javascript URL', '"JaVaScRiPt:alert(1)"'],
     [
