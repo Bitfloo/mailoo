@@ -1947,7 +1947,8 @@ export default class ImapService {
       }
 
       // The reported size is the server's claim. The bytes are returned base64-encoded, so the
-      // cap also holds for that form: 7bit, 8bit and binary parts grow by a third in it.
+      // cap also holds for that form: 7bit, 8bit and binary parts grow by a third in it. savePath
+      // gets the same bound, since its bytes reach the tool as that base64 string too.
       const maxDecodedBytes = largestBase64Fit(maxSizeBytes);
       const downloaded = await downloadPart(client, uidText, attachment.part, maxDecodedBytes);
       if (!downloaded) {
@@ -1955,7 +1956,7 @@ export default class ImapService {
       }
       if (downloaded.truncated) {
         throw new Error(
-          `Attachment ${name} sent more than its reported size; its base64 form exceeds the ${limitMb}MB limit`,
+          `Attachment ${name} is over ${maxDecodedBytes} bytes, so its base64 form exceeds the ${limitMb}MB limit`,
         );
       }
       const { content } = downloaded;

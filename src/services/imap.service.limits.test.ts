@@ -71,6 +71,17 @@ describe('ImapService part ceilings', () => {
       },
     );
 
+    it('should end a cut text part with the note a reader sees', async () => {
+      fetchOneByUid(client, plainMessage);
+      client.download.mockResolvedValue({ content: meteredPart(TEXT_PART_MAX_BYTES + 1).stream });
+
+      const { bodyText } = await service.getEmail('test', '10');
+
+      expect(bodyText?.slice(TEXT_PART_MAX_BYTES)).toBe(
+        '\n\n… (text part cut at 8388608 bytes when downloaded)',
+      );
+    });
+
     // A server that ignores the partial FETCH imapflow asks for keeps streaming; the read must end.
     it.each(textReaders)(
       'should stop pulling a text part from the server soon after the ceiling in %s',
@@ -147,6 +158,23 @@ describe('ImapService part ceilings', () => {
       }));
 
       expect(await service.getCalendarParts('test', 'INBOX', '9')).toEqual(['BEGIN:VCALENDAR']);
+    });
+
+    it('should return a calendar part exactly at the text ceiling and skip one a byte over', async () => {
+      fetchOneByUid(client, {
+        uid: 9,
+        bodyStructure: {
+          type: 'multipart/mixed',
+          childNodes: [calendarNode('1'), calendarNode('2')],
+        },
+      });
+      client.download.mockImplementation(async (_uid: string, part: string) => ({
+        content: meteredPart(TEXT_PART_MAX_BYTES + (part === '1' ? 0 : 1)).stream,
+      }));
+
+      const parts = await service.getCalendarParts('test', 'INBOX', '9');
+
+      expect(parts.map((text) => text.length)).toEqual([TEXT_PART_MAX_BYTES]);
     });
   });
 
@@ -271,6 +299,27 @@ describe('ImapService part ceilings', () => {
         );
 
         expect(names).toEqual(['ok.bin']);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    // save-all writes the bytes themselves, so the cap holds for them, not their base64 form.
+    it('should save an attachment of exactly the cap in bytes and skip one a byte over', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'mailoo-limits-'));
+      try {
+        client.download.mockImplementation(async (_uid: string, part: string) => ({
+          content: meteredPart(MIB + (part === '2' ? 0 : 1)).stream,
+        }));
+        const names = await savedNames(
+          mixedStructure(
+            attachmentNode('2', 'at-cap.bin', { encoding: '7bit', size: 8 }),
+            attachmentNode('3', 'over.bin', { encoding: '7bit', size: 8 }),
+          ),
+          dir,
+        );
+
+        expect(names).toEqual(['at-cap.bin']);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

@@ -495,8 +495,7 @@ describe('ImapService', () => {
         sentence: outsideFences(message),
         fences: message.split(UNTRUSTED_BEGIN).length - 1,
       }).toEqual({
-        sentence:
-          'Attachment  sent more than its reported size; its base64 form exceeds the 0MB limit',
+        sentence: 'Attachment  is over 12 bytes, so its base64 form exceeds the 0MB limit',
         fences: 1,
       });
     });
@@ -523,6 +522,19 @@ describe('ImapService', () => {
         type: 'application/octet-stream',
         size: REPORTED_BASE64_SIZE,
       });
+
+    // No valid size is refused for download; get_email still lists the part, at 0.
+    it.each([
+      ['missing', undefined],
+      ['not a number', Number.NaN],
+      ['negative', -1],
+    ])('should list an attachment whose reported size is %s at size 0', async (_label, size) => {
+      const attachments = await attachmentsOf(
+        attachmentNode('2', 'a.txt', { encoding: '7bit', size }),
+      );
+
+      expect(attachments).toStrictEqual([{ filename: 'a.txt', mimeType: 'text/plain', size: 0 }]);
+    });
 
     it('should report the decoded size of a base64 attachment and flag it as an estimate', async () => {
       const attachments = await attachmentsOf(greenMailBin());

@@ -1,3 +1,4 @@
+import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
@@ -10,6 +11,7 @@ import {
   createMockImapClient,
   fetchOneByUid,
 } from '../test-support/imap-client-fake.js';
+import { SAVE_PATH_MAX_BYTES } from './attachments.tool.js';
 import registerEmailsTools from './emails.tool.js';
 
 const { auditHome } = await vi.hoisted(async () => {
@@ -182,7 +184,7 @@ describe('download_attachment tool error text', () => {
 
     expect({
       isError: result.isError,
-      reason: text.includes('sent more than its reported size'),
+      reason: text.includes('so its base64 form exceeds the 5MB limit'),
       outside: `${beforeFence}${afterFence}`.includes(injected),
       inside: text.includes(injected),
       begins: text.split(UNTRUSTED_BEGIN).length - 1,
@@ -195,5 +197,47 @@ describe('download_attachment tool error text', () => {
       begins: 1,
       ends: 1,
     });
+  });
+});
+
+// With savePath the bytes still reach the tool as one base64 string, so the 50 MiB cap holds for
+// that form: a 7bit, 8bit or binary part may be at most floor(50 MiB / 4) * 3 bytes = 37.5 MiB.
+describe('download_attachment savePath cap', () => {
+  const LARGEST_RAW = Math.floor(SAVE_PATH_MAX_BYTES / 4) * 3;
+
+  async function saveRaw(rawBytes: number) {
+    const client = createMockImapClient();
+    fetchOneByUid(client, {
+      uid: 9,
+      bodyStructure: mixedStructure(
+        attachmentNode('2', 'big.bin', { encoding: 'binary', size: rawBytes }),
+      ),
+    });
+    client.download.mockResolvedValue({ content: Readable.from([Buffer.alloc(rawBytes, 0x61)]) });
+    const run = captureDownload(new ImapService(createMockConnectionManager(client)), false);
+    return withCwdTempDir(async (dir) => {
+      const result = await run({
+        account: 'test',
+        id: '9',
+        mailbox: 'INBOX',
+        filename: 'big.bin',
+        savePath: path.join(dir, 'big.bin'),
+      });
+      const files = await readdir(dir);
+      const size = files.includes('big.bin') ? (await stat(path.join(dir, 'big.bin'))).size : 0;
+      return { isError: result.isError === true, files, size };
+    });
+  }
+
+  it('should save a raw part of exactly 37.5 MiB whole', async () => {
+    expect(await saveRaw(LARGEST_RAW)).toEqual({
+      isError: false,
+      files: ['big.bin'],
+      size: LARGEST_RAW,
+    });
+  });
+
+  it('should refuse a raw part one byte over 37.5 MiB and write nothing', async () => {
+    expect(await saveRaw(LARGEST_RAW + 1)).toEqual({ isError: true, files: [], size: 0 });
   });
 });
