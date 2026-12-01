@@ -1134,9 +1134,12 @@ describe('install count through the process environment and the global fetch', (
   });
 
   // The fixture collector is http. Over https Node's fetch also offers br, which the README says.
-  it('should offer an http collector the encodings the README names for http', async () => {
+  it('should offer an http collector gzip and deflate', async () => {
     const received = await headersACollectorReceives();
     expect(received['accept-encoding']).toBe('gzip, deflate');
+  });
+
+  it('should name in the README gzip and deflate, and br over https, for accept-encoding', async () => {
     const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
     expect(readme).toContain('`accept-encoding` (gzip and deflate, and br as well over https)');
   });
