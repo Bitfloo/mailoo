@@ -76,6 +76,12 @@ describe('applyBodyFormat', () => {
     expect(applyBodyFormat(undefined, '<p on&#0click="alert(1)">Hi</p>', 'full')).toBe('<p>Hi</p>');
   });
 
+  it('for full format, removes an event handler with a surrogate reference inside its name', () => {
+    expect(applyBodyFormat(undefined, '<p on&#55296click="alert(1)">Hi</p>', 'full')).toBe(
+      '<p>Hi</p>',
+    );
+  });
+
   it('for full format, keeps an attribute whose name holds the highest valid code point', () => {
     const html = '<p on&#1114111click="x">Hi</p>';
     expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
@@ -315,6 +321,7 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['an https URL padded with a tab and a newline', '"\thttps://example.com/\n"'],
     ['an https URL after a tab written as a numeric reference', '"&#9;https://example.com/"'],
     ['an https URL after a space written as a numeric reference', '"&#32;https://example.com/"'],
+    ['an https URL after a control character and a space', '"&#1; https://example.com/"'],
   ];
   const HREF_DROPPED: [string, string][] = [
     // A browser decodes an attribute value once, so these read as relative URLs, not https.

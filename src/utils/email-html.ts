@@ -58,7 +58,7 @@ function decodeNumericReferences(input: string, invalid = ''): string {
     const digits = hex ? body.slice(1) : body;
     const code = Number.parseInt(digits, hex ? 16 : 10);
     if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return invalid;
-    // fromCodePoint throws on a lone surrogate.
+    // A lone surrogate is not a character, so it reads like any other invalid reference.
     if (code >= 0xd800 && code <= 0xdfff) return invalid;
     return String.fromCodePoint(code);
   });
