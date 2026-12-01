@@ -13,7 +13,12 @@ import {
   downloadReturnsPartName,
   fetchOneByUid,
 } from '../test-support/imap-client-fake.js';
-import ImapService, { TEXT_PART_MAX_BYTES, TEXT_PART_TRUNCATED_NOTE } from './imap.service.js';
+import { parsedBodystructure } from '../test-support/imap-wire-structure.js';
+import ImapService, {
+  EMBEDDED_HEADERS_MAX_BYTES,
+  TEXT_PART_MAX_BYTES,
+  TEXT_PART_TRUNCATED_NOTE,
+} from './imap.service.js';
 
 const FALLBACK_SOURCE_BYTES = 65_536;
 
@@ -129,6 +134,112 @@ describe('ImapService part ceilings', () => {
         expect(await read(service)).toBe('a'.repeat(TEXT_PART_MAX_BYTES));
       },
     );
+
+    // A message/rfc822 part is fetched whole, the header block of the message inside it first, so
+    // the headers get a window of their own and the text after them the same ceiling as any other.
+    describe('the text of an embedded message', () => {
+      const HEADERS = 'Subject: Original\r\nContent-Type: text/plain\r\n\r\n';
+
+      async function forwardedMessage() {
+        fetchOneByUid(client, {
+          ...plainMessage,
+          bodyStructure: await parsedBodystructure({
+            type: 'multipart/mixed',
+            parts: [{ type: 'message/rfc822', body: { type: 'text/plain', charset: 'utf-8' } }],
+          }),
+        });
+      }
+
+      /** What the server sends for the part: `headers`, then the metered body. */
+      async function* section(headers: string, body: Readable) {
+        yield Buffer.from(headers);
+        yield* body;
+      }
+
+      it.each(textReaders)(
+        'should cut the text of a message inside a message at the ceiling and say so in %s',
+        async (_name, read) => {
+          await forwardedMessage();
+          client.download.mockResolvedValue({
+            content: section(HEADERS, meteredPart(TEXT_PART_MAX_BYTES + 3 * MIB).stream),
+          });
+
+          expect(await read(service)).toBe(
+            `${'a'.repeat(TEXT_PART_MAX_BYTES)}${TEXT_PART_TRUNCATED_NOTE}`,
+          );
+          expect(client.download.mock.calls[0]?.[1]).toBe('1');
+        },
+      );
+
+      // Short of the window the part was read whole, and the text is still cut at its own ceiling.
+      it.each(textReaders)(
+        'should cut the text one byte over the ceiling although the part came whole in %s',
+        async (_name, read) => {
+          await forwardedMessage();
+          client.download.mockResolvedValue({
+            content: section(HEADERS, meteredPart(TEXT_PART_MAX_BYTES + 1).stream),
+          });
+
+          expect(await read(service)).toBe(
+            `${'a'.repeat(TEXT_PART_MAX_BYTES)}${TEXT_PART_TRUNCATED_NOTE}`,
+          );
+        },
+      );
+
+      it.each(textReaders)(
+        'should return text exactly at the ceiling whole after a long header block in %s',
+        async (_name, read) => {
+          await forwardedMessage();
+          const longHeaders = `X-Spam: ${'h'.repeat(EMBEDDED_HEADERS_MAX_BYTES - 2000)}\r\n\r\n`;
+          client.download.mockResolvedValue({
+            content: section(longHeaders, meteredPart(TEXT_PART_MAX_BYTES).stream),
+          });
+
+          expect(await read(service)).toBe('a'.repeat(TEXT_PART_MAX_BYTES));
+        },
+      );
+
+      it('should ask imapflow to stop one byte past the headers and the ceiling, and read no further', async () => {
+        await forwardedMessage();
+        let produced = () => 0;
+        let asked: number | undefined;
+        client.download.mockImplementation(
+          async (_uid: string, _part: string, options?: { maxBytes?: number }) => {
+            asked = options?.maxBytes;
+            const body = meteredPart(
+              Math.min(
+                TEXT_PART_MAX_BYTES + 8 * MIB,
+                (options?.maxBytes ?? Infinity) - HEADERS.length,
+              ),
+            );
+            produced = body.produced;
+            return { content: section(HEADERS, body.stream) };
+          },
+        );
+
+        await service.getEmail('test', '10');
+
+        expect([asked, HEADERS.length + produced()]).toEqual([
+          EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES + 1,
+          EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES + 1,
+        ]);
+      });
+
+      // A header block that outgrows its window is no message a person wrote: no text, and no more read.
+      it.each(textReaders)(
+        'should read no text from a header block that never ends within its window in %s',
+        async (_name, read) => {
+          await forwardedMessage();
+          const part = meteredPart(EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES + 8 * MIB);
+          client.download.mockResolvedValue({ content: section('', part.stream) });
+
+          expect(await read(service)).toBeFalsy();
+          expect(part.produced()).toBeLessThanOrEqual(
+            EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES + 2 * MIB,
+          );
+        },
+      );
+    });
 
     it('should hold the text ceiling at four bytes per character of the HTML conversion cap', () => {
       // Two million UTF-8 characters take at most four bytes each; the HTML cut stays the first one.

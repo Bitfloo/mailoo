@@ -16,6 +16,8 @@ interface SeedEmailOptions {
   to?: string;
   subject?: string;
   text?: string;
+  /** Send no text/plain body, so the message is only what its attachments make it. */
+  omitText?: boolean;
   html?: string;
   cc?: string[];
   bcc?: string[];
@@ -25,6 +27,7 @@ interface SeedEmailOptions {
     filename: string;
     content: string | Buffer;
     contentType?: string;
+    contentDisposition?: 'inline' | 'attachment';
   }[];
   /** nodemailer sends this as a text/calendar alternative plus an invite.ics attachment. */
   icalEvent?: { method?: string; content: string };
@@ -52,7 +55,7 @@ export async function seedEmail(options: SeedEmailOptions = {}) {
       from,
       to: options.to ?? 'test@localhost',
       subject: options.subject ?? 'Test Email',
-      text: options.text ?? 'Hello from integration tests',
+      text: options.omitText ? undefined : (options.text ?? 'Hello from integration tests'),
       html: options.html,
       cc: options.cc?.join(', '),
       bcc: options.bcc?.join(', '),
