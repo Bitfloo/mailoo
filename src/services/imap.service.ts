@@ -44,6 +44,7 @@ import {
 import formatSize from '../utils/format-size.js';
 import toIsoDate from '../utils/iso-date.js';
 import compileRfc822 from '../utils/mail-compose.js';
+import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import type { LabelStrategy } from './label-strategy.js';
 import { detectLabelStrategy } from './label-strategy.js';
 import type { SavedAttachment } from './local-calendar.service.js';
@@ -124,12 +125,12 @@ function parseAddresses(addrs: { name?: string; address?: string }[] | undefined
   return addrs.map(parseAddress);
 }
 
-function hasAttachments(bodyStructure: unknown): boolean {
-  if (!bodyStructure || typeof bodyStructure !== 'object') return false;
+function hasAttachments(bodyStructure: unknown, depth = 0): boolean {
+  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return false;
   const bs = bodyStructure as Record<string, unknown>;
   if (bs.disposition === 'attachment') return true;
   if (Array.isArray(bs.childNodes)) {
-    return bs.childNodes.some((child: unknown) => hasAttachments(child));
+    return bs.childNodes.some((child: unknown) => hasAttachments(child, depth + 1));
   }
   return false;
 }
@@ -175,9 +176,11 @@ function reportedSize(size: unknown): number | undefined {
  * Every attachment with its MIME part number, in BODYSTRUCTURE order. A filename
  * is not unique within a message, so a download needs the part number.
  */
-function listAttachmentParts(bodyStructure: unknown, partPath = ''): AttachmentPart[] {
+function listAttachmentParts(bodyStructure: unknown, partPath = '', depth = 0): AttachmentPart[] {
   const attachments: AttachmentPart[] = [];
-  if (!bodyStructure || typeof bodyStructure !== 'object') return attachments;
+  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) {
+    return attachments;
+  }
 
   const bs = bodyStructure as Record<string, unknown>;
   const effectivePath = (bs.part as string | undefined) ?? partPath;
@@ -195,7 +198,7 @@ function listAttachmentParts(bodyStructure: unknown, partPath = ''): AttachmentP
   if (Array.isArray(bs.childNodes)) {
     (bs.childNodes as unknown[]).forEach((child, i) => {
       const childPart = effectivePath ? `${effectivePath}.${i + 1}` : String(i + 1);
-      attachments.push(...listAttachmentParts(child, childPart));
+      attachments.push(...listAttachmentParts(child, childPart, depth + 1));
     });
   }
 
@@ -274,8 +277,8 @@ interface TextMimeLeaves {
  * The leaves findTextMimeParts names, with their bodyStructure nodes: a listing preview is
  * decoded by the encoding and charset of the node its part was fetched from.
  */
-function findTextMimeLeaves(bodyStructure: unknown, partPath = ''): TextMimeLeaves {
-  if (!bodyStructure || typeof bodyStructure !== 'object') return {};
+function findTextMimeLeaves(bodyStructure: unknown, partPath = '', depth = 0): TextMimeLeaves {
+  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return {};
   const bs = bodyStructure as Record<string, unknown>;
   const mime = mimeTypeOf(bs);
   if (bs.disposition === 'attachment') return {};
@@ -293,7 +296,7 @@ function findTextMimeLeaves(bodyStructure: unknown, partPath = ''): TextMimeLeav
     const childPart =
       (typeof childRecord?.part === 'string' && childRecord.part) ||
       (currentPart && currentPart !== '1' ? `${currentPart}.${i + 1}` : String(i + 1));
-    const nested = findTextMimeLeaves(child, childPart);
+    const nested = findTextMimeLeaves(child, childPart, depth + 1);
     return {
       plain: acc.plain ?? nested.plain,
       html: acc.html ?? nested.html,
@@ -2428,8 +2431,8 @@ export default class ImapService {
   /**
    * Recursively find body parts with text/calendar content type.
    */
-  private findCalendarParts(structure: unknown, prefix = ''): string[] {
-    if (!structure || typeof structure !== 'object') return [];
+  private findCalendarParts(structure: unknown, prefix = '', depth = 0): string[] {
+    if (!structure || typeof structure !== 'object' || depth > MAX_MIME_DEPTH) return [];
     const s = structure as Record<string, unknown>;
     const parts: string[] = [];
 
@@ -2449,7 +2452,7 @@ export default class ImapService {
     if (Array.isArray(s.childNodes)) {
       s.childNodes.forEach((child: unknown, i: number) => {
         const childPrefix = prefix ? `${prefix}.${i + 1}` : `${i + 1}`;
-        parts.push(...this.findCalendarParts(child, childPrefix));
+        parts.push(...this.findCalendarParts(child, childPrefix, depth + 1));
       });
     }
 
