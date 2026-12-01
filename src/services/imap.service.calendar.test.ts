@@ -1,6 +1,7 @@
 import {
   attachmentNode,
   mixedStructure,
+  nestedInMultipart,
   withoutPartNumbers,
 } from '../test-support/imap-bodystructure.js';
 import {
@@ -10,6 +11,7 @@ import {
   fetchOneByUid,
   rejectCommandsDuringFetch,
 } from '../test-support/imap-client-fake.js';
+import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import ImapService from './imap.service.js';
 
 describe('ImapService', () => {
@@ -58,6 +60,29 @@ describe('ImapService', () => {
       const parts = await service.getCalendarParts('test', 'INBOX', '9');
 
       expect(parts).toEqual(['body-of-part-2']);
+    });
+
+    it.each([
+      [MAX_MIME_DEPTH, ['body-of-part-9']],
+      [MAX_MIME_DEPTH + 1, []],
+    ])('should find a calendar part %i containers deep: %j', async (depth, expected) => {
+      fetchOneByUid(client, {
+        uid: 9,
+        bodyStructure: nestedInMultipart(depth, { part: '9', ...calendarPart }),
+      });
+      downloadReturnsPartName(client);
+
+      expect(await service.getCalendarParts('test', 'INBOX', '9')).toEqual(expected);
+    });
+
+    it('should return no calendar part, not overflow the stack, for a 100000-level nest', async () => {
+      fetchOneByUid(client, {
+        uid: 9,
+        bodyStructure: nestedInMultipart(100_000, { part: '9', ...calendarPart }),
+      });
+      downloadReturnsPartName(client);
+
+      expect(await service.getCalendarParts('test', 'INBOX', '9')).toEqual([]);
     });
 
     // RFC 3501: a non-multipart message has only part 1; imapflow gives its root no part number.

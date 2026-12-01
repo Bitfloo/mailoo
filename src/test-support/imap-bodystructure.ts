@@ -55,3 +55,12 @@ export const singlePartAttachment = {
   disposition: 'attachment',
   dispositionParameters: { filename: 'a.pdf' },
 };
+
+/** `depth` multipart/mixed containers around `leaf`, built without recursion. */
+export function nestedInMultipart(depth: number, leaf: object): object {
+  let node: object = leaf;
+  for (let level = 0; level < depth; level += 1) {
+    node = { type: 'multipart/mixed', childNodes: [node] };
+  }
+  return node;
+}

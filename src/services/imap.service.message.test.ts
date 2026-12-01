@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { unreadableSearchAnswer } from '../test-support/fake-imapflow.js';
+import { nestedInMultipart } from '../test-support/imap-bodystructure.js';
 import {
   createMockConnectionManager,
   createMockImapClient,
@@ -7,6 +8,7 @@ import {
   fetchServesRows,
   rejectCommandsDuringFetch,
 } from '../test-support/imap-client-fake.js';
+import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import ImapService, { extractReferences } from './imap.service.js';
 
 /** A message as imapflow fetches it for get_email: ENVELOPE, FLAGS, BODYSTRUCTURE and the source. */
@@ -39,6 +41,36 @@ describe('ImapService', () => {
   });
 
   describe('getEmail', () => {
+    it('should read the body from the source when the structure nests 100000 levels', async () => {
+      fetchOneByUid(
+        client,
+        fetchedMessage(['Content-Type: text/plain'], 'Hello', {
+          bodyStructure: nestedInMultipart(100_000, { type: 'text/plain', part: '9' }),
+        }),
+      );
+
+      const email = await service.getEmail('test', '10');
+
+      expect(email.bodyText).toBe('Hello');
+    });
+
+    it.each([
+      [MAX_MIME_DEPTH, true],
+      [MAX_MIME_DEPTH + 1, false],
+    ])('should list an attachment %i containers deep: %s', async (depth, listed) => {
+      const attachment = { type: 'application/pdf', part: '9', disposition: 'attachment' };
+      fetchOneByUid(
+        client,
+        fetchedMessage(['Content-Type: text/plain'], 'Hello', {
+          bodyStructure: nestedInMultipart(depth, attachment),
+        }),
+      );
+
+      const email = await service.getEmail('test', '10');
+
+      expect([email.hasAttachments, email.attachments.length]).toEqual([listed, listed ? 1 : 0]);
+    });
+
     it('downloads leaf text parts rather than hardcoded part 1, and keeps Original Message', async () => {
       client.fetchOne.mockResolvedValue({
         uid: 10,

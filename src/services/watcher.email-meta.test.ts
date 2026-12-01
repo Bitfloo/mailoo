@@ -1,3 +1,5 @@
+import { nestedInMultipart } from '../test-support/imap-bodystructure.js';
+import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import type { WatcherFetchMessage } from './watcher.service.js';
 import { buildEmailMeta } from './watcher.service.js';
 
@@ -114,5 +116,15 @@ describe('buildEmailMeta', () => {
       bodyStructure: { type: 'multipart/alternative', childNodes: [textPart] },
     });
     expect([withPdf.hasAttachments, textOnly.hasAttachments]).toEqual([true, false]);
+  });
+
+  it.each([
+    [MAX_MIME_DEPTH, true],
+    [MAX_MIME_DEPTH + 1, false],
+    [100_000, false],
+  ])('should see an attachment %i containers deep: %s', (depth, expected) => {
+    const pdf = { part: '9', type: 'application/pdf', disposition: 'attachment' };
+    const meta = buildEmailMeta({ ...fetched, bodyStructure: nestedInMultipart(depth, pdf) });
+    expect(meta.hasAttachments).toBe(expected);
   });
 });
