@@ -238,6 +238,7 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ['data-src', '<td data-src="https://example.com/a.png">x</td>'],
     ['a title that quotes background', '<td title="background=https://example.com/b.png">x</td>'],
     ['data-href with a relative value', '<a data-href="/local">x</a>'],
+    ['an href with no value', '<a href>x</a>'],
     ['hreflang', '<a href="https://example.com/" hreflang="en">x</a>'],
     ['an href whose https scheme is entity-encoded', '<a href="&#104;ttps://example.com/">x</a>'],
   ])('keeps %s', (_case, html) => {

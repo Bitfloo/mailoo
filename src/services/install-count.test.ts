@@ -1124,12 +1124,21 @@ describe('install count through the process environment and the global fetch', (
 
   it('should list in the README exactly the generic headers a collector receives', async () => {
     const received = await headersACollectorReceives();
-    // host and content-length depend on the port and the body, so the README names them only.
-    const nameOnly = new Set(['host', 'content-length']);
+    // host and content-length depend on the port and the body, and accept-encoding on the scheme,
+    // so the README names them only.
+    const nameOnly = new Set(['host', 'content-length', 'accept-encoding']);
     const expected = Object.entries(received)
       .filter(([name]) => name !== 'content-type' && name !== 'user-agent')
       .map(([name, value]) => (nameOnly.has(name) ? name : `${name}: ${value}`));
     expect((await readmeGenericHeaders()).sort()).toEqual(expected.sort());
+  });
+
+  // The fixture collector is http. Over https Node's fetch also offers br, which the README says.
+  it('should offer an http collector the encodings the README names for http', async () => {
+    const received = await headersACollectorReceives();
+    expect(received['accept-encoding']).toBe('gzip, deflate');
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+    expect(readme).toContain('`accept-encoding` (gzip and deflate, and br as well over https)');
   });
 
   it('should send a collector no cookie or authorization header', async () => {
