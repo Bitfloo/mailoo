@@ -194,6 +194,16 @@ function sanitizeEmailHtml(html: string): string {
  * Escapes a text/plain part for format="full", so a client that renders the result as HTML shows
  * the text and loads nothing. `&` first, so a written `&lt;` stays text as well.
  */
+/**
+ * The first `limit` characters of an escaped plain part, cut back to before an entity the limit
+ * would split. Every `&` in escaped text starts an entity that ends at the next `;`.
+ */
+function cutEscapedPlain(escaped: string, limit: number): string {
+  const head = escaped.slice(0, limit);
+  const amp = head.lastIndexOf('&');
+  return amp !== -1 && !head.includes(';', amp) ? head.slice(0, amp) : head;
+}
+
 function escapePlainForHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -240,6 +250,31 @@ export function preferRicherPlain(plain: string | undefined, html: string | unde
 
 export const DEFAULT_BODY_MAX_LENGTH = 20_000;
 
+interface FormattedBody {
+  body: string;
+  /** True when body is an escaped plain part, which a cap must not cut inside an entity. */
+  escaped: boolean;
+}
+
+function formatBody(
+  bodyText: string | undefined,
+  bodyHtml: string | undefined,
+  format: BodyFormat,
+): FormattedBody {
+  if (format === 'full') {
+    const plain = bodyText && !looksLikeRawMime(bodyText) ? bodyText : undefined;
+    if (plain !== undefined) return { body: escapePlainForHtml(plain), escaped: true };
+    const html = bodyHtml !== undefined ? sanitizeEmailHtml(bodyHtml) : '(no content)';
+    return { body: html, escaped: false };
+  }
+  const base = preferRicherPlain(bodyText, bodyHtml) || '(no content)';
+  return { body: format === 'stripped' ? stripReplyChain(base) : base, escaped: false };
+}
+
+function cutBody(body: string, escaped: boolean, limit: number): string {
+  return escaped ? cutEscapedPlain(body, limit) : body.slice(0, limit);
+}
+
 /**
  * Applies the requested body format and optional character cap.
  *
@@ -254,22 +289,11 @@ export function applyBodyFormat(
   format: BodyFormat,
   maxLength?: number,
 ): string {
-  let body: string;
-
-  if (format === 'full') {
-    const plain = bodyText && !looksLikeRawMime(bodyText) ? bodyText : undefined;
-    if (plain !== undefined) body = escapePlainForHtml(plain);
-    else body = bodyHtml !== undefined ? sanitizeEmailHtml(bodyHtml) : '(no content)';
-  } else {
-    const base = preferRicherPlain(bodyText, bodyHtml) || '(no content)';
-    body = format === 'stripped' ? stripReplyChain(base) : base;
-  }
-
+  const { body, escaped } = formatBody(bodyText, bodyHtml, format);
   if (maxLength !== undefined && maxLength > 0 && body.length > maxLength) {
-    const remaining = body.length - maxLength;
-    body = `${body.slice(0, maxLength)}\n\n… (${remaining} more characters — increase maxLength to read the full body)`;
+    const head = cutBody(body, escaped, maxLength);
+    return `${head}\n\n… (${body.length - head.length} more characters — increase maxLength to read the full body)`;
   }
-
   return body;
 }
 
@@ -286,11 +310,11 @@ export function applyBodyFormatWithDefaultCap(
   if (maxLength !== undefined) {
     return applyBodyFormat(bodyText, bodyHtml, format, maxLength);
   }
-  const formatted = applyBodyFormat(bodyText, bodyHtml, format);
-  if (formatted.length > DEFAULT_BODY_MAX_LENGTH) {
-    return `${formatted.slice(0, DEFAULT_BODY_MAX_LENGTH)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`;
+  const { body, escaped } = formatBody(bodyText, bodyHtml, format);
+  if (body.length > DEFAULT_BODY_MAX_LENGTH) {
+    return `${cutBody(body, escaped, DEFAULT_BODY_MAX_LENGTH)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`;
   }
-  return formatted;
+  return body;
 }
 
 export const BASE64_QUANTUM_CHARS = 4;
