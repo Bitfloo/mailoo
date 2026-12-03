@@ -83,7 +83,7 @@ describe('HTTP session isolation', () => {
     } finally {
       await host.close();
       await listener.close();
-      await fs.rm(queueRoot, { recursive: true, force: true });
+      await fs.rm(queueRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -144,7 +144,7 @@ describe('HTTP session isolation', () => {
     } finally {
       await host.close();
       await listener.close();
-      await fs.rm(queueRoot, { recursive: true, force: true });
+      await fs.rm(queueRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });

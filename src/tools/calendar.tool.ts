@@ -11,12 +11,8 @@
  * - analyze_email_for_scheduling — detect events + reminders in email; AI decides what to create
  */
 
-import { join } from 'node:path';
-
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-
-import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
 import audit from '../safety/audit.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import type CalendarService from '../services/calendar.service.js';
@@ -29,6 +25,7 @@ import type LocalCalendarService from '../services/local-calendar.service.js';
 import type { AddEventStatus } from '../services/local-calendar.service.js';
 import { ADD_EVENT_STATUSES, isSettledAddStatus } from '../services/local-calendar.service.js';
 import type RemindersService from '../services/reminders.service.js';
+import prepareCalendarAttachmentDir from '../utils/calendar-attachments.js';
 import { buildCalendarNotes } from '../utils/calendar-notes.js';
 import { extractConferenceDetails } from '../utils/conference-details.js';
 import { extractMeetingUrl } from '../utils/meeting-url.js';
@@ -268,10 +265,7 @@ function registerCalendarGroup(
           }[] = [];
 
           if (saveAttachments && email.attachments.length > 0) {
-            const destDir = join(
-              CALENDAR_ATTACHMENTS_DIR,
-              `${account}-${emailId}`.replace(/[^a-zA-Z0-9-_]/g, '_'),
-            );
+            const destDir = await prepareCalendarAttachmentDir(account, emailId);
             savedAttachments = await imapService.saveEmailAttachments(
               account,
               emailId,

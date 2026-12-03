@@ -14,6 +14,7 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
 import { loadConfig } from './config/loader.js';
+import restrictStateDir from './config/state-dir.js';
 import { bindServer, markInitialized, mcpLog } from './logging.js';
 import registerAllPrompts from './prompts/register.js';
 import registerAllResources from './resources/register.js';
@@ -92,6 +93,7 @@ function reportToStderr(message: string): void {
 
 async function runServer(): Promise<void> {
   const config = await loadConfig();
+  await restrictStateDir();
 
   const { connections, imap: imapService, smtp: smtpService } = createMailServices(config);
   const templateService = new TemplateService();
@@ -226,6 +228,7 @@ async function runServer(): Promise<void> {
 
 async function runHttpServer(policy: ReturnType<typeof readHttpLaunchOptions>): Promise<void> {
   const config = await loadConfig();
+  await restrictStateDir();
 
   // One bearer token is one principal. The host keeps the rate limit, schedule
   // queue, watcher, and hooks process-wide, as on stdio. Each HTTP session only

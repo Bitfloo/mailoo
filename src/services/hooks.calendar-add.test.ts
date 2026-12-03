@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises';
+import { chmod, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { MockInstance } from 'vitest';
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
@@ -9,21 +9,32 @@ import HooksService from './hooks.service.js';
 import type ImapService from './imap.service.js';
 import LocalCalendarService from './local-calendar.service.js';
 
-const { stateHome, previousStateHome } = await vi.hoisted(async () => {
+const { stateHome, dataHome, previousStateHome, previousDataHome } = await vi.hoisted(async () => {
   const { mkdtemp } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const previous = process.env.XDG_STATE_HOME;
-  const dir = await mkdtemp(join(tmpdir(), 'mailoo-hooks-state-'));
-  // Set before config/xdg loads: calendar-state must never write the real ~/.local/state.
-  process.env.XDG_STATE_HOME = dir;
-  return { stateHome: dir, previousStateHome: previous };
+  const previousState = process.env.XDG_STATE_HOME;
+  const previousData = process.env.XDG_DATA_HOME;
+  const state = await mkdtemp(join(tmpdir(), 'mailoo-hooks-state-'));
+  const data = await mkdtemp(join(tmpdir(), 'mailoo-hooks-data-'));
+  // Set before config/xdg loads: calendar-state and calendar-attachments must never write under HOME.
+  process.env.XDG_STATE_HOME = state;
+  process.env.XDG_DATA_HOME = data;
+  return {
+    stateHome: state,
+    dataHome: data,
+    previousStateHome: previousState,
+    previousDataHome: previousData,
+  };
 });
 
 afterAll(async () => {
   if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
   else process.env.XDG_STATE_HOME = previousStateHome;
+  if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME;
+  else process.env.XDG_DATA_HOME = previousDataHome;
   await rm(stateHome, { recursive: true, force: true });
+  await rm(dataHome, { recursive: true, force: true });
 });
 
 vi.mock('../logging.js', () => ({
@@ -107,6 +118,20 @@ describe('HooksService calendar auto-add', () => {
       ],
     });
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'should set a calendar-attachments directory left at 0775 to owner-only before saving',
+    async () => {
+      await mkdir(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
+      await chmod(CALENDAR_ATTACHMENTS_DIR, 0o775);
+      const imap = await autoAdd({ ...invitation('70'), attachments: [AGENDA] }, () => {});
+      expect(imap.saveEmailAttachments.mock.calls).toEqual([
+        ['work', '70', 'Projects', path.join(CALENDAR_ATTACHMENTS_DIR, 'work-70')],
+      ]);
+      // eslint-disable-next-line no-bitwise
+      expect((await stat(CALENDAR_ATTACHMENTS_DIR)).mode & 0o777).toBe(0o700);
+    },
+  );
 
   it('should still add the event at the mail date when getCalendarParts rejects', async () => {
     await autoAdd(invitation('8'), (imap) => {

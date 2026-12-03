@@ -9,12 +9,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import restrictStateDir from '../config/state-dir.js';
 import { SCHEDULED_DIR } from '../config/xdg.js';
 import RateLimitError from '../safety/rate-limit-error.js';
 import { recipientEmail, validateInputLength } from '../safety/validation.js';
 import type { ScheduledEmail, SendResult } from '../types/index.js';
 import writeFileAtomic from '../utils/atomic-write.js';
 import { acquireClaim, errnoCode, releaseClaim, startClaimRenewal } from '../utils/file-claim.js';
+import ensurePrivateDir, { assertOwnDirectory } from '../utils/private-dir.js';
 import type ImapService from './imap.service.js';
 import type SmtpService from './smtp.service.js';
 
@@ -513,8 +515,14 @@ export default class SchedulerService {
   }
 
   private async ensureDirs(): Promise<void> {
-    await fs.mkdir(this.pendingDir, { recursive: true });
-    await fs.mkdir(this.sentDir, { recursive: true });
+    // A separate cron process reaches the queue without a server start, so the state root is
+    // tightened here, before the queue is looked at: group members then cannot swap the queue
+    // directory. A queue directory that is not this user's own is refused, not read.
+    await restrictStateDir();
+    await assertOwnDirectory(this.pendingDir, 'scheduled queue directory');
+    await assertOwnDirectory(this.sentDir, 'scheduled queue directory');
+    await ensurePrivateDir(this.pendingDir);
+    await ensurePrivateDir(this.sentDir);
   }
 
   private async writeScheduledFile(scheduled: ScheduledEmail): Promise<void> {

@@ -229,6 +229,16 @@ describe('writer lease', () => {
     expect((await fs.stat(path.dirname(lockPath))).mode % 0o1000).toBe(0o700);
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'should set an existing lock directory left open to the group to owner-only',
+    async () => {
+      await fs.mkdir(path.dirname(lockPath), { recursive: true });
+      await fs.chmod(path.dirname(lockPath), 0o775);
+      await startProcess().lease.tick();
+      expect((await fs.stat(path.dirname(lockPath))).mode % 0o1000).toBe(0o700);
+    },
+  );
+
   it('should not start writers again while a lease loss is still stopping them', async () => {
     const events: string[] = [];
     let finishStopping: () => void = () => {};

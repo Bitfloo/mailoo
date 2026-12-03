@@ -40,6 +40,32 @@ describe('calendar state file', () => {
     expect(await isCalendarProcessed('personal', '1')).toBe(true);
   });
 
+  // The first write may be what creates the Mailoo state directory.
+  it.skipIf(process.platform === 'win32')(
+    'should create a missing state directory for its owner only',
+    async () => {
+      const previous = process.umask(0o022);
+      try {
+        await markCalendarProcessed('personal', '1', 'event');
+      } finally {
+        process.umask(previous);
+      }
+      // eslint-disable-next-line no-bitwise
+      expect((await fs.stat(stateDir)).mode & 0o777).toBe(0o700);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'should tighten a state directory left open to the group',
+    async () => {
+      await fs.mkdir(stateDir, { recursive: true });
+      await fs.chmod(stateDir, 0o775);
+      await markCalendarProcessed('personal', '1', 'event');
+      // eslint-disable-next-line no-bitwise
+      expect((await fs.stat(stateDir)).mode & 0o777).toBe(0o700);
+    },
+  );
+
   it('should report a damaged state file instead of reading it as empty', async () => {
     // A truncated write leaves this shape. Reading it as empty re-adds every calendar event.
     await fs.mkdir(stateDir, { recursive: true });

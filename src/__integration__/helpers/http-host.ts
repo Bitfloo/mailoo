@@ -211,7 +211,9 @@ export async function startHost(
       await host.close();
       await listener.close();
       await connections.closeAll();
-      await fs.rm(queueRoot, { recursive: true, force: true });
+      // close() only stops the timer: a check the first tick started may still be creating the
+      // queue directories, which makes the removal see a directory that is not empty.
+      await fs.rm(queueRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     },
   };
 }

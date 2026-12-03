@@ -1,3 +1,5 @@
+import { chmod, mkdir, stat } from 'node:fs/promises';
+import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
 import CalendarService from '../services/calendar.service.js';
 import type { AddEventResult, AddEventStatus } from '../services/local-calendar.service.js';
 import type { AddReminderResult } from '../services/reminders.service.js';
@@ -104,6 +106,22 @@ function captureWriteTools(fakes: Fakes): Record<string, Handler> {
 async function lastEntry() {
   return (await readAuditEntries(auditHome)).at(-1);
 }
+
+describe.skipIf(process.platform === 'win32')('add_to_calendar attachment directory', () => {
+  it('should set a calendar-attachments directory left at 0775 to owner-only before saving', async () => {
+    await mkdir(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
+    await chmod(CALENDAR_ATTACHMENTS_DIR, 0o775);
+    const tools = captureWriteTools({
+      email: {
+        ...EMAIL,
+        attachments: [{ filename: 'agenda.pdf', mimeType: 'application/pdf', size: 2048 }],
+      },
+    });
+    await tools.add_to_calendar(CALENDAR_ARGS);
+    // eslint-disable-next-line no-bitwise
+    expect((await stat(CALENDAR_ATTACHMENTS_DIR)).mode & 0o777).toBe(0o700);
+  });
+});
 
 describe('add_to_calendar audit log', () => {
   it.each<AddEventStatus>(['added', 'duplicate', 'cancelled'])(
