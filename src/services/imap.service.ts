@@ -31,6 +31,7 @@ import type {
   QuotaInfo,
   SenderStat,
 } from '../types/index.js';
+import { PRIVATE_FILE_MODE } from '../utils/atomic-write.js';
 import { parseSenderAuth } from '../utils/auth-headers.js';
 import {
   BASE64_QUANTUM_BYTES,
@@ -45,6 +46,7 @@ import formatSize from '../utils/format-size.js';
 import toIsoDate from '../utils/iso-date.js';
 import compileRfc822 from '../utils/mail-compose.js';
 import MAX_MIME_DEPTH from '../utils/mime-depth.js';
+import ensurePrivateDir from '../utils/private-dir.js';
 import type { LabelStrategy } from './label-strategy.js';
 import { detectLabelStrategy } from './label-strategy.js';
 import type { SavedAttachment } from './local-calendar.service.js';
@@ -490,8 +492,9 @@ async function writeAttachmentParts(
   destDir: string,
   maxBytes: number,
 ): Promise<SavedAttachment[]> {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  await mkdir(destDir, { recursive: true });
+  const { writeFile } = await import('node:fs/promises');
+  // Saved attachments are mail content: only their owner may list or read them.
+  await ensurePrivateDir(destDir);
   const saved: SavedAttachment[] = [];
   const usedNames = new Set<string>();
   // eslint-disable-next-line no-restricted-syntax
@@ -508,7 +511,7 @@ async function writeAttachmentParts(
       if (downloaded && !downloaded.truncated) {
         const { content } = downloaded;
         // eslint-disable-next-line no-await-in-loop
-        await writeFile(localPath, content);
+        await writeFile(localPath, content, { mode: PRIVATE_FILE_MODE });
         saved.push({
           filename: meta.filename,
           localPath,

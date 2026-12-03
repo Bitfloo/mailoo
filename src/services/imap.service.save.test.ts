@@ -248,6 +248,53 @@ describe('ImapService', () => {
       await expect(fs.stat(destDir)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    describe.skipIf(process.platform === 'win32')('modes', () => {
+      async function save(destDir: string): Promise<void> {
+        fetchOneByUid(client, {
+          uid: 9,
+          bodyStructure: twinAttachmentStructure('a.txt'),
+        });
+        downloadReturnsPartName(client);
+        const previous = process.umask(0o022);
+        try {
+          await service.saveEmailAttachments('test', '9', 'INBOX', destDir);
+        } finally {
+          process.umask(previous);
+        }
+      }
+
+      async function modeOf(target: string): Promise<number> {
+        // eslint-disable-next-line no-bitwise
+        return (await fs.stat(target)).mode & 0o777;
+      }
+
+      // Calendar attachments are mail content: only their owner may read them.
+      it('should create the destination for its owner only and write the files for their owner only', async () => {
+        const destDir = path.join(root, 'out');
+        await save(destDir);
+        const names = await fs.readdir(destDir);
+        expect(names.length).toBeGreaterThan(0);
+        expect([
+          await modeOf(destDir),
+          ...(await Promise.all(names.map(async (name) => modeOf(path.join(destDir, name))))),
+        ]).toEqual([0o700, ...names.map(() => 0o600)]);
+      });
+
+      it('should set an existing destination left open to others to owner-only', async () => {
+        const destDir = path.join(root, 'out');
+        await fs.mkdir(destDir);
+        await fs.chmod(destDir, 0o755);
+        await save(destDir);
+        expect(await modeOf(destDir)).toBe(0o700);
+      });
+
+      it('should create a missing parent of the destination for its owner only', async () => {
+        const parent = path.join(root, 'calendar-attachments');
+        await save(path.join(parent, 'out'));
+        expect(await modeOf(parent)).toBe(0o700);
+      });
+    });
+
     it('should issue no command while a FETCH is open', async () => {
       const message = { uid: 9, bodyStructure: twinAttachmentStructure('a.txt', 'b.txt') };
       fetchOneByUid(client, message);
