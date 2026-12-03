@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { PRIVATE_FILE_MODE } from './atomic-write.js';
+import { tightenPrivateFile } from './private-dir.js';
 
 export function errnoCode(err: unknown): string | undefined {
   if (typeof err !== 'object' || err === null || !('code' in err)) return undefined;
@@ -24,7 +25,11 @@ async function createClaim(lockPath: string, token: string): Promise<boolean> {
     await fs.writeFile(lockPath, token, { flag: 'wx', mode: PRIVATE_FILE_MODE });
     return true;
   } catch (err) {
-    if (errnoCode(err) === 'EEXIST') return false;
+    if (errnoCode(err) === 'EEXIST') {
+      // A lock an earlier version made readable by others stays that way while its holder keeps it.
+      await tightenPrivateFile(lockPath);
+      return false;
+    }
     throw err;
   }
 }

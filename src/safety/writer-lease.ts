@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import { xdg } from '../config/xdg.js';
 import { acquireClaim, errnoCode, releaseClaim } from '../utils/file-claim.js';
+import ensurePrivateDir from '../utils/private-dir.js';
 
 export const WRITER_LEASE_FILE = path.join(xdg.state, 'mailbox-writers.lock');
 export const WRITER_LEASE_RENEW_MS = 30_000;
@@ -55,7 +56,7 @@ export function createWriterLease(options: WriterLeaseOptions): WriterLease {
 
   const step = async (): Promise<void> => {
     if (token === undefined) {
-      await fs.mkdir(path.dirname(options.lockPath), { recursive: true, mode: 0o700 });
+      await ensurePrivateDir(path.dirname(options.lockPath));
       const acquired = await acquireClaim(options.lockPath, WRITER_LEASE_STALE_MS, now());
       if (acquired === undefined) return;
       if (halted) {

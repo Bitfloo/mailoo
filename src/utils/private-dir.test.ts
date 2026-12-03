@@ -124,11 +124,33 @@ describe.skipIf(process.platform === 'win32')('ensurePrivateDir', () => {
     await expect(fs.stat(dir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('should reject when the directory cannot be inspected', async () => {
+  it('should treat a path below a file as a directory that is missing', async () => {
     const file = path.join(root, 'plain');
     await fs.writeFile(file, 'x');
-    await expect(tightenPrivateDir(path.join(file, 'state'))).rejects.toMatchObject({
-      code: 'ENOTDIR',
-    });
+    await expect(tightenPrivateDir(path.join(file, 'state'))).resolves.toBeUndefined();
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'should reject when the directory cannot be opened',
+    async () => {
+      const closed = path.join(root, 'closed');
+      await fs.mkdir(path.join(closed, 'state'), { recursive: true });
+      await fs.chmod(closed, 0o000);
+      try {
+        await expect(tightenPrivateDir(path.join(closed, 'state'))).rejects.toMatchObject({
+          code: 'EACCES',
+        });
+      } finally {
+        await fs.chmod(closed, 0o700);
+      }
+    },
+  );
+
+  it('should leave a file at the path as it was', async () => {
+    const file = path.join(root, 'plain');
+    await fs.writeFile(file, 'x');
+    await fs.chmod(file, 0o644);
+    await tightenPrivateDir(file);
+    expect(await modeOf(file)).toBe(0o644);
   });
 });

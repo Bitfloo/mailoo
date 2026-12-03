@@ -66,6 +66,32 @@ describe('acquireClaim', () => {
     },
   );
 
+  // A lock a pre-fix process left at 0644 is readable by other users for as long as it is held.
+  it.skipIf(process.platform === 'win32')(
+    'should set a live lock left readable by others to owner-only',
+    async () => {
+      await fs.writeFile(lockPath, 'holder', { flag: 'wx', mode: 0o644 });
+      await fs.chmod(lockPath, 0o644);
+      expect(await acquireClaim(lockPath, 60_000)).toBeUndefined();
+      // eslint-disable-next-line no-bitwise
+      expect((await fs.stat(lockPath)).mode & 0o777).toBe(0o600);
+      expect(await fs.readFile(lockPath, 'utf8')).toBe('holder');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'should leave the target of a symlinked lock as it was',
+    async () => {
+      const target = path.join(root, 'target');
+      await fs.writeFile(target, 'holder');
+      await fs.chmod(target, 0o644);
+      await fs.symlink(target, lockPath);
+      await acquireClaim(lockPath, 60_000);
+      // eslint-disable-next-line no-bitwise
+      expect((await fs.stat(target)).mode & 0o777).toBe(0o644);
+    },
+  );
+
   async function writeStaleLock(): Promise<void> {
     await fs.writeFile(lockPath, 'dead holder', { flag: 'wx' });
     const abandonedAt = new Date(Date.now() - 120_000);

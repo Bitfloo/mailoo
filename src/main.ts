@@ -14,7 +14,7 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
 import { loadConfig } from './config/loader.js';
-import { xdg } from './config/xdg.js';
+import restrictStateDir from './config/state-dir.js';
 import { bindServer, markInitialized, mcpLog } from './logging.js';
 import registerAllPrompts from './prompts/register.js';
 import registerAllResources from './resources/register.js';
@@ -40,8 +40,6 @@ import SchedulerService, { startSchedulerLoop } from './services/scheduler.servi
 import TemplateService from './services/template.service.js';
 import WatcherService from './services/watcher.service.js';
 import registerAllTools from './tools/register.js';
-import { errnoCode } from './utils/file-claim.js';
-import { tightenPrivateDir } from './utils/private-dir.js';
 
 const HELP = `
 mailoo — IMAP/SMTP MCP server
@@ -91,24 +89,6 @@ function exitProcess(code: number): void {
 
 function reportToStderr(message: string): void {
   process.stderr.write(`[mailoo] ${message}\n`);
-}
-
-/**
- * The state directory holds the writer lease, queued mail and calendar state.
- * Every server start leaves an existing one owner-only, read-only and HTTP
- * included, before anything is written there. A missing one is not created
- * here: a read-only start writes nothing, and what creates it later makes it
- * owner-only. A directory that cannot be changed does not stop the server; the
- * start says so.
- */
-async function restrictStateDir(): Promise<void> {
-  try {
-    await tightenPrivateDir(xdg.state);
-  } catch (err) {
-    process.stderr.write(
-      `[mailoo] could not restrict the state directory to its owner (${errnoCode(err) ?? 'error'})\n`,
-    );
-  }
 }
 
 async function runServer(): Promise<void> {
