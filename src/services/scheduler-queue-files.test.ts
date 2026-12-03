@@ -38,6 +38,30 @@ async function scheduleHello(service: InstanceType<typeof SchedulerService>) {
 }
 
 describe('SchedulerService queue files', () => {
+  // The first schedule may be what creates the Mailoo state directory, which also holds the lease.
+  it.skipIf(process.platform === 'win32')(
+    'should create the state directory and the queue for their owner only',
+    async () => {
+      const mailooState = path.join(stateHome, 'mailoo');
+      await fs.rm(mailooState, { recursive: true, force: true });
+      const { service } = createService();
+      const previous = process.umask(0o022);
+      try {
+        await scheduleHello(service);
+      } finally {
+        process.umask(previous);
+      }
+      const modes = await Promise.all(
+        [mailooState, scheduledDir, path.join(scheduledDir, 'sent')].map(
+          async (dir) =>
+            // eslint-disable-next-line no-bitwise
+            (await fs.stat(dir)).mode & 0o777,
+        ),
+      );
+      expect(modes).toEqual([0o700, 0o700, 0o700]);
+    },
+  );
+
   it('does not delete a file outside the queue when the schedule id leaves the directory', async () => {
     const canaryDir = path.join(stateHome, 'mailoo', 'canary');
     await fs.mkdir(canaryDir, { recursive: true });

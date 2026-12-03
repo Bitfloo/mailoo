@@ -15,6 +15,7 @@ import { recipientEmail, validateInputLength } from '../safety/validation.js';
 import type { ScheduledEmail, SendResult } from '../types/index.js';
 import writeFileAtomic from '../utils/atomic-write.js';
 import { acquireClaim, errnoCode, releaseClaim, startClaimRenewal } from '../utils/file-claim.js';
+import ensurePrivateDir from '../utils/private-dir.js';
 import type ImapService from './imap.service.js';
 import type SmtpService from './smtp.service.js';
 
@@ -513,8 +514,8 @@ export default class SchedulerService {
   }
 
   private async ensureDirs(): Promise<void> {
-    await fs.mkdir(this.pendingDir, { recursive: true });
-    await fs.mkdir(this.sentDir, { recursive: true });
+    await ensurePrivateDir(this.pendingDir);
+    await ensurePrivateDir(this.sentDir);
   }
 
   private async writeScheduledFile(scheduled: ScheduledEmail): Promise<void> {

@@ -91,6 +91,8 @@ export async function startMailoo(
   collectorUrl: string,
   configToml?: string,
   preload: string[] = [],
+  /** Runs before the child starts, so a test can leave the state home in a given condition. */
+  prepare?: (paths: { stateHome: string }) => Promise<void>,
 ): Promise<Started> {
   const root = await mkdtemp(path.join(os.tmpdir(), 'mailoo-install-main-'));
   // Registered before anything can throw; hooks run last-in first, so the child is stopped before this.
@@ -105,6 +107,7 @@ export async function startMailoo(
     await writeFile(configPath, configToml);
     await chmod(configPath, 0o600);
   }
+  await prepare?.({ stateHome });
   const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
   const child = spawn(
     process.execPath,

@@ -16,6 +16,7 @@ import { xdg } from '../config/xdg.js';
 import { PRIVATE_FILE_MODE } from '../utils/atomic-write.js';
 import { errnoCode } from '../utils/file-claim.js';
 import { isLoopbackHost } from '../utils/loopback.js';
+import ensurePrivateDir from '../utils/private-dir.js';
 
 export const INSTALL_COUNT_PRODUCT = 'mailoo';
 export const INSTALL_COUNT_EVENT = 'install' as const;
@@ -202,7 +203,8 @@ export async function recordInstall(input: RecordInstallInput): Promise<InstallC
     if (payload === undefined) return notSent('rejected');
 
     // The exclusive create fails with ENOENT in a state dir that does not exist yet.
-    await fs.mkdir(input.stateDir, { recursive: true });
+    // Owner-only: the state dir also holds the writer lease and the queued mail.
+    await ensurePrivateDir(input.stateDir);
     // The claim stays whatever the collector answers: a count may be lost, never repeated.
     const claim = await claimMarker(markerFile(input.stateDir));
     if (claim === 'taken') return notSent('already');

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { CALENDAR_STATE_FILE } from '../config/xdg.js';
 import writeFileAtomic from './atomic-write.js';
 import { acquireClaim, errnoCode, releaseClaim, startClaimRenewal } from './file-claim.js';
+import ensurePrivateDir from './private-dir.js';
 
 export const CALENDAR_LOCK_FILE = `${CALENDAR_STATE_FILE}.lock`;
 
@@ -62,7 +63,7 @@ async function readState(): Promise<StateFile> {
 }
 
 async function writeState(state: StateFile): Promise<void> {
-  await fs.mkdir(path.dirname(CALENDAR_STATE_FILE), { recursive: true });
+  await ensurePrivateDir(path.dirname(CALENDAR_STATE_FILE));
   await writeFileAtomic(CALENDAR_STATE_FILE, JSON.stringify(state, null, 2));
 }
 
@@ -80,7 +81,7 @@ async function acquireStateLock(retries: number): Promise<string> {
 
 /** Run fn while holding the state lock, so two processes cannot drop each other's entries. */
 async function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
-  await fs.mkdir(path.dirname(CALENDAR_LOCK_FILE), { recursive: true });
+  await ensurePrivateDir(path.dirname(CALENDAR_LOCK_FILE));
   const token = await acquireStateLock(LOCK_RETRIES);
   const stopRenewal = startClaimRenewal(CALENDAR_LOCK_FILE, CALENDAR_LOCK_RENEW_MS);
   try {

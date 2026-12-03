@@ -10,15 +10,18 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 
+import { PRIVATE_FILE_MODE } from './atomic-write.js';
+
 export function errnoCode(err: unknown): string | undefined {
   if (typeof err !== 'object' || err === null || !('code' in err)) return undefined;
   const { code } = err as { code?: unknown };
   return typeof code === 'string' ? code : undefined;
 }
 
+/** Owner-only, like the rest of the state directory the lock sits in. */
 async function createClaim(lockPath: string, token: string): Promise<boolean> {
   try {
-    await fs.writeFile(lockPath, token, { flag: 'wx' });
+    await fs.writeFile(lockPath, token, { flag: 'wx', mode: PRIVATE_FILE_MODE });
     return true;
   } catch (err) {
     if (errnoCode(err) === 'EEXIST') return false;

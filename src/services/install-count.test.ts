@@ -372,6 +372,37 @@ describe('install count', () => {
     expect(info.mode & 0o777).toBe(0o600);
   });
 
+  // The state directory also holds the writer lease, the queued mail and the audit-adjacent
+  // state, so what creates it first must not leave it open to the group or to others.
+  it.skipIf(process.platform === 'win32').each([
+    ['022', 0o022],
+    ['002', 0o002],
+  ] as const)(
+    'should create a missing state directory for the owner only under umask %s',
+    async (_label, mask) => {
+      const previous = process.umask(mask);
+      onTestFinished(() => {
+        process.umask(previous);
+      });
+      const { dir } = await firstSend();
+      // eslint-disable-next-line no-bitwise
+      expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32').each([
+    ['755', 0o755],
+    ['775', 0o775],
+  ] as const)('should tighten an existing state directory left at %s', async (_label, mode) => {
+    const fetch = recording(204);
+    const dir = await stateDir();
+    await mkdir(dir);
+    await chmod(dir, mode);
+    await count(dir, opted(), fetch.fetchImpl);
+    // eslint-disable-next-line no-bitwise
+    expect((await stat(dir)).mode & 0o777).toBe(0o700);
+  });
+
   it('should create missing parent directories for the marker', async () => {
     const fetch = recording(204);
     const root = await mkdtemp(join(tmpdir(), 'mailoo-install-count-'));

@@ -31,6 +31,41 @@ describe('acquireClaim', () => {
     expect(await fs.readFile(lockPath, 'utf8').catch(() => 'gone')).toBe(token ?? 'no token');
   });
 
+  // Under umask 077 a create without a mode also lands at 0600, so the umask is pinned to common values.
+  it.skipIf(process.platform === 'win32').each([
+    ['022', 0o022],
+    ['002', 0o002],
+  ] as const)(
+    'should create the lock readable by its owner only under umask %s',
+    async (_label, mask) => {
+      const previous = process.umask(mask);
+      try {
+        await acquireClaim(lockPath, 60_000);
+      } finally {
+        process.umask(previous);
+      }
+      // eslint-disable-next-line no-bitwise
+      expect((await fs.stat(lockPath)).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'should create the lock it takes from a dead holder readable by its owner only',
+    async () => {
+      await fs.writeFile(lockPath, 'dead holder', { flag: 'wx' });
+      const abandonedAt = new Date(Date.now() - 120_000);
+      await fs.utimes(lockPath, abandonedAt, abandonedAt);
+      const previous = process.umask(0o022);
+      try {
+        await acquireClaim(lockPath, 60_000);
+      } finally {
+        process.umask(previous);
+      }
+      // eslint-disable-next-line no-bitwise
+      expect((await fs.stat(lockPath)).mode & 0o777).toBe(0o600);
+    },
+  );
+
   async function writeStaleLock(): Promise<void> {
     await fs.writeFile(lockPath, 'dead holder', { flag: 'wx' });
     const abandonedAt = new Date(Date.now() - 120_000);
