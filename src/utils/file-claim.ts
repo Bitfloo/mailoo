@@ -26,7 +26,7 @@ async function createClaim(lockPath: string, token: string): Promise<boolean> {
     return true;
   } catch (err) {
     if (errnoCode(err) === 'EEXIST') {
-      // A lock an earlier version made readable by others stays that way while its holder keeps it.
+      // A lock an earlier version left readable by others is set to owner-only, without following a symlink.
       await tightenPrivateFile(lockPath);
       return false;
     }

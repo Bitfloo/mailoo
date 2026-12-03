@@ -106,3 +106,22 @@ export async function tightenPrivateFile(file: string): Promise<void> {
     await handle.close();
   }
 }
+
+/**
+ * Writes a file for its owner only, without following a symlink at the path.
+ * An existing regular file is replaced and set to owner-only; a symlink is refused.
+ */
+export async function writePrivateFile(file: string, data: string | Uint8Array): Promise<void> {
+  // eslint-disable-next-line no-bitwise -- open flags are a bitmask
+  const flags = constants.O_WRONLY | constants.O_CREAT | NO_FOLLOW;
+  const handle = await fs.open(file, flags, PRIVATE_FILE_MODE);
+  try {
+    await handle.truncate(0);
+    await handle.writeFile(data);
+    const info = await handle.stat();
+    // eslint-disable-next-line no-bitwise
+    if ((info.mode & 0o077) !== 0) await handle.chmod(PRIVATE_FILE_MODE);
+  } finally {
+    await handle.close();
+  }
+}

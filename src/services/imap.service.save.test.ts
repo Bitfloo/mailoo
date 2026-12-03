@@ -293,6 +293,42 @@ describe('ImapService', () => {
         await save(path.join(parent, 'out'));
         expect(await modeOf(parent)).toBe(0o700);
       });
+
+      // A 0775 parent lets a group member replace the per-message folder with a symlink
+      // before this process tightens the parent. The write must not follow it.
+      it('should not write through a dest directory that is a symlink', async () => {
+        const parent = path.join(root, 'calendar-attachments');
+        const elsewhere = path.join(root, 'planted');
+        await fs.mkdir(parent);
+        await fs.mkdir(elsewhere);
+        await fs.chmod(parent, 0o775);
+        const destDir = path.join(parent, 'work-7');
+        await fs.symlink(elsewhere, destDir);
+        await expect(save(destDir)).rejects.toThrow(/attachments directory/);
+        expect(await fs.readdir(elsewhere)).toEqual([]);
+        expect(await fs.lstat(destDir)).toMatchObject({ isSymbolicLink: expect.any(Function) });
+        expect((await fs.lstat(destDir)).isSymbolicLink()).toBe(true);
+        // writeAttachmentParts does not tighten dirname(destDir); the known parent is tightened by the caller.
+        expect(await modeOf(parent)).toBe(0o775);
+      });
+
+      it('should not write through a planted file symlink in an owner-only dest directory', async () => {
+        const destDir = path.join(root, 'out');
+        const elsewhere = path.join(root, 'planted-file');
+        await fs.mkdir(destDir);
+        await fs.mkdir(elsewhere);
+        await fs.chmod(destDir, 0o700);
+        await fs.symlink(path.join(elsewhere, 'pwned'), path.join(destDir, 'a.txt'));
+        fetchOneByUid(client, {
+          uid: 9,
+          bodyStructure: mixedStructure(attachmentNode('2', 'a.txt')),
+        });
+        downloadReturnsPartName(client);
+        const saved = await service.saveEmailAttachments('test', '9', 'INBOX', destDir);
+        expect(saved).toEqual([]);
+        expect(await fs.readdir(elsewhere)).toEqual([]);
+        expect((await fs.lstat(path.join(destDir, 'a.txt'))).isSymbolicLink()).toBe(true);
+      });
     });
 
     it('should issue no command while a FETCH is open', async () => {

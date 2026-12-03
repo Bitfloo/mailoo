@@ -593,8 +593,9 @@ export default class HooksService {
     const { buildCalendarNotes } = await import('../utils/calendar-notes.js');
     const { extractConferenceDetails } = await import('../utils/conference-details.js');
     const { extractMeetingUrl } = await import('../utils/meeting-url.js');
-    const { CALENDAR_ATTACHMENTS_DIR } = await import('../config/xdg.js');
-    const path = await import('node:path');
+    const { default: prepareCalendarAttachmentDir } = await import(
+      '../utils/calendar-attachments.js'
+    );
 
     try {
       const full = await this.imapService.getEmail(email.account, email.meta.id, email.mailbox);
@@ -638,10 +639,7 @@ export default class HooksService {
       // Save attachments
       let savedAttachments: Awaited<ReturnType<typeof this.imapService.saveEmailAttachments>> = [];
       if (full.attachments.length > 0) {
-        const destDir = path.join(
-          CALENDAR_ATTACHMENTS_DIR,
-          `${email.account}-${email.meta.id}`.replace(/[^a-zA-Z0-9-_]/g, '_'),
-        );
+        const destDir = await prepareCalendarAttachmentDir(email.account, email.meta.id);
         savedAttachments = await this.imapService.saveEmailAttachments(
           email.account,
           email.meta.id,
