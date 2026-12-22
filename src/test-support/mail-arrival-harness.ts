@@ -107,8 +107,7 @@ export function mockImap(): ImapStub {
 }
 
 type SdkAnswer =
-  | { type: 'noul'; noul: number }
-  | { type: 'score'; score: number; confidence: number };
+  { type: 'noul'; noul: number } | { type: 'score'; score: number; confidence: number };
 
 export interface SdkReply {
   model: string;

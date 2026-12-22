@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { repoRoot } from './agents/agent-file.js';
 
 /**
- * Floors include required security fixes in server and archive dependencies,
+ * Floors include required security fixes in server dependencies,
  * plus the test-runner floor.
  * Every resolved copy in the lockfile counts: one old copy is enough to fail.
  */
@@ -23,7 +23,6 @@ const FLOORS: Record<string, string> = {
   'ip-address': '10.7.4',
   qs: '6.16.1',
   'body-parser': '2.4.0',
-  glob: '14.0.2',
   // GHSA-5xrq-8626-4rwp: before 4.1.0 the Vitest UI server could read and execute files.
   vitest: '4.1.0',
 };

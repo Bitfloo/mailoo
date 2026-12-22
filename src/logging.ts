@@ -22,14 +22,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 type LogLevel =
-  | 'debug'
-  | 'info'
-  | 'notice'
-  | 'warning'
-  | 'error'
-  | 'critical'
-  | 'alert'
-  | 'emergency';
+  'debug' | 'info' | 'notice' | 'warning' | 'error' | 'critical' | 'alert' | 'emergency';
 
 /** Bound servers; the value is `true` once that client completed the `initialized` handshake. */
 const servers = new Map<McpServer, boolean>();
