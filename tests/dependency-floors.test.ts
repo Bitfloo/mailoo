@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { repoRoot } from './agents/agent-file.js';
 
 /**
- * Floors include required security fixes in server and archive dependencies,
+ * Floors include required security fixes in server dependencies,
  * plus the test-runner floor.
  * Every resolved copy in the lockfile counts: one old copy is enough to fail.
  */
@@ -23,7 +23,6 @@ const FLOORS: Record<string, string> = {
   'ip-address': '10.7.4',
   qs: '6.16.1',
   'body-parser': '2.4.0',
-  glob: '14.0.2',
   // GHSA-5xrq-8626-4rwp: before 4.1.0 the Vitest UI server could read and execute files.
   vitest: '4.1.0',
 };
@@ -75,9 +74,9 @@ describe('dependency security floors', () => {
   });
 
   it('should keep unpatched minimatch copies within the reviewed compatibility exceptions', () => {
-    // Versions 3/5 lack the affected preprocessing; version 10 is limited to the lint callers below.
+    // Version 3 lacks the affected preprocessing; version 10 is limited to the lint callers below.
     // Their callable CommonJS and makeRe APIs are absent in minimatch 11.
-    const retained = new Set(['3.1.5', '5.1.9', '10.2.6']);
+    const retained = new Set(['3.1.5', '10.2.6']);
     const versions = resolvedVersions(lockfile, 'minimatch');
     expect(versions.length).toBeGreaterThan(0);
     expect(

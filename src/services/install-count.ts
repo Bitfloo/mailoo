@@ -73,13 +73,7 @@ export type InstallCountFetch = (
 ) => Promise<InstallCountResponse>;
 
 export type InstallCountReason =
-  | 'disabled'
-  | 'automation'
-  | 'no-endpoint'
-  | 'rejected'
-  | 'already'
-  | 'refused'
-  | 'sent';
+  'disabled' | 'automation' | 'no-endpoint' | 'rejected' | 'already' | 'refused' | 'sent';
 
 export interface InstallCountResult {
   sent: boolean;

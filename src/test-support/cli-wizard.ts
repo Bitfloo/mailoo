@@ -131,12 +131,7 @@ export function clackPromptsMock(
 }
 
 export type AccountCommand =
-  | 'setup'
-  | 'account'
-  | 'account add'
-  | 'account edit'
-  | 'account delete'
-  | 'account list';
+  'setup' | 'account' | 'account add' | 'account edit' | 'account delete' | 'account list';
 
 export interface AccountSandbox {
   readonly configFile: string;

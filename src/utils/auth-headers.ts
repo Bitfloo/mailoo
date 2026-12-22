@@ -4,14 +4,7 @@
  */
 
 export type AuthResultCode =
-  | 'pass'
-  | 'fail'
-  | 'softfail'
-  | 'neutral'
-  | 'none'
-  | 'temperror'
-  | 'permerror'
-  | 'unknown';
+  'pass' | 'fail' | 'softfail' | 'neutral' | 'none' | 'temperror' | 'permerror' | 'unknown';
 
 export interface DkimResult {
   result: AuthResultCode;
