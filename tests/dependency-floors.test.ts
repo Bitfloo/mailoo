@@ -74,9 +74,9 @@ describe('dependency security floors', () => {
   });
 
   it('should keep unpatched minimatch copies within the reviewed compatibility exceptions', () => {
-    // Versions 3/5 lack the affected preprocessing; version 10 is limited to the lint callers below.
+    // Version 3 lacks the affected preprocessing; version 10 is limited to the lint callers below.
     // Their callable CommonJS and makeRe APIs are absent in minimatch 11.
-    const retained = new Set(['3.1.5', '5.1.9', '10.2.6']);
+    const retained = new Set(['3.1.5', '10.2.6']);
     const versions = resolvedVersions(lockfile, 'minimatch');
     expect(versions.length).toBeGreaterThan(0);
     expect(
