@@ -334,6 +334,19 @@ describe('mailoo install', () => {
     stdout.mockRestore();
   });
 
+  it.each([
+    ['a url', { url: 'http://127.0.0.1:8080/mcp?key=sk-secret' }, 'no launch command'],
+    ['a command and no args', { command: 'mailoo-wrapper' }, 'mailoo-wrapper'],
+  ])('should report a registered entry with %s in status', async (_label, entry, shown) => {
+    await fs.writeFile(sandbox.cursorConfig, JSON.stringify({ mcpServers: { mailoo: entry } }));
+    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await runInstallCommand('status');
+
+    expect(stdout.mock.calls.flat().join('\n')).toContain(`Cursor — registered (${shown})\n`);
+    stdout.mockRestore();
+  });
+
   it('should print "not registered" for Cursor in status when the config has only other servers', async () => {
     await fs.writeFile(sandbox.cursorConfig, CURSOR_CONFIG);
     const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);

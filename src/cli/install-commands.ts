@@ -286,8 +286,11 @@ async function runStatus(): Promise<void> {
       }
       if (isRegistered(cfg, client.serversKey)) {
         const servers = cfg[client.serversKey] as Record<string, unknown>;
-        const entry = servers[MCP_SERVER_KEY] as ServerEntry | undefined;
-        const cmd = entry ? `${entry.command} ${entry.args.join(' ')}` : 'unknown';
+        const entry = servers[MCP_SERVER_KEY] as Partial<ServerEntry> | undefined;
+        // An entry for a running HTTP server has a url and no command. The url can hold a secret.
+        const cmd = entry?.command
+          ? [entry.command, ...(entry.args ?? [])].join(' ')
+          : 'no launch command';
         return `  ✅ ${client.name} — registered (${cmd})\n     ${client.configPath}`;
       }
 
