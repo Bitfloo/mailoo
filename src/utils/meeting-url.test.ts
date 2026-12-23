@@ -9,6 +9,26 @@ describe('extractMeetingUrl', () => {
     expect(result?.label).toBe('Zoom');
   });
 
+  it('should keep the dot and what follows it when a Zoom passcode contains a dot', () => {
+    expect(
+      extractMeetingUrl('Join https://us06web.zoom.us/j/81234567890?pwd=AbCdEf0123456789xyz.1 now')
+        ?.url,
+    ).toBe('https://us06web.zoom.us/j/81234567890?pwd=AbCdEf0123456789xyz.1');
+  });
+
+  it('should drop the full stop when a Zoom link ends a sentence', () => {
+    expect(extractMeetingUrl('Join https://us06web.zoom.us/j/81234567890?pwd=AbC.1.')?.url).toBe(
+      'https://us06web.zoom.us/j/81234567890?pwd=AbC.1',
+    );
+  });
+
+  it('should find a Zoom link when the company subdomain has a hyphen', () => {
+    expect(extractMeetingUrl('Join https://example-corp.zoom.us/j/81234567890')).toEqual({
+      url: 'https://example-corp.zoom.us/j/81234567890',
+      label: 'Zoom',
+    });
+  });
+
   it('extracts Google Meet URL', () => {
     const text = 'Meeting at https://meet.google.com/abc-defg-hij';
     const result = extractMeetingUrl(text);
