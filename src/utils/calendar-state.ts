@@ -48,6 +48,14 @@ function stateKey(accountName: string, emailId: string, mailbox: string): string
   return mailbox.toUpperCase() === 'INBOX' ? key : `${key}__${mailbox}`;
 }
 
+/**
+ * A rule can move the email into another watched folder, where it arrives as new mail with
+ * another UID. Its Message-ID stays the same; the angle brackets keep it apart from a UID.
+ */
+function messageKey(accountName: string, messageId: string): string {
+  return stateKey(accountName, `<${messageId.replace(/^<|>$/g, '')}>`, 'INBOX');
+}
+
 async function readState(): Promise<StateFile> {
   let raw: string;
   try {
@@ -112,8 +120,13 @@ export async function isCalendarProcessed(
   accountName: string,
   emailId: string,
   mailbox = 'INBOX',
+  messageId?: string,
 ): Promise<boolean> {
-  return (await calendarProcessedEntry(accountName, emailId, mailbox)) !== undefined;
+  const { processedEmails } = await readState();
+  return (
+    stateKey(accountName, emailId, mailbox) in processedEmails ||
+    (!!messageId && messageKey(accountName, messageId) in processedEmails)
+  );
 }
 
 /** Marks an email as processed so the hook auto-trigger won't fire again. */
@@ -123,14 +136,13 @@ export async function markCalendarProcessed(
   action: CalendarAction,
   title?: string,
   mailbox = 'INBOX',
+  messageId?: string,
 ): Promise<void> {
   await withStateLock(async () => {
     const state = await readState();
-    state.processedEmails[stateKey(accountName, emailId, mailbox)] = {
-      processedAt: new Date().toISOString(),
-      action,
-      title,
-    };
+    const entry = { processedAt: new Date().toISOString(), action, title };
+    state.processedEmails[stateKey(accountName, emailId, mailbox)] = entry;
+    if (messageId) state.processedEmails[messageKey(accountName, messageId)] = entry;
     await writeState(state);
   });
 }

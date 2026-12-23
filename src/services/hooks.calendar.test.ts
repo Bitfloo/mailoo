@@ -121,6 +121,21 @@ describe('HooksService calendar auto-add state', () => {
     await expect(isCalendarProcessed('personal', '121')).resolves.toBe(false);
   });
 
+  // A rule's move_to folder can be watched too. The moved email arrives there as new mail.
+  it('should not add an email again when it arrives in another folder under a new UID', async () => {
+    hooks = new HooksService(
+      hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
+      calendarImap(invitation('135')) as unknown as ImapService,
+    );
+    hooks.start({} as never, { sampling: false });
+    const messageId = '<planning-135@example.com>';
+
+    await runBatch(hooks, [meta({ id: '135', messageId })]);
+    await runBatch(hooks, [meta({ id: '4', messageId })], 'personal', 'Meetings');
+
+    expect(addEvent.mock.calls).toHaveLength(1);
+  });
+
   it('should not add an email to the calendar again once it was processed', async () => {
     hooks = new HooksService(
       hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),

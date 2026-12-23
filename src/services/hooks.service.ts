@@ -579,7 +579,8 @@ export default class HooksService {
     const { isCalendarProcessed, markCalendarProcessed } = await import(
       '../utils/calendar-state.js'
     );
-    if (await isCalendarProcessed(email.account, email.meta.id, email.mailbox)) {
+    const { id, messageId } = email.meta;
+    if (await isCalendarProcessed(email.account, id, email.mailbox, messageId)) {
       await mcpLog(
         'info',
         'hooks',
@@ -590,10 +591,11 @@ export default class HooksService {
     if (await this.applyCalendarAction(email)) {
       await markCalendarProcessed(
         email.account,
-        email.meta.id,
+        id,
         'event',
         email.meta.subject,
         email.mailbox,
+        messageId,
       );
     }
   }
