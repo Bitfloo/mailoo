@@ -1,3 +1,4 @@
+import type ImapService from '../services/imap.service.js';
 import type { TestServices } from './helpers/index.js';
 import {
   buildTestAccount,
@@ -369,6 +370,55 @@ describe('Email Management Operations', () => {
       expect({ folder: await uidsIn(folder), inbox: await uidsIn('INBOX') }).toEqual({
         folder: [],
         inbox: inboxBefore,
+      });
+    });
+  });
+
+  // The server answers OK to a change of a UID that is gone, as after a move by another client.
+  describe('a message that is no longer in the mailbox', () => {
+    async function movedAway(subject: string): Promise<string> {
+      await seedEmail({ subject });
+      await waitForDelivery(subject);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+      await services.imapService.moveEmail(TEST_ACCOUNT_NAME, items[0].id, 'INBOX', 'Trash');
+      return items[0].id;
+    }
+
+    it.each<[string, (svc: ImapService, id: string) => Promise<void>]>([
+      ['a move', async (svc, id) => svc.moveEmail(TEST_ACCOUNT_NAME, id, 'INBOX', 'Trash')],
+      ['a delete', async (svc, id) => svc.deleteEmail(TEST_ACCOUNT_NAME, id, 'INBOX')],
+      [
+        'a permanent delete',
+        async (svc, id) => svc.deleteEmail(TEST_ACCOUNT_NAME, id, 'INBOX', true),
+      ],
+      ['a flag change', async (svc, id) => svc.setFlags(TEST_ACCOUNT_NAME, id, 'INBOX', 'flag')],
+    ])('should be reported as not found by %s', async (name, change) => {
+      const id = await movedAway(`Gone before ${name}`);
+
+      await expect(change(services.imapService, id)).rejects.toThrow(
+        `Email ${id} not found in INBOX`,
+      );
+    });
+
+    it('should count as failed in a bulk move that moves the others', async () => {
+      const gone = Number(await movedAway('Gone before a bulk move'));
+      const subject = 'Still here for a bulk move';
+      await seedEmail({ subject });
+      await waitForDelivery(subject);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+
+      const result = await services.imapService.bulkMove(
+        TEST_ACCOUNT_NAME,
+        [gone, Number(items[0].id)],
+        'INBOX',
+        'Trash',
+      );
+
+      expect(result).toEqual({
+        total: 2,
+        succeeded: 1,
+        failed: 1,
+        errors: [`Not found in INBOX: ${gone}`],
       });
     });
   });

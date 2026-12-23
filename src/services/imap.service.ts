@@ -1028,9 +1028,63 @@ export function emlFilename(internalDate: Date | string | undefined, uid: string
   return sanitizeAttachmentFilename(`${day}_${uid}.eml`);
 }
 
-/** UID set for a bulk action. Each id must be one canonical UID, as for single-message tools. */
-function bulkUidSet(ids: number[]): string {
-  return ids.map((id) => parseMessageUid(String(id))).join(',');
+/** Each id of a bulk action must be one canonical UID, as for single-message tools. */
+function assertBulkUids(ids: number[]): void {
+  ids.forEach((id) => {
+    parseMessageUid(String(id));
+  });
+}
+
+/**
+ * Those of the UIDs the open mailbox does not hold. A server answers OK to a change of a UID that
+ * is gone, so without this a message moved by another client reads as moved or deleted here.
+ */
+async function missingUids(client: ImapFlow, uids: number[]): Promise<number[]> {
+  const search = async () => {
+    const held = await client.search({ uid: uids.join(',') }, { uid: true });
+    // A refused SEARCH says nothing about the messages: the change itself then decides.
+    return Array.isArray(held) ? uids.filter((uid) => !held.includes(uid)) : [];
+  };
+  const missing = await search();
+  if (missing.length === 0) return missing;
+  // The watcher reports a new message from its own connection. This one may not have heard of it
+  // yet, and NOOP is where a server tells.
+  await client.noop();
+  return search();
+}
+
+async function assertHeld(client: ImapFlow, uidText: string, mailbox: string): Promise<void> {
+  const missing = await missingUids(client, [Number(uidText)]);
+  if (missing.length > 0) throw new Error(`Email ${uidText} not found in ${mailbox}`);
+}
+
+/** Applies `change` to the ids the open mailbox holds; the others count as failed, by name. */
+async function changeHeld(
+  client: ImapFlow,
+  ids: number[],
+  mailbox: string,
+  refusal: string,
+  change: (range: string) => Promise<unknown>,
+): Promise<BulkResult> {
+  const errors: string[] = [];
+  let succeeded = 0;
+  try {
+    const missing = await missingUids(client, ids);
+    if (missing.length > 0) errors.push(`Not found in ${mailbox}: ${missing.join(', ')}`);
+    const held = ids.filter((id) => !missing.includes(id));
+    if (held.length > 0) {
+      if (await change(held.join(','))) succeeded = held.length;
+      else errors.push(refusal);
+    }
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
+  return {
+    total: ids.length,
+    succeeded,
+    failed: ids.length - succeeded,
+    ...(errors.length > 0 ? { errors } : {}),
+  };
 }
 
 function exportTooLarge(uid: string, size: number, maxSizeBytes: number): Error {
@@ -1661,6 +1715,7 @@ export default class ImapService {
     await ImapService.assertRealMailbox(client, safeSource);
     const lock = await lockMailbox(client, safeSource);
     try {
+      await assertHeld(client, uidText, safeSource);
       const ok = await client.messageMove(uidText, safeDest, { uid: true });
       if (!ok) {
         throw new Error(`IMAP server rejected the move from "${safeSource}" to "${safeDest}".`);
@@ -1683,6 +1738,7 @@ export default class ImapService {
     if (permanent) {
       const lock = await lockMailbox(client, safeMailbox);
       try {
+        await assertHeld(client, uidText, safeMailbox);
         const ok = await client.messageDelete(uidText, { uid: true });
         if (!ok) {
           throw new Error('IMAP server rejected the delete operation.');
@@ -1698,6 +1754,7 @@ export default class ImapService {
 
       const lock = await lockMailbox(client, safeMailbox);
       try {
+        await assertHeld(client, uidText, safeMailbox);
         const ok = await client.messageMove(uidText, trashPath, { uid: true });
         if (!ok) {
           throw new Error('IMAP server rejected the move to Trash.');
@@ -1724,6 +1781,7 @@ export default class ImapService {
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
+      await assertHeld(client, uidText, safeMailbox);
       let ok: boolean;
       if (add) {
         ok = await client.messageFlagsAdd(uidText, flags, { uid: true });
@@ -1748,44 +1806,31 @@ export default class ImapService {
     mailbox: string,
     action: 'mark_read' | 'mark_unread' | 'flag' | 'unflag',
   ): Promise<BulkResult> {
-    const range = bulkUidSet(ids);
+    assertBulkUids(ids);
     const safeMailbox = sanitizeMailboxName(mailbox);
+    const flagMap: Record<string, { flags: string[]; add: boolean }> = {
+      mark_read: { flags: ['\\Seen'], add: true },
+      mark_unread: { flags: ['\\Seen'], add: false },
+      flag: { flags: ['\\Flagged'], add: true },
+      unflag: { flags: ['\\Flagged'], add: false },
+    };
+    const { flags, add } = flagMap[action];
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
-    const result: BulkResult = {
-      total: ids.length,
-      succeeded: 0,
-      failed: 0,
-      errors: [],
-    };
     try {
-      const flagMap: Record<string, { flags: string[]; add: boolean }> = {
-        mark_read: { flags: ['\\Seen'], add: true },
-        mark_unread: { flags: ['\\Seen'], add: false },
-        flag: { flags: ['\\Flagged'], add: true },
-        unflag: { flags: ['\\Flagged'], add: false },
-      };
-      const { flags, add } = flagMap[action];
-      let ok: boolean;
-      if (add) {
-        ok = await client.messageFlagsAdd(range, flags, { uid: true });
-      } else {
-        ok = await client.messageFlagsRemove(range, flags, { uid: true });
-      }
-      if (ok) {
-        result.succeeded = ids.length;
-      } else {
-        result.failed = ids.length;
-        result.errors = ['IMAP server rejected the flag operation.'];
-      }
-    } catch (err) {
-      result.failed = ids.length;
-      result.errors = [err instanceof Error ? err.message : String(err)];
+      return await changeHeld(
+        client,
+        ids,
+        safeMailbox,
+        'IMAP server rejected the flag operation.',
+        async (range) => {
+          if (add) return client.messageFlagsAdd(range, flags, { uid: true });
+          return client.messageFlagsRemove(range, flags, { uid: true });
+        },
+      );
     } finally {
       lock.release();
     }
-    if (result.errors?.length === 0) delete result.errors;
-    return result;
   }
 
   async bulkMove(
@@ -1794,34 +1839,23 @@ export default class ImapService {
     mailbox: string,
     destination: string,
   ): Promise<BulkResult> {
-    const range = bulkUidSet(ids);
+    assertBulkUids(ids);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const safeDest = sanitizeMailboxName(destination);
     const client = await this.connections.getImapClient(accountName);
     await ImapService.assertRealMailbox(client, safeMailbox);
     const lock = await lockMailbox(client, safeMailbox);
-    const result: BulkResult = {
-      total: ids.length,
-      succeeded: 0,
-      failed: 0,
-      errors: [],
-    };
     try {
-      const ok = await client.messageMove(range, safeDest, { uid: true });
-      if (ok) {
-        result.succeeded = ids.length;
-      } else {
-        result.failed = ids.length;
-        result.errors = ['IMAP server rejected the move operation.'];
-      }
-    } catch (err) {
-      result.failed = ids.length;
-      result.errors = [err instanceof Error ? err.message : String(err)];
+      return await changeHeld(
+        client,
+        ids,
+        safeMailbox,
+        'IMAP server rejected the move operation.',
+        async (range) => client.messageMove(range, safeDest, { uid: true }),
+      );
     } finally {
       lock.release();
     }
-    if (result.errors?.length === 0) delete result.errors;
-    return result;
   }
 
   async bulkDelete(
@@ -1830,57 +1864,42 @@ export default class ImapService {
     mailbox: string,
     permanent = false,
   ): Promise<BulkResult> {
-    const range = bulkUidSet(ids);
+    assertBulkUids(ids);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
-    const result: BulkResult = {
-      total: ids.length,
-      succeeded: 0,
-      failed: 0,
-      errors: [],
-    };
 
     if (permanent) {
       const lock = await lockMailbox(client, safeMailbox);
       try {
-        const ok = await client.messageDelete(range, { uid: true });
-        if (ok) {
-          result.succeeded = ids.length;
-        } else {
-          result.failed = ids.length;
-          result.errors = ['IMAP server rejected the delete operation.'];
-        }
-      } catch (err) {
-        result.failed = ids.length;
-        result.errors = [err instanceof Error ? err.message : String(err)];
-      } finally {
-        lock.release();
-      }
-    } else {
-      await ImapService.assertRealMailbox(client, safeMailbox);
-      const mailboxes = await client.list();
-      const trash = mailboxes.find((mb) => mb.specialUse === '\\Trash');
-      const trashPath = trash?.path ?? 'Trash';
-
-      const lock = await lockMailbox(client, safeMailbox);
-      try {
-        const ok = await client.messageMove(range, trashPath, { uid: true });
-        if (ok) {
-          result.succeeded = ids.length;
-        } else {
-          result.failed = ids.length;
-          result.errors = ['IMAP server rejected the move to Trash.'];
-        }
-      } catch (err) {
-        result.failed = ids.length;
-        result.errors = [err instanceof Error ? err.message : String(err)];
+        return await changeHeld(
+          client,
+          ids,
+          safeMailbox,
+          'IMAP server rejected the delete operation.',
+          async (range) => client.messageDelete(range, { uid: true }),
+        );
       } finally {
         lock.release();
       }
     }
 
-    if (result.errors?.length === 0) delete result.errors;
-    return result;
+    await ImapService.assertRealMailbox(client, safeMailbox);
+    const mailboxes = await client.list();
+    const trash = mailboxes.find((mb) => mb.specialUse === '\\Trash');
+    const trashPath = trash?.path ?? 'Trash';
+
+    const lock = await lockMailbox(client, safeMailbox);
+    try {
+      return await changeHeld(
+        client,
+        ids,
+        safeMailbox,
+        'IMAP server rejected the move to Trash.',
+        async (range) => client.messageMove(range, trashPath, { uid: true }),
+      );
+    } finally {
+      lock.release();
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -2058,7 +2077,10 @@ export default class ImapService {
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      await client.messageDelete(uidText, { uid: true });
+      // imapflow resolves false when the server refuses.
+      if (!(await client.messageDelete(uidText, { uid: true }))) {
+        throw new Error('IMAP server rejected the delete operation.');
+      }
     } finally {
       lock.release();
     }

@@ -159,6 +159,15 @@ describe('ImapService', () => {
 
       expect(client.messageDelete).toHaveBeenCalledWith('9', { uid: true });
     });
+
+    // send_draft tells the caller the draft is still there only when this rejects.
+    it('should reject when the server refuses to remove the draft', async () => {
+      client.messageDelete.mockResolvedValue(false);
+
+      await expect(service.deleteDraft('test', 9, 'Drafts')).rejects.toThrow(
+        'IMAP server rejected the delete operation.',
+      );
+    });
   });
 
   describe('saveDraft', () => {

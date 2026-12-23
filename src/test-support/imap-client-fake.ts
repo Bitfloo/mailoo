@@ -23,7 +23,8 @@ type ImapCommand =
   | 'mailboxCreate'
   | 'mailboxRename'
   | 'mailboxDelete'
-  | 'getQuota';
+  | 'getQuota'
+  | 'noop';
 
 // Written out because tsc cannot name the inferred vi.fn() type in a declaration.
 export type MockImapClient = Record<ImapCommand, Mock> & {
@@ -43,7 +44,10 @@ export function createMockImapClient(): MockImapClient {
     status: vi.fn().mockResolvedValue({ messages: 5, unseen: 2 }),
     fetch: vi.fn().mockReturnValue((async function* fetchMock() {})()),
     fetchAll: vi.fn().mockResolvedValue([]),
-    search: vi.fn().mockResolvedValue([]),
+    // A search by UID finds what it asks for: the mailbox holds every message a test names.
+    search: vi.fn(async (query?: { uid?: string }) =>
+      (query?.uid ?? '').split(',').filter(Boolean).map(Number),
+    ),
     messageMove: vi.fn().mockResolvedValue(true),
     messageDelete: vi.fn().mockResolvedValue(true),
     messageFlagsAdd: vi.fn().mockResolvedValue(true),
@@ -56,6 +60,7 @@ export function createMockImapClient(): MockImapClient {
     mailboxDelete: vi.fn().mockResolvedValue({ path: 'deleted' }),
     // imapflow resolves false when the server has no QUOTA extension.
     getQuota: vi.fn().mockResolvedValue(false),
+    noop: vi.fn().mockResolvedValue(undefined),
     namespace: undefined,
     _releaseFn: releaseFn,
   };
