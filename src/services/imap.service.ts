@@ -45,7 +45,11 @@ import formatSize from '../utils/format-size.js';
 import toIsoDate from '../utils/iso-date.js';
 import compileRfc822 from '../utils/mail-compose.js';
 import MAX_MIME_DEPTH from '../utils/mime-depth.js';
-import ensurePrivateDir, { assertOwnDirectory, writePrivateFile } from '../utils/private-dir.js';
+import ensurePrivateDir, {
+  assertOwnDirectory,
+  tightenFilesIn,
+  writePrivateFile,
+} from '../utils/private-dir.js';
 import type { LabelStrategy } from './label-strategy.js';
 import { detectLabelStrategy } from './label-strategy.js';
 import type { SavedAttachment } from './local-calendar.service.js';
@@ -496,6 +500,7 @@ async function writeAttachmentParts(
   await assertOwnDirectory(destDir, 'calendar attachments directory');
   await ensurePrivateDir(destDir);
   await assertOwnDirectory(destDir, 'calendar attachments directory');
+  await tightenFilesIn(destDir);
   const saved: SavedAttachment[] = [];
   const usedNames = new Set<string>();
   // eslint-disable-next-line no-restricted-syntax
@@ -2165,6 +2170,10 @@ export default class ImapService {
    *
    * Attachments with no valid reported size, an encoded size over maxSizeBytes, or more
    * downloaded bytes than maxSizeBytes are skipped.
+   *
+   * destDir is made owner-only, its parent is not touched. The caller must have made the parent
+   * owner-only first (prepareCalendarAttachmentDir does): while others can write to the parent,
+   * they can swap destDir for a symlink before it is checked.
    */
   async saveEmailAttachments(
     accountName: string,

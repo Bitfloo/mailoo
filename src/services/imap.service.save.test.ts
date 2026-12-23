@@ -288,6 +288,27 @@ describe('ImapService', () => {
         expect(await modeOf(destDir)).toBe(0o700);
       });
 
+      it('should set a file an earlier version left readable in the destination to owner-only', async () => {
+        const destDir = path.join(root, 'out');
+        await fs.mkdir(destDir);
+        const earlier = path.join(destDir, 'earlier.pdf');
+        await fs.writeFile(earlier, 'old');
+        await fs.chmod(earlier, 0o644);
+        await save(destDir);
+        expect(await modeOf(earlier)).toBe(0o600);
+      });
+
+      it('should leave the target of a symlink in the destination as it was', async () => {
+        const destDir = path.join(root, 'out');
+        await fs.mkdir(destDir);
+        const target = path.join(root, 'outside.txt');
+        await fs.writeFile(target, 'other');
+        await fs.chmod(target, 0o644);
+        await fs.symlink(target, path.join(destDir, 'link.txt'));
+        await save(destDir);
+        expect(await modeOf(target)).toBe(0o644);
+      });
+
       it('should create a missing parent of the destination for its owner only', async () => {
         const parent = path.join(root, 'calendar-attachments');
         await save(path.join(parent, 'out'));

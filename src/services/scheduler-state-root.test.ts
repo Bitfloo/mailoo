@@ -62,6 +62,15 @@ describe.skipIf(process.platform === 'win32')('scheduler state root', () => {
     expect(await modeOf(mailooState)).toBe(0o700);
   });
 
+  // `mailoo scheduler list` is a process of its own too.
+  it('should set a state root left at 0775 to owner-only when the queue is listed', async () => {
+    await fs.mkdir(scheduledDir, { recursive: true });
+    await fs.chmod(mailooState, 0o775);
+    const { service } = createService();
+    await service.list();
+    expect(await modeOf(mailooState)).toBe(0o700);
+  });
+
   it('should leave a parent of the state root as it was', async () => {
     await fs.mkdir(scheduledDir, { recursive: true });
     await fs.chmod(stateHome, 0o755);
@@ -130,6 +139,47 @@ describe("scheduler queue directory that is not the user's own", () => {
       expect(await fs.readdir(elsewhere)).toEqual(before);
     },
   );
+
+  it.skipIf(process.platform === 'win32').each(['pending', 'sent', 'all'] as const)(
+    'should not list %s records from a queue directory that is a symlink',
+    async (status) => {
+      await plantedQueue();
+      const { service } = createService();
+      await expect(service.list({ status })).rejects.toThrow(/queue directory/);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'should not list from a sent directory that is a symlink either',
+    async () => {
+      const elsewhere = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-planted-'));
+      onTestFinished(async () => {
+        await fs.rm(elsewhere, { recursive: true, force: true });
+      });
+      await fs.mkdir(scheduledDir, { recursive: true });
+      await fs.symlink(elsewhere, path.join(scheduledDir, 'sent'));
+      const { service } = createService();
+      await expect(service.list({ status: 'sent' })).rejects.toThrow(/queue directory/);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'should not cancel in a queue directory that is a symlink',
+    async () => {
+      const { elsewhere, id } = await plantedQueue();
+      const { service, imap } = createService();
+      await expect(service.cancel(id)).rejects.toThrow(/queue directory/);
+      expect(await fs.readdir(elsewhere)).toEqual([`${id}.json`]);
+      expect(imap.deleteEmail).not.toHaveBeenCalled();
+    },
+  );
+
+  // A read-only start may list the queue and must write nothing.
+  it('should list nothing and create nothing when there is no state directory', async () => {
+    const { service } = createService();
+    expect(await service.list({ status: 'all' })).toEqual([]);
+    await expect(fs.stat(mailooState)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
   // Changing an owner needs root, so the other owner is simulated on the first lstat of the queue.
   it.skipIf(process.platform === 'win32' || process.getuid === undefined)(

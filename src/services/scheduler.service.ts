@@ -391,6 +391,7 @@ export default class SchedulerService {
   ): Promise<ScheduledEmail[]> {
     const status = options.status ?? 'pending';
     const emails: ScheduledEmail[] = [];
+    await this.assertOwnQueue();
 
     // Read pending/sending/failed from main dir
     if (status !== 'sent') {
@@ -420,6 +421,7 @@ export default class SchedulerService {
     const filePath = queueFile(this.pendingDir, scheduleId);
     let draftDeleted = false;
     let claimToken: string | undefined;
+    await this.assertOwnQueue();
 
     try {
       const content = await fs.readFile(filePath, 'utf-8');
@@ -514,13 +516,20 @@ export default class SchedulerService {
     return run;
   }
 
-  private async ensureDirs(): Promise<void> {
-    // A separate cron process reaches the queue without a server start, so the state root is
-    // tightened here, before the queue is looked at: group members then cannot swap the queue
-    // directory. A queue directory that is not this user's own is refused, not read.
+  /**
+   * Every path that reads or changes the queue comes through here first. A separate cron process
+   * reaches the queue without a server start, so the state root is tightened here, before the queue
+   * is looked at: group members then cannot swap the queue directory. A queue directory that is not
+   * this user's own is refused, not read. A missing one is not created: listing writes nothing.
+   */
+  private async assertOwnQueue(): Promise<void> {
     await restrictStateDir();
     await assertOwnDirectory(this.pendingDir, 'scheduled queue directory');
     await assertOwnDirectory(this.sentDir, 'scheduled queue directory');
+  }
+
+  private async ensureDirs(): Promise<void> {
+    await this.assertOwnQueue();
     await ensurePrivateDir(this.pendingDir);
     await ensurePrivateDir(this.sentDir);
   }
