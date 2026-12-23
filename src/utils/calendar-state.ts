@@ -97,14 +97,23 @@ async function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** What the hook system stored for this email, or undefined when it has not processed it. */
+export async function calendarProcessedEntry(
+  accountName: string,
+  emailId: string,
+  mailbox = 'INBOX',
+): Promise<ProcessedEntry | undefined> {
+  const { processedEmails } = await readState();
+  return processedEmails[stateKey(accountName, emailId, mailbox)];
+}
+
 /** Returns true if this email has already been auto-processed by the hook system. */
 export async function isCalendarProcessed(
   accountName: string,
   emailId: string,
   mailbox = 'INBOX',
 ): Promise<boolean> {
-  const state = await readState();
-  return stateKey(accountName, emailId, mailbox) in state.processedEmails;
+  return (await calendarProcessedEntry(accountName, emailId, mailbox)) !== undefined;
 }
 
 /** Marks an email as processed so the hook auto-trigger won't fire again. */
@@ -124,10 +133,4 @@ export async function markCalendarProcessed(
     };
     await writeState(state);
   });
-}
-
-/** Returns all processed entries (for inspection/debugging). */
-export async function listCalendarProcessed(): Promise<{ key: string; entry: ProcessedEntry }[]> {
-  const state = await readState();
-  return Object.entries(state.processedEmails).map(([key, entry]) => ({ key, entry }));
 }

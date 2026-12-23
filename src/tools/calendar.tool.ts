@@ -347,7 +347,11 @@ function registerCalendarGroup(
               'The invitation in this email is a cancellation: the organizer called this meeting off.';
           }
           if (result.status === 'duplicate') {
-            details.duplicate = result.duplicate;
+            details.duplicate = result.duplicate && {
+              ...result.duplicate,
+              // An accepted invitation keeps the UID its sender chose.
+              eventId: delimitUntrusted(result.duplicate.eventId),
+            };
             details.hint = 'Event already exists. Update the existing event.';
           }
           if (result.status === 'added') {
@@ -575,7 +579,7 @@ function registerCalendarGroup(
             };
           }
 
-          const lines = [`\uD83D\uDCC5 Found ${events.length} event(s):`, ''];
+          const lines: string[] = [];
           events.forEach((ev, i) => {
             const loc = ev.location ? ` \uD83D\uDCCD ${ev.location}` : '';
             lines.push(
@@ -586,8 +590,11 @@ function registerCalendarGroup(
               '',
             );
           });
+          // Titles, locations and ids come from mail: Mailoo adds events under the mail's subject,
+          // and an accepted invitation carries what its sender wrote.
+          const text = `\uD83D\uDCC5 Found ${events.length} event(s):\n\n${delimitUntrusted(lines.join('\n'))}`;
 
-          return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
+          return { content: [{ type: 'text' as const, text }] };
         } catch (err) {
           return {
             isError: true,
@@ -665,7 +672,7 @@ function registerCalendarGroup(
             };
           }
 
-          const lines = [`\uD83D\uDD14 Found ${reminders.length} reminder(s):`, ''];
+          const lines: string[] = [];
           reminders.forEach((r, i) => {
             const status = r.completed ? '\u2705' : '\u2B1C';
             const due = r.dueDate ? ` \uD83D\uDD50 ${r.dueDate}` : '';
@@ -677,8 +684,10 @@ function registerCalendarGroup(
               '',
             );
           });
+          // Mailoo adds reminders under the mail's subject.
+          const text = `\uD83D\uDD14 Found ${reminders.length} reminder(s):\n\n${delimitUntrusted(lines.join('\n'))}`;
 
-          return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
+          return { content: [{ type: 'text' as const, text }] };
         } catch (err) {
           return {
             isError: true,
@@ -856,7 +865,7 @@ function registerCalendarGroup(
                 start: ev.start,
                 end: ev.end,
                 location: ev.location === undefined ? undefined : delimitUntrusted(ev.location),
-                uid: ev.uid,
+                uid: delimitUntrusted(ev.uid),
                 organizer:
                   ev.organizer?.address === undefined
                     ? undefined
@@ -897,12 +906,14 @@ function registerCalendarGroup(
             : null;
 
           // Check if already processed by hooks
-          const { isCalendarProcessed, listCalendarProcessed } = await import(
-            '../utils/calendar-state.js'
+          const { calendarProcessedEntry } = await import('../utils/calendar-state.js');
+          // Hooks store the configured account name; this argument may be empty or an address.
+          const processedEntry = await calendarProcessedEntry(
+            imapService.resolveAccountName(account),
+            emailId,
+            mailbox,
           );
-          const alreadyProcessed = await isCalendarProcessed(account, emailId, mailbox);
-          const processedList = alreadyProcessed ? await listCalendarProcessed() : [];
-          const processedEntry = processedList.find(({ key }) => key.includes(emailId));
+          const alreadyProcessed = processedEntry !== undefined;
 
           let recommendation: string;
           if (detectedEvent && detectedReminder) {
@@ -923,7 +934,16 @@ function registerCalendarGroup(
             attachmentCount: email.attachments.length,
             recommendation,
             alreadyAutoProcessed: alreadyProcessed,
-            autoProcessedEntry: processedEntry?.entry ?? null,
+            autoProcessedEntry: processedEntry
+              ? {
+                  ...processedEntry,
+                  // The title is the subject of the mail.
+                  title:
+                    processedEntry.title === undefined
+                      ? undefined
+                      : delimitUntrusted(processedEntry.title),
+                }
+              : null,
             detectedEvent,
             detectedReminder,
             conferenceDetails: conference
