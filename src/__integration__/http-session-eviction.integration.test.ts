@@ -1,5 +1,6 @@
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
+import HttpSessionStore from '../safety/http-sessions.js';
 import {
   openEventStream,
   postInitialize,
@@ -28,6 +29,28 @@ describe('HTTP session eviction', () => {
       expect(response.status).toBe(200);
     } finally {
       stream?.close();
+      await running.stop();
+    }
+  });
+
+  it('should keep a session whose event stream closes after being open longer than the idle TTL', async () => {
+    const clock = { now: 1_000 };
+    const running = await startHost(clock, ttlMs);
+    try {
+      const { sessionId } = await postInitialize(running.port, 1);
+      const stream = await openEventStream(running.port, sessionId);
+      const released = vi.spyOn(HttpSessionStore.prototype, 'endRequest');
+      clock.now = 1_000 + ttlMs + 1;
+      stream.close();
+      await vi.waitFor(() => {
+        expect(released).toHaveBeenCalled();
+      });
+
+      const response = await postRpc(running.port, TOOLS_LIST, { sessionId });
+
+      expect(response.status).toBe(200);
+    } finally {
+      vi.restoreAllMocks();
       await running.stop();
     }
   });

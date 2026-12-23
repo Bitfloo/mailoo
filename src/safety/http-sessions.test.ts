@@ -54,9 +54,12 @@ const APPLY: Record<Step['action'], (run: Run, id: string, random: () => number)
     open.set(id, (open.get(id) ?? 0) + 1);
     lastUsed.set(id, clock.now);
   },
-  end: ({ store, open }, id) => {
+  end: ({ clock, store, open, lastUsed }, id) => {
     store.endRequest(id);
-    if (open.has(id)) open.set(id, Math.max(0, (open.get(id) ?? 0) - 1));
+    const requests = open.get(id) ?? 0;
+    if (requests === 0) return;
+    open.set(id, requests - 1);
+    lastUsed.set(id, clock.now);
   },
   wait: (run, _id, random) => {
     const { clock } = run;
@@ -258,15 +261,35 @@ describe('HttpSessionStore', () => {
     expect(store.get('a')).toBe(a);
   });
 
+  // A client's event stream stays open for hours. Counted from the moment it opened, the session
+  // was already past the TTL when the stream dropped, and the client's reconnect got 404.
+  it('should start the idle clock when a request ends', () => {
+    let now = 0;
+    const store = new HttpSessionStore(32, 1_000, () => now);
+    const a = fakeTransport();
+    store.set('a', a);
+    store.beginRequest('a');
+    now = 5_000;
+    store.endRequest('a');
+
+    now = 6_000;
+    store.evict();
+    const atTtl = store.get('a');
+    now = 6_001;
+    store.evict();
+
+    expect({ atTtl, afterTtl: store.get('a') }).toEqual({ atTtl: a, afterTtl: undefined });
+  });
+
   // The examples above pin one step each; a long random mix must keep the
   // same promises.
   it('should keep the table invariants over a seeded mix of sessions, requests, waits and sweeps', () => {
     const run = newRun();
     const random = seededRandom(20_261_017);
     // One visit per path let a run reach the cap once and pass, and begins that outran ends
-    // kept sessions busy, so 5 evictions were by TTL. This seed draws 410 sets (218 at the
-    // cap), 207 begins, 1,202 ends, 731 waits and 450 sweeps, and evicts 248 sessions by
-    // TTL and 160 by the cap.
+    // kept sessions busy, so 5 evictions were by TTL. This seed draws 406 sets (245 at the
+    // cap), 211 begins, 1,202 ends, 731 waits and 450 sweeps, and evicts 211 sessions by
+    // TTL and 193 by the cap.
     const visits = { set: 0, setAtCap: 0, begin: 0, end: 0, wait: 0, sweep: 0 };
 
     const breaches: string[] = [];

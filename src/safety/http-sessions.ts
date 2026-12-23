@@ -58,6 +58,8 @@ export default class HttpSessionStore<T extends SessionTransport> {
     const session = this.sessions.get(id);
     if (!session || session.activeRequests === 0) return;
     session.activeRequests -= 1;
+    // An event stream can stay open past the TTL, so idle time counts from the end of a request.
+    session.lastUsed = this.now();
   }
 
   delete(id: string): void {
