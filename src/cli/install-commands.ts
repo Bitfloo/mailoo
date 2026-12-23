@@ -174,7 +174,10 @@ async function runInstall(): Promise<void> {
     await prev;
     const existing = await readJsonFile(client.configPath);
     const servers = (existing[client.serversKey] as Record<string, unknown>) ?? {};
-    servers[MCP_SERVER_KEY] = serverEntry;
+    // The user adds env by hand, read-only mode included, so only the launch command is ours to
+    // replace. An entry without a command points at a URL and cannot be merged with one.
+    const previous = servers[MCP_SERVER_KEY] as Partial<ServerEntry> | undefined;
+    servers[MCP_SERVER_KEY] = previous?.command ? { ...previous, ...serverEntry } : serverEntry;
     existing[client.serversKey] = servers;
 
     await writeJsonFile(client.configPath, existing);

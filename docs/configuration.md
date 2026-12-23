@@ -100,7 +100,8 @@ entry with this override and the `core` toolset for the first connection.
 The `install` command registers a launch entry without those overrides;
 with default settings it runs writable/full. To enforce read-only/core,
 copy the printed entry or add the overrides to the registered entry and
-restart the server. See the [first-connection guide](getting-started.md#optional-tool-profiles-and-http).
+restart the server. Running `install` again updates the launch command and
+keeps `env` and the other keys of that entry. See the [first-connection guide](getting-started.md#optional-tool-profiles-and-http).
 
 ## `settings.hooks.alerts.allow_private_webhooks`
 

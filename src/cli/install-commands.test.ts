@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { confirm, note, select } from '@clack/prompts';
+import { confirm, log, note, select } from '@clack/prompts';
 
 import { useInstallHome } from '../test-support/cli-wizard.js';
 import { permissionBits } from '../test-support/config-sandbox.js';
@@ -121,6 +121,62 @@ describe('mailoo install', () => {
         mailoo: { command: 'npx', args: ['-y', '@bitfloo/mailoo@latest', 'stdio'] },
       },
     });
+  });
+
+  // docs/getting-started.md has the user add read-only overrides to this entry by hand; a second
+  // install dropped them and the next start was writable.
+  it('should keep the env and other keys the user added when mailoo is registered again', async () => {
+    const env = { MCP_EMAIL_READ_ONLY: 'true', MCP_EMAIL_TOOLSET: 'core' };
+    await fs.writeFile(
+      sandbox.cursorConfig,
+      JSON.stringify({
+        mcpServers: {
+          mailoo: { command: 'mailoo', args: ['stdio'], env, autoApprove: ['list_accounts'] },
+        },
+      }),
+    );
+
+    await runInstallCommand();
+
+    expect(JSON.parse(await fs.readFile(sandbox.cursorConfig, 'utf-8')).mcpServers.mailoo).toEqual({
+      command: 'npx',
+      args: ['-y', '@bitfloo/mailoo@latest', 'stdio'],
+      env,
+      autoApprove: ['list_accounts'],
+    });
+  });
+
+  // An entry for a running HTTP server has no command; keeping its url beside one names two servers.
+  it('should replace an entry that has a url instead of a command', async () => {
+    await fs.writeFile(
+      sandbox.cursorConfig,
+      JSON.stringify({ mcpServers: { mailoo: { url: 'http://127.0.0.1:8080/mcp' } } }),
+    );
+
+    await runInstallCommand();
+
+    expect(JSON.parse(await fs.readFile(sandbox.cursorConfig, 'utf-8')).mcpServers.mailoo).toEqual({
+      command: 'npx',
+      args: ['-y', '@bitfloo/mailoo@latest', 'stdio'],
+    });
+  });
+
+  it('should print no env value of the entry it keeps', async () => {
+    await fs.writeFile(
+      sandbox.cursorConfig,
+      JSON.stringify({
+        mcpServers: {
+          mailoo: { command: 'mailoo', args: ['stdio'], env: { MCP_EMAIL_PASSWORD: 'pw-fake-7' } },
+        },
+      }),
+    );
+
+    await runInstallCommand();
+
+    const printed = [note, log.success, log.info, log.warn].map((print) =>
+      JSON.stringify(vi.mocked(print).mock.calls),
+    );
+    expect(printed.join('\n')).not.toContain('pw-fake-7');
   });
 
   // The node entry points at the script install ran from, Vitest's own here; pinned.
