@@ -114,11 +114,11 @@ export function publish(
     mkdirSync(join(temp, 'bin'));
     // npm scans take minutes. Advance a fixture clock so the real loop pays that time without sleeping.
     script(join(temp, 'bin/sleep'), ['echo "$1" >> pauses', 'echo "$(($(<clock) + $1))" > clock']);
-    // The real mktemp, found past this bin directory, with each file it makes recorded.
+    // The real mktemp, with each file it makes recorded. Named by its path: a lookup through a
+    // shortened PATH can find this script again, which records one file several times.
     writeFileSync(join(temp, 'temps'), '');
     script(join(temp, 'bin/mktemp'), [
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion, not a JS template
-      'file=$(PATH="${PATH#*:}" mktemp "$@")',
+      'file=$(/usr/bin/mktemp "$@")',
       'echo "$file" >> temps',
       'echo "$file"',
     ]);
