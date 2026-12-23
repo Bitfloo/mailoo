@@ -40,10 +40,7 @@ async function findInAllMail(mailboxes: Record<string, Record<string, string>>):
       .map(([uid]) => Number(uid)),
   );
   const server = createServer();
-  registerLocateTools(
-    server,
-    new ImapService(createMockConnectionManager(imapClient)),
-  );
+  registerLocateTools(server, new ImapService(createMockConnectionManager(imapClient)));
   const client = new Client({ name: 'mailoo-locate', version: '0.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
