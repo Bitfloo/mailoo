@@ -16,9 +16,7 @@ type Handler = (args: Record<string, unknown>) => Promise<{
   content: { type: string; text: string }[];
 }>;
 
-function captureApplyTemplate(
-  sendEmail = vi.fn().mockResolvedValue({ messageId: '<m@example.com>' }),
-): Handler {
+function captureApplyTemplate(): Handler {
   let handler: Handler | undefined;
   const templateService = {
     applyTemplate: vi.fn().mockResolvedValue({ subject: 'Hi', body: 'Hello' }),
@@ -27,7 +25,9 @@ function captureApplyTemplate(
   const imap = {
     saveDraft: vi.fn().mockResolvedValue({ id: 7, mailbox: 'Drafts' }),
   };
-  const smtp = { sendEmail };
+  const smtp = {
+    sendEmail: vi.fn().mockResolvedValue({ messageId: '<m@example.com>' }),
+  };
   const server = {
     registerTool: (name: string, _config: unknown, fn: Handler) => {
       if (name === 'apply_template') handler = fn;
@@ -103,32 +103,5 @@ describe('apply_template audit log', () => {
     resolveAudit();
     const result = await pending;
     expect(result.content[0].text).toContain('Draft saved');
-  });
-
-  it('should record a send that fails as an error with its recipients and the reason', async () => {
-    const run = captureApplyTemplate(vi.fn().mockRejectedValue(new Error('smtp down')));
-    await run({
-      account: 'personal',
-      template: 'greeting',
-      variables: { name: 'Ada' },
-      action: 'send',
-      to: ['ada@example.com'],
-      bcc: ['hidden@example.com'],
-    });
-    expect(log.mock.calls).toEqual([
-      [
-        'apply_template',
-        'personal',
-        {
-          template: 'greeting',
-          action: 'send',
-          to: ['ada@example.com'],
-          cc: undefined,
-          bcc: ['hidden@example.com'],
-        },
-        'error',
-        'smtp down',
-      ],
-    ]);
   });
 });

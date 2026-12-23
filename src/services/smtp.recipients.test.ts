@@ -94,14 +94,22 @@ describe('reply recipients', () => {
     const { service } = await serviceFor({
       ...original,
       to: [{ address: 'me@example.com' }, { address: 'colleague@example.com' }],
-      cc: [{ address: 'Colleague@example.com' }, { address: 'noreply@shop.example' }],
+      cc: [
+        { address: 'Colleague@example.com' },
+        { address: 'noreply@shop.example' },
+        { address: 'boss@example.com' },
+      ],
     });
     const result = await service.replyToEmail('test', {
       emailId: '9',
       body: 'Thanks',
       replyAll: true,
     });
-    expect(result.recipients).toEqual(['noreply@shop.example', 'colleague@example.com']);
+    expect(result.recipients).toEqual([
+      'noreply@shop.example',
+      'colleague@example.com',
+      'boss@example.com',
+    ]);
   });
 
   it('should not reply to the other recipients when replyAll is off', async () => {

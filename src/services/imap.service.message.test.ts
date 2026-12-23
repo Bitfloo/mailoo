@@ -198,6 +198,19 @@ describe('ImapService', () => {
       expect(email.replyTo).toEqual([{ name: undefined, address: 'support@example.com' }]);
     });
 
+    it('should return every Reply-To address when From is one of several', async () => {
+      const message = fetchedMessage(['Content-Type: text/plain'], 'Hello');
+      const replyTo = [{ address: 'alice@example.com' }, { address: 'support@example.com' }];
+      fetchOneByUid(client, { ...message, envelope: { ...message.envelope, replyTo } });
+
+      const email = await service.getEmail('test', '10');
+
+      expect(email.replyTo?.map((a) => a.address)).toEqual([
+        'alice@example.com',
+        'support@example.com',
+      ]);
+    });
+
     // RFC 3501 has the server repeat From here when the message has no Reply-To header.
     it('should leave Reply-To out when it only repeats From in another case', async () => {
       const message = fetchedMessage(['Content-Type: text/plain'], 'Hello');

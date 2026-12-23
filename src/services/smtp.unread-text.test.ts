@@ -157,9 +157,10 @@ describe('SmtpService, the text of a stored message it sends on', () => {
     const source = Buffer.from(
       'Content-Type: multipart/mixed; boundary=b\r\n\r\n'.padEnd(65_536, 'a'),
     );
-    client.fetchOne.mockImplementation(async (_range: string, query: { source?: unknown }) =>
-      (query.source ? { uid: 42, source } : { ...draft, bodyStructure: onlyFile }),
-    );
+    client.fetchOne.mockImplementation(async (_range: string, query: { source?: unknown }) => {
+      if (query.source) return { uid: 42, source };
+      return { ...draft, bodyStructure: onlyFile };
+    });
     client.download.mockResolvedValue(content('%PDF-1.7'));
 
     expect(await outcomeOf(service.sendDraft('test', 42, 'Drafts'))).toEqual({

@@ -1,5 +1,12 @@
+import fs from 'node:fs/promises';
+
 import { readAuditEntries } from '../test-support/audit-home.js';
-import { createService, stateHome, withDueQueue } from '../test-support/scheduler-fixtures.js';
+import {
+  createService,
+  pendingRecord,
+  stateHome,
+  withDueQueue,
+} from '../test-support/scheduler-fixtures.js';
 import type { AuditEntry } from '../types/index.js';
 
 /** The entries one check adds, without their time. */
@@ -13,7 +20,10 @@ async function auditedBy(check: () => Promise<unknown>): Promise<Omit<AuditEntry
 // cron sends with no tool call and no client watching, so the log is the only record of it.
 describe('scheduled delivery audit log', () => {
   it('should record a delivery with its recipients, the refused ones and the schedule id', async () => {
-    await withDueQueue(async ({ queueDir, id }) => {
+    await withDueQueue(async ({ queueDir, id, pendingPath }) => {
+      const copies = { cc: ['copy@example.com'], bcc: ['hidden@example.com'] };
+      const record = { ...pendingRecord(id, '2020-01-01T00:00:00Z'), ...copies };
+      await fs.writeFile(pendingPath, JSON.stringify(record));
       const { service, smtp } = createService(queueDir);
       smtp.sendEmail.mockResolvedValue({
         messageId: '<m@example.com>',
@@ -26,6 +36,7 @@ describe('scheduled delivery audit log', () => {
           params: {
             scheduleId: id,
             to: ['user@example.com'],
+            ...copies,
             subject: 'Hello',
             rejected: ['x@example.com'],
           },
