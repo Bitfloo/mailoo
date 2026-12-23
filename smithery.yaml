@@ -129,7 +129,7 @@ startCommand:
         description: "Set to true to play a sound with desktop notifications."
       MCP_EMAIL_ALERT_URGENCY_THRESHOLD:
         type: string
-        description: "Minimum urgency for an alert: urgent, high, normal, or low."
+        description: "Minimum urgency for a desktop notification: urgent, high, normal, or low. Defaults to high."
       MCP_EMAIL_ALERT_WEBHOOK_URL:
         type: string
         description: "HTTP or HTTPS URL that receives alert POSTs."
@@ -138,7 +138,7 @@ startCommand:
         description: "Set to true to allow webhook targets on a LAN, VPN, or tailnet."
       MCP_EMAIL_HOOK_AUTO_CALENDAR:
         type: string
-        description: "Set to true to create calendar events from hook triage."
+        description: "Set to true to create calendar events from static-rule matches and hook triage."
       MCP_EMAIL_HOOK_CALENDAR_NAME:
         type: string
         description: "Calendar name for automatic events."

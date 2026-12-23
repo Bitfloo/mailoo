@@ -8,7 +8,8 @@ Reporting security issues: [SECURITY.md](../SECURITY.md).
 
 ## `download_attachment`
 
-Always registered (including `read_only`). Default response is base64,
+Registered in the `core` and `full` toolsets, including under `read_only`.
+Default response is base64,
 capped at **5 MB**. When `read_only` is true, `savePath` is rejected and
 no file is written. A 7bit, 8bit or binary attachment must fit once
 base64-encoded: at most 3.75 MB inline and 37.5 MB with `savePath`.
@@ -278,7 +279,7 @@ delivered mail does not show it.
 
 ## Attachments on send and drafts
 
-`send_email` `attachments[]`: each item needs **`path`**, **`base64`**,
+`send_email` and `forward_email` `attachments[]`: each item needs **`path`**, **`base64`**,
 or **`emailId` + `filename`** (copy from an existing message; `mailbox`
 defaults to INBOX). Optional `contentType`. When two attachments of the
 message share the copied `filename`, the item is refused, and so is
@@ -308,3 +309,9 @@ is reported unless a fresh listing confirms another writer created it.
 `send_draft` removes the draft after the mail is sent. If that removal
 fails, the result still reports the mail as sent and says the draft is
 still in Drafts; delete it there instead of sending it again.
+
+## `schedule_email`
+
+`send_at` needs a UTC offset or `Z`, and must be in the future and within 366
+days. An email takes at most 50 recipients across `to`, `cc` and `bcc`, and a
+body of 5,000,000 characters. At most 100 emails can be waiting.

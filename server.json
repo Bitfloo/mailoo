@@ -261,7 +261,7 @@
         },
         {
           "name": "MCP_EMAIL_ALERT_URGENCY_THRESHOLD",
-          "description": "Minimum urgency for an alert: urgent, high, normal, or low.",
+          "description": "Minimum urgency for a desktop notification: urgent, high, normal, or low. Defaults to high.",
           "isRequired": false,
           "isSecret": false
         },
@@ -279,7 +279,7 @@
         },
         {
           "name": "MCP_EMAIL_HOOK_AUTO_CALENDAR",
-          "description": "Set to true to create calendar events from hook triage.",
+          "description": "Set to true to create calendar events from static-rule matches and hook triage.",
           "isRequired": false,
           "isSecret": false
         },

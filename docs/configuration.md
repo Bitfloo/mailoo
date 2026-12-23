@@ -55,7 +55,8 @@ It does **not** APPEND when:
 A failed APPEND does not fail the send. The SMTP result includes
 `savedToSent: false` and a warning is logged.
 
-Env: `MCP_EMAIL_SAVE_TO_SENT` (`false` to disable; default on).
+Env: `MCP_EMAIL_SAVE_TO_SENT` (`false` to disable; default on), for an
+account set in the environment only.
 
 ```toml
 [settings]
@@ -111,7 +112,8 @@ non-global address, including a name that resolves to one. Set it to
 **true** to allow a webhook on the local network, a VPN, or a tailnet.
 The protocol check still applies.
 
-Env: `MCP_EMAIL_ALERT_WEBHOOK_ALLOW_PRIVATE=true`.
+Env: `MCP_EMAIL_ALERT_WEBHOOK_ALLOW_PRIVATE=true`, for an account set in the
+environment only.
 
 ```toml
 [settings.hooks.alerts]
@@ -124,7 +126,8 @@ Some hosts (notably Strato) advertise IMAP4rev2 while SEARCH/ESEARCH is
 broken. Set this on the account IMAP block so ImapFlow sends IMAP4rev1
 SEARCH instead.
 
-Env: `MCP_EMAIL_IMAP_DISABLE_IMAP4REV2=true`.
+Env: `MCP_EMAIL_IMAP_DISABLE_IMAP4REV2=true`, for an account set in the
+environment only.
 
 ```toml
 [accounts.imap]
@@ -138,7 +141,8 @@ Optional. Host defaults to the IMAP host; port defaults to **4190**.
 AUTHENTICATE PLAIN is refused unless the socket is already TLS or the
 server offers STARTTLS.
 
-Env: `MCP_EMAIL_SIEVE_HOST`, `MCP_EMAIL_SIEVE_PORT`.
+Env: `MCP_EMAIL_SIEVE_HOST`, `MCP_EMAIL_SIEVE_PORT`, for an account set in the
+environment only.
 
 ```toml
 [accounts.imap]
@@ -150,7 +154,8 @@ Tool list: [tools.md](tools.md#managesieve).
 
 ## HTTP transport
 
-`mailoo http` listens on **127.0.0.1** and **::1**, port **8080**.
+`mailoo http` listens on **127.0.0.1** and **::1**, port **8080**. The MCP
+endpoint is `/mcp`; `GET /health` answers with the running version.
 
 ```bash
 npx -y @bitfloo/mailoo@latest http
@@ -242,11 +247,15 @@ When the holder shuts down it deletes the lock, and another server takes
 over within 30 seconds. If the holder dies, its lock counts as abandoned
 after 2 minutes without a refresh. A process with `read_only = true` never
 takes the lock. `mailoo http` does not take part: it runs its own watcher,
-hooks and scheduler.
+hooks and scheduler. In both modes they start when the first client completes
+the MCP handshake, not when the process starts.
 
 ## Extra environment variables
 
-These supplement the table in the README (single-account env overlay).
+These supplement the table in the README. With accounts from the config file,
+only `MCP_EMAIL_READ_ONLY`, `MCP_EMAIL_TOOLSET` and `MCP_EMAIL_DEFAULT_ACCOUNT`
+take effect. Every other `MCP_EMAIL_*` variable in the two tables is ignored
+then, so set it in the file.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
