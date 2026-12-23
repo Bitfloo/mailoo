@@ -1,4 +1,4 @@
-import { readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { MockInstance } from 'vitest';
 import { mcpLog } from '../logging.js';
@@ -298,4 +298,51 @@ describe('HooksService calendar auto-add state', () => {
       await expect(isCalendarProcessed('personal', id)).resolves.toBe(added);
     },
   );
+
+  describe('with a rule that also moves the email', () => {
+    const filingRule: HookRule = {
+      ...inviteRule,
+      actions: { addToCalendar: true, moveTo: 'Meetings' },
+    };
+
+    /** Like a real server: after the MOVE the UID is gone from the folder the mail came from. */
+    async function applyFilingRule(id: string) {
+      const imap = calendarImap(invitation(id));
+      imap.moveEmail.mockImplementation(async () => {
+        imap.getEmail.mockRejectedValue(new Error(`Email ${id} not found in INBOX`));
+      });
+      hooks = new HooksService(
+        hooksConfig({ batchDelay: 3600, rules: [filingRule] }),
+        imap as unknown as ImapService,
+      );
+      hooks.start({} as never, { sampling: false });
+      await runBatch(hooks, [meta({ id })]);
+      return imap;
+    }
+
+    it('should add the event', async () => {
+      await applyFilingRule('200');
+      expect(addEvent.mock.calls[0]?.[0].title).toBe('Planning sync');
+    });
+
+    it('should move the email', async () => {
+      const imap = await applyFilingRule('201');
+      expect(imap.moveEmail.mock.calls).toEqual([['personal', '201', 'INBOX', 'Meetings']]);
+    });
+
+    it('should move the email and log the reason when the calendar state file is damaged', async () => {
+      const stateFile = path.join(stateHome, 'mailoo', 'calendar-processed.json');
+      await mkdir(path.dirname(stateFile), { recursive: true });
+      await writeFile(stateFile, '{ "processedEmails": {');
+      try {
+        const imap = await applyFilingRule('202');
+        expect({ moves: imap.moveEmail.mock.calls.length, logs: calendarLogs() }).toEqual({
+          moves: 1,
+          logs: [['warning', 'hooks', expect.stringMatching(/calendar-processed\.json/)]],
+        });
+      } finally {
+        await rm(stateFile, { force: true });
+      }
+    });
+  });
 });

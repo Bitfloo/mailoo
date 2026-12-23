@@ -383,23 +383,6 @@ export default class HooksService {
       }
     }
 
-    if (actions.moveTo) {
-      try {
-        await this.imapService.moveEmail(
-          email.account,
-          email.meta.id,
-          email.mailbox,
-          actions.moveTo,
-        );
-      } catch {
-        await mcpLog(
-          'warning',
-          'hooks',
-          `Could not move email ${email.meta.id} to ${actions.moveTo}`,
-        );
-      }
-    }
-
     // Send alert via notifier (rule with alert=true forces desktop notification)
     const payload: AlertPayload = {
       account: email.account,
@@ -417,7 +400,31 @@ export default class HooksService {
 
     // Add to calendar if rule requests it or global auto_calendar is on
     if (actions.addToCalendar ?? this.config.autoCalendar) {
-      await this.addToCalendarOnce(email, 'already processed once');
+      try {
+        await this.addToCalendarOnce(email, 'already processed once');
+      } catch (err) {
+        // A damaged or busy state file must not keep the email from being moved.
+        const msg = err instanceof Error ? err.message : String(err);
+        await mcpLog('warning', 'hooks', `Calendar auto-add failed: ${msg}`);
+      }
+    }
+
+    // Last: a MOVE gives the email another folder and UID, and the calendar add still reads it here.
+    if (actions.moveTo) {
+      try {
+        await this.imapService.moveEmail(
+          email.account,
+          email.meta.id,
+          email.mailbox,
+          actions.moveTo,
+        );
+      } catch {
+        await mcpLog(
+          'warning',
+          'hooks',
+          `Could not move email ${email.meta.id} to ${actions.moveTo}`,
+        );
+      }
     }
   }
 
