@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import restrictStateDir from '../config/state-dir.js';
 import { SCHEDULED_DIR } from '../config/xdg.js';
+import audit from '../safety/audit.js';
 import RateLimitError from '../safety/rate-limit-error.js';
 import { recipientEmail, validateInputLength } from '../safety/validation.js';
 import type { ScheduledEmail, SendResult } from '../types/index.js';
@@ -258,6 +259,22 @@ function parseSendAt(sendAt: string, now = Date.now()): Date {
     throw new Error(`send_at must be within ${MAX_SCHEDULE_AHEAD_MS / MS_PER_DAY} days`);
   }
   return date;
+}
+
+/** schedule_email audits the queueing. The send happens later, often in another process. */
+async function auditDelivery(
+  { id, account, to, cc, bcc, subject }: ScheduledEmail,
+  result: 'ok' | 'error',
+  error?: string,
+  rejected?: string[],
+): Promise<void> {
+  await audit.log(
+    'scheduled_send',
+    account,
+    { scheduleId: id, to, cc, bcc, subject, rejected },
+    result,
+    error,
+  );
 }
 
 export default class SchedulerService {
@@ -608,12 +625,16 @@ export default class SchedulerService {
           references: sending.references,
         });
       } catch (err) {
-        if (!(err instanceof RateLimitError)) throw err;
+        if (!(err instanceof RateLimitError)) {
+          await auditDelivery(sending, 'error', errorMessage(err));
+          throw err;
+        }
         // Nothing reached SMTP, so this check is not an attempt. Restore the record as it was queued.
         await this.writeScheduledFile({ ...queued, lastError: err.message });
         return { outcome: 'deferred' };
       }
 
+      await auditDelivery(sending, 'ok', undefined, sendResult.rejected);
       // Inside the try, so the claim stays fresh while the record is written.
       return await this.recordDelivery(sending, sendResult);
     } finally {
@@ -623,11 +644,15 @@ export default class SchedulerService {
 
   /** SMTP accepted the message. Nothing here may send it back into the retry path. */
   private async recordDelivery(sending: ScheduledEmail, sendResult: SendResult): Promise<Delivery> {
+    const refused = sendResult.rejected
+      ? `sent, but the server refused ${sendResult.rejected.join(', ')}`
+      : undefined;
     const recordError = await this.recordSent({
       ...sending,
       status: 'sent',
       sentAt: new Date().toISOString(),
       sentMessageId: sendResult.messageId,
+      ...(refused ? { lastError: refused } : {}),
     });
 
     if (sending.draftMessageId && sending.draftMailbox) {
@@ -641,10 +666,13 @@ export default class SchedulerService {
         // Best-effort
       }
     }
-    if (recordError === undefined) return { outcome: 'sent' };
+    const problems = [
+      refused,
+      recordError && `sent, but the queue record was not updated: ${recordError}`,
+    ].filter(Boolean);
     return {
       outcome: 'sent',
-      error: `sent, but the queue record was not updated: ${recordError}`,
+      ...(problems.length > 0 ? { error: problems.join('; ') } : {}),
     };
   }
 

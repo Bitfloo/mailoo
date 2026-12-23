@@ -15,6 +15,8 @@ import queueId from './queue-id.js';
 
 export const stateHome = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-'));
 vi.stubEnv('XDG_STATE_HOME', stateHome);
+// Each delivery is audited, and the audit log is under the data home.
+vi.stubEnv('XDG_DATA_HOME', stateHome);
 
 /** The queue a service built without a queue directory uses. */
 export const { SCHEDULED_DIR: scheduledDir } = await import('../config/xdg.js');

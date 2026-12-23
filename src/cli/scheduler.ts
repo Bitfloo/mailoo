@@ -86,7 +86,13 @@ export async function runCheck(
   print: (line: string) => void = console.log,
   queueDir?: string,
 ): Promise<void> {
-  const result = await checkScheduledEmails(await load(), queueDir);
+  const config = await load();
+  // The OS runs this check on its own, so a server started read-only does not stop it.
+  if (config.settings.readOnly) {
+    print('Read-only mode: nothing was sent, scheduled emails stay queued.');
+    return;
+  }
+  const result = await checkScheduledEmails(config, queueDir);
   formatCheckResult(result).forEach((line) => {
     print(line);
   });

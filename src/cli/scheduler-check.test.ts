@@ -14,6 +14,7 @@ import type { ScheduledEmail } from '../types/index.js';
 const xdgRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-cli-xdg-'));
 vi.stubEnv('XDG_CONFIG_HOME', path.join(xdgRoot, 'config'));
 vi.stubEnv('XDG_STATE_HOME', path.join(xdgRoot, 'state'));
+vi.stubEnv('XDG_DATA_HOME', path.join(xdgRoot, 'data'));
 
 const { CONFIG_FILE, SCHEDULED_DIR } = await import('../config/xdg.js');
 const { loadConfig } = await import('../config/loader.js');
@@ -168,6 +169,24 @@ describe('scheduler check command', () => {
       queueDir,
     );
     expect(lines).toEqual(['✅ Sent 1 scheduled email(s)']);
+  });
+
+  // cron keeps running this check after the user makes the config read-only.
+  it('should send nothing and keep the queue when the config is read-only', async () => {
+    const { config, queueDir } = await writeDueEmails({});
+    const lines: string[] = [];
+    await runCheck(
+      async () => ({ ...config, settings: { ...config.settings, readOnly: true } }),
+      (line) => {
+        lines.push(line);
+      },
+      queueDir,
+    );
+    expect({ lines, recipients: smtp.recipients, queue: await fs.readdir(queueDir) }).toEqual({
+      lines: ['Read-only mode: nothing was sent, scheduled emails stay queued.'],
+      recipients: [],
+      queue: [`${DUE_IDS[0]}.json`],
+    });
   });
 
   // `mailoo scheduler check` calls runCheck with no arguments, so its defaults are what users run.

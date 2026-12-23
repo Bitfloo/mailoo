@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const home = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-cli-home-'));
+// Each delivery is audited, and XDG_DATA_HOME outranks the home directory.
+vi.stubEnv('XDG_DATA_HOME', path.join(home, 'data'));
 const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
 // No directory on PATH holds launchctl or crontab, so a dropped runner fails with ENOENT.
 vi.stubEnv('PATH', path.join(home, 'no-commands'));

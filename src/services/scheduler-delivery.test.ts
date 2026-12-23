@@ -58,6 +58,26 @@ describe('retried and delivered sends', () => {
     }
   });
 
+  it('should name the recipients the server refused in the outcome and in the sent record', async () => {
+    await withDueQueue(async ({ queueDir, id, sentDir }) => {
+      const { service, smtp } = createService(queueDir);
+      smtp.sendEmail.mockResolvedValue({
+        messageId: '<scheduled@example.com>',
+        rejected: ['gone@example.com'],
+      });
+      const result = await service.checkAndSend();
+      const sent = JSON.parse(
+        await fs.readFile(path.join(sentDir, `${id}.json`), 'utf8'),
+      ) as ScheduledEmail;
+      const refused = 'sent, but the server refused gone@example.com';
+      expect({ result, status: sent.status, lastError: sent.lastError }).toEqual({
+        result: { sent: 1, failed: 0, deferred: 0, errors: [`${id}.json: ${refused}`] },
+        status: 'sent',
+        lastError: refused,
+      });
+    });
+  });
+
   it('should not send again when the move into sent/ fails after SMTP accepted', async () => {
     await withDueQueue(async ({ queueDir, sentDir }) => {
       const { service, smtp } = createService(queueDir);

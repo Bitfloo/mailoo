@@ -20,6 +20,7 @@ describe('scheduled mail on GreenMail', () => {
   beforeAll(async () => {
     stateHome = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-it-'));
     vi.stubEnv('XDG_STATE_HOME', stateHome);
+    vi.stubEnv('XDG_DATA_HOME', stateHome);
     services = createTestServices(buildTestAccount());
     // GreenMail starts with neither folder, and cancel and delivery move the draft to Trash.
     // Without its own Trash this file passed only after another file had created one.

@@ -19,16 +19,22 @@ const LOADS_AUDIT_WITHOUT_WRITING = new Set([
   'src/__integration__/http-session-ids.integration.test.ts',
   'src/__integration__/http-session-logging.integration.test.ts',
   'src/__integration__/http-session.integration.test.ts',
+  'src/cli/scheduler-crontab.test.ts',
   'src/mcp-catalog.test.ts',
   'src/safety/http-session-scope.test.ts',
+  'src/services/scheduler-loop.test.ts',
   'src/services/tools-doc.test.ts',
   'src/tools/annotations.test.ts',
   'src/tools/register.test.ts',
   'src/tools/scheduler.tool.test.ts',
 ]);
 
+/** Shared modules that set XDG_DATA_HOME before they load the scheduler, so importing one is a pin. */
+const PINNING_MODULES = ['scheduler-fixtures', 'scheduler-home'];
+
 /** Ways a suite keeps audit.log out of the user's data directory. */
 const AUDIT_PINS = [
+  new RegExp(`['"][^'"]*test-support/(?:${PINNING_MODULES.join('|')})\\.js['"]`),
   /\bpinAuditHome\s*\(/,
   /vi\.mock\(\s*['"][^'"]*(?:safety\/|\.\/)audit\.js['"]/,
   /vi\.stubEnv\(\s*['"]XDG_DATA_HOME['"]/,
@@ -198,6 +204,16 @@ describe('audit home roster', () => {
         .map((entry) => entry.file),
     ).toEqual([]);
   });
+
+  it.each(PINNING_MODULES)(
+    'should pin the audit home in %s before it loads the scheduler',
+    async (name) => {
+      const text = await readFile(path.join(root, 'src', 'test-support', `${name}.ts`), 'utf8');
+      const pin = text.indexOf("vi.stubEnv('XDG_DATA_HOME'");
+      expect(pin).toBeGreaterThan(-1);
+      expect(pin).toBeLessThan(text.search(/await import\('[^']*scheduler[^']*'\)/));
+    },
+  );
 
   it('should list as audit-free only suites that still load audit.ts unpinned', () => {
     const unpinned = new Set(loading.filter((e) => !e.pinned).map((e) => e.file));
