@@ -15,7 +15,7 @@ const { auditHome } = await vi.hoisted(async () => {
   return { auditHome: await pinAuditHome() };
 });
 
-const h = vi.hoisted(() => ({ sendError: null as Error | null }));
+const h = vi.hoisted(() => ({ sendError: null as Error | null, rejected: [] as string[] }));
 
 vi.mock('../logging.js', () => ({
   mcpLog: vi.fn().mockResolvedValue(undefined),
@@ -28,7 +28,7 @@ vi.mock('nodemailer', () => ({
       verify: async () => true,
       sendMail: async () => {
         if (h.sendError) throw h.sendError;
-        return { messageId: '<sent@example.com>' };
+        return { messageId: '<sent@example.com>', rejected: h.rejected };
       },
       close: vi.fn(),
     }),
@@ -55,7 +55,10 @@ function eauth(reply: string): Error {
 }
 
 /** The text send_email returns, as the client receives it. */
-async function sendEmailText(smtp: SmtpService): Promise<string> {
+async function sendEmailText(
+  smtp: SmtpService,
+  recipients: Record<string, string[]> = {},
+): Promise<string> {
   const server = createServer();
   registerSendTools(server, smtp);
   const client = new Client({ name: 'mailoo-send', version: '0.0.0' });
@@ -69,6 +72,7 @@ async function sendEmailText(smtp: SmtpService): Promise<string> {
         to: ['recipient@example.com'],
         subject: 'Hello',
         body: 'World',
+        ...recipients,
       },
     });
     if (!Array.isArray(content)) throw new Error('send_email returned no content');
@@ -100,6 +104,28 @@ describe('send_email on a refused SMTP login', () => {
         result: 'error',
         error: 'Invalid login: 535 5.7.8 [redacted] rejected',
       },
+    });
+  });
+});
+
+describe('send_email on a send the server takes for only some recipients', () => {
+  it('should name the refused recipients in the reply and in the audit entry', async () => {
+    h.sendError = null;
+    h.rejected = ['gone@example.com'];
+    const manager = new ConnectionManager([account]);
+    const smtp = new SmtpService(manager, new RateLimiter(), new ImapService(manager), false);
+    const recipients = {
+      to: ['recipient@example.com', 'gone@example.com'],
+      cc: ['copy@example.com'],
+      bcc: ['hidden@example.com'],
+    };
+    const text = await sendEmailText(smtp, recipients);
+    const entry = (await readAuditEntries(auditHome)).at(-1);
+    expect({ warning: text.split('\n').at(-1), params: entry?.params }).toEqual({
+      warning:
+        '⚠️ The server refused: gone@example.com. The other recipients got this email, so send it ' +
+        'again only to the refused ones.',
+      params: { ...recipients, subject: 'Hello', rejected: ['gone@example.com'] },
     });
   });
 });

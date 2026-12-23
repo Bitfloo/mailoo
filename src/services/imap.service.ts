@@ -130,6 +130,18 @@ function parseAddresses(addrs: { name?: string; address?: string }[] | undefined
   return addrs.map(parseAddress);
 }
 
+/** IMAP servers repeat From as the ENVELOPE reply-to when the message has no Reply-To header. */
+function replyToOf(
+  envelope: Record<string, unknown>,
+  from: EmailAddress,
+): EmailAddress[] | undefined {
+  const replyTo = parseAddresses(
+    (envelope.replyTo as Record<string, string>[] | undefined)?.filter((a) => a.address),
+  );
+  const isFrom = replyTo.every((a) => a.address.toLowerCase() === from.address.toLowerCase());
+  return isFrom ? undefined : replyTo;
+}
+
 function hasAttachments(bodyStructure: unknown, depth = 0): boolean {
   if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return false;
   const bs = bodyStructure as Record<string, unknown>;
@@ -924,6 +936,7 @@ async function messageToEmail(
     preview: bodyText ? cleanPreviewCandidate(bodyText) : undefined,
     cc: parseAddresses(envelope.cc as Record<string, string>[]),
     bcc: parseAddresses(envelope.bcc as Record<string, string>[]),
+    replyTo: replyToOf(envelope, meta.from),
     bodyText,
     bodyHtml,
     messageId: (envelope.messageId as string) ?? '',
@@ -1829,7 +1842,7 @@ export default class ImapService {
     const draftsPath = drafts?.path ?? 'Drafts';
     await createMissingMailbox(client, draftsPath, mailboxes);
 
-    const rawMessage = await compileRfc822({
+    const draft = {
       from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
       to: options.to.join(', '),
       cc: options.cc?.join(', '),
@@ -1840,7 +1853,9 @@ export default class ImapService {
       disableFileAccess: true,
       disableUrlAccess: true,
       ...(options.html ? { html: options.body } : { text: options.body }),
-    });
+    };
+    // send_draft reads the recipients back from the stored draft, so a dropped Bcc is never sent.
+    const rawMessage = await compileRfc822(draft, { keepBcc: true });
 
     const appendResult = await client.append(draftsPath, rawMessage, ['\\Draft', '\\Seen']);
 

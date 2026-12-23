@@ -256,6 +256,21 @@ deadline. Exceeding a size or time limit closes the connection and reports an er
 
 Write tools are omitted when `read_only` is true.
 
+## Who a send reaches
+
+`reply_email` answers the message's `Reply-To` when it has one, and `From`
+otherwise. The sender chooses `Reply-To`, so it can point somewhere else:
+`get_email` and `get_emails` show it when it differs from `From`, and the
+result of `reply_email` lists the addresses the reply went to. `replyAll` adds
+the original `To` and `Cc`, each address once, without the account's own.
+
+A server can refuse some recipients and take the mail for the others. The send
+then counts as sent, and the result and the audit entry name the refused
+addresses. Send it again only to those: a full retry mails the others twice.
+
+`save_draft` keeps `bcc` in the stored draft, and `send_draft` sends to it. The
+delivered mail does not show it.
+
 ## Attachments on send and drafts
 
 `send_email` `attachments[]`: each item needs **`path`**, **`base64`**,

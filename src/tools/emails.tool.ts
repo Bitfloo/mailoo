@@ -209,6 +209,10 @@ export default function registerEmailsTools(
         if (email.cc?.length) {
           parts.push(`CC:     ${email.cc.map((a) => a.address).join(', ')}`);
         }
+        // reply_email answers this address, not From, and the sender chose it.
+        if (email.replyTo) {
+          parts.push(`Reply-To: ${email.replyTo.map((a) => a.address).join(', ')}`);
+        }
 
         parts.push(`Date:   ${email.date}`);
         parts.push(`ID:     ${email.messageId}`);
@@ -334,6 +338,7 @@ export default function registerEmailsTools(
                 `━━━ [${emailId}] ${email.subject}`,
                 `Status: ${formatEmailStatus(email)}`,
                 `From:   ${from}`,
+                email.replyTo ? `Reply-To: ${email.replyTo.map((a) => a.address).join(', ')}` : '',
                 `Date:   ${email.date}`,
                 attachLine,
                 '',

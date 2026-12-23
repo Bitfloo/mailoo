@@ -162,6 +162,19 @@ describe('ImapService', () => {
   });
 
   describe('saveDraft', () => {
+    // send_draft takes the recipients from the stored draft.
+    it('should keep the Bcc recipients in the stored draft', async () => {
+      await service.saveDraft('test', {
+        to: ['a@example.com'],
+        bcc: ['hidden@example.com'],
+        subject: 'Hello',
+        body: 'World',
+      });
+
+      const [, raw] = client.append.mock.calls[0];
+      expect(raw.toString()).toMatch(/^Bcc: hidden@example\.com\r$/m);
+    });
+
     it('RFC-2047 encodes a non-ASCII subject', async () => {
       client.list.mockResolvedValue([{ name: 'Drafts', path: 'Drafts', specialUse: '\\Drafts' }]);
       await service.saveDraft('test', {

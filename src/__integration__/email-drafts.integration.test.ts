@@ -7,6 +7,7 @@ import {
   buildTestAccount,
   createTestServices,
   TEST_ACCOUNT_NAME,
+  TEST_EMAIL,
   waitForDelivery,
 } from './helpers/index.js';
 
@@ -122,6 +123,28 @@ describe('Email Draft Operations', () => {
       expect(result.messageId).toBeTruthy();
 
       await waitForDelivery('Draft to send', { user: 'bob' });
+    });
+
+    it('should deliver a saved draft to its Bcc recipient without naming them in the mail', async () => {
+      const subject = `Draft with Bcc ${Date.now()}`;
+      const draft = await services.imapService.saveDraft(TEST_ACCOUNT_NAME, {
+        to: [TEST_EMAIL],
+        bcc: ['bob@localhost'],
+        subject,
+        body: 'Copied in quietly.',
+      });
+
+      await services.smtpService.sendDraft(TEST_ACCOUNT_NAME, draft.id, draft.mailbox);
+
+      await Promise.all([waitForDelivery(subject), waitForDelivery(subject, { user: 'bob' })]);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+      const { source } = await services.imapService.exportEmail(
+        TEST_ACCOUNT_NAME,
+        items[0].id,
+        'INBOX',
+        65_536,
+      );
+      expect(source.toString()).not.toContain('bob@localhost');
     });
   });
 });

@@ -12,6 +12,7 @@ import {
   accountParam,
   dryRunParam,
   emailIdInputFields,
+  refusedNote,
   resolveEmailId,
   structuredToolResult,
 } from './schema-helpers.js';
@@ -89,14 +90,21 @@ export default function registerSendTools(server: McpServer, smtpService: SmtpSe
         await audit.log(
           'send_email',
           accountInput,
-          { to: params.to, subject: params.subject, messageId: params.messageId },
+          {
+            to: params.to,
+            cc: params.cc,
+            bcc: params.bcc,
+            subject: params.subject,
+            messageId: params.messageId,
+            rejected: result.rejected,
+          },
           'ok',
         );
         return {
           content: [
             {
               type: 'text' as const,
-              text: `✅ Email sent successfully!\nTo: ${params.to.join(', ')}\nSubject: ${params.subject}\nMessage-ID: ${result.messageId}`,
+              text: `✅ Email sent successfully!\nTo: ${params.to.join(', ')}\nSubject: ${params.subject}\nMessage-ID: ${result.messageId}${refusedNote(result.rejected)}`,
             },
           ],
         };
@@ -105,7 +113,7 @@ export default function registerSendTools(server: McpServer, smtpService: SmtpSe
         await audit.log(
           'send_email',
           accountInput,
-          { to: params.to, subject: params.subject },
+          { to: params.to, cc: params.cc, bcc: params.bcc, subject: params.subject },
           'error',
           errMsg,
         );
@@ -175,12 +183,22 @@ export default function registerSendTools(server: McpServer, smtpService: SmtpSe
           ...params,
           emailId,
         });
-        await audit.log('reply_email', accountInput, { emailId, mailbox: params.mailbox }, 'ok');
+        await audit.log(
+          'reply_email',
+          accountInput,
+          {
+            emailId,
+            mailbox: params.mailbox,
+            to: result.recipients,
+            rejected: result.rejected,
+          },
+          'ok',
+        );
         return {
           content: [
             {
               type: 'text' as const,
-              text: `✅ Reply sent successfully!\nMessage-ID: ${result.messageId}`,
+              text: `✅ Reply sent successfully!\nTo: ${result.recipients?.join(', ')}\nMessage-ID: ${result.messageId}${refusedNote(result.rejected)}`,
             },
           ],
         };
@@ -264,18 +282,29 @@ export default function registerSendTools(server: McpServer, smtpService: SmtpSe
           ...params,
           emailId,
         });
-        await audit.log('forward_email', accountInput, { to: params.to, emailId }, 'ok');
+        await audit.log(
+          'forward_email',
+          accountInput,
+          { to: params.to, cc: params.cc, emailId, rejected: result.rejected },
+          'ok',
+        );
         return {
           content: [
             {
               type: 'text' as const,
-              text: `✅ Email forwarded successfully!\nTo: ${params.to.join(', ')}\nMessage-ID: ${result.messageId}`,
+              text: `✅ Email forwarded successfully!\nTo: ${params.to.join(', ')}\nMessage-ID: ${result.messageId}${refusedNote(result.rejected)}`,
             },
           ],
         };
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        await audit.log('forward_email', accountInput, { to: params.to, emailId }, 'error', errMsg);
+        await audit.log(
+          'forward_email',
+          accountInput,
+          { to: params.to, cc: params.cc, emailId },
+          'error',
+          errMsg,
+        );
         return {
           isError: true,
           content: [

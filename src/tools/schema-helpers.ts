@@ -193,6 +193,12 @@ export function structuredToolResult(
   };
 }
 
+/** Appended to a send that reached only some recipients, so nobody reads it as delivered to all. */
+export function refusedNote(rejected: string[] | undefined): string {
+  if (!rejected?.length) return '';
+  return `\n⚠️ The server refused: ${rejected.join(', ')}. The other recipients got this email, so send it again only to the refused ones.`;
+}
+
 /**
  * Warning for a result built from a SEARCH answer imapflow could not keep in full.
  *

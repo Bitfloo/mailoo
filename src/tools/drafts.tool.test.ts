@@ -69,6 +69,22 @@ describe('send_draft tool', () => {
     );
   });
 
+  it('should name the recipients the server refused and say whom to send to again', async () => {
+    const text = await sendDraftText({
+      messageId: '<draft-42@example.com>',
+      status: 'sent',
+      savedToSent: true,
+      draftDeleted: true,
+      rejected: ['gone@example.com', 'full@example.com'],
+    });
+
+    expect(text).toBe(
+      '✅ Draft sent (Message-ID: <draft-42@example.com>). Draft removed from folder.\n' +
+        '⚠️ The server refused: gone@example.com, full@example.com. The other recipients got this ' +
+        'email, so send it again only to the refused ones.',
+    );
+  });
+
   it('should record the sent draft in the audit log', async () => {
     await sendDraftText({
       messageId: '<draft-42@example.com>',

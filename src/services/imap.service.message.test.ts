@@ -186,6 +186,40 @@ describe('ImapService', () => {
       expect(email.headers).toEqual({ 'x-mailer': 'Example Mail' });
     });
 
+    it('should return the Reply-To addresses when they differ from From', async () => {
+      const message = fetchedMessage(['Content-Type: text/plain'], 'Hello');
+      fetchOneByUid(client, {
+        ...message,
+        envelope: { ...message.envelope, replyTo: [{ address: 'support@example.com' }] },
+      });
+
+      const email = await service.getEmail('test', '10');
+
+      expect(email.replyTo).toEqual([{ name: undefined, address: 'support@example.com' }]);
+    });
+
+    // RFC 3501 has the server repeat From here when the message has no Reply-To header.
+    it('should leave Reply-To out when it only repeats From in another case', async () => {
+      const message = fetchedMessage(['Content-Type: text/plain'], 'Hello');
+      fetchOneByUid(client, {
+        ...message,
+        envelope: { ...message.envelope, replyTo: [{ address: 'Alice@Example.com' }] },
+      });
+
+      expect((await service.getEmail('test', '10')).replyTo).toBeUndefined();
+    });
+
+    // An empty group ("undisclosed:;") has a name and no address: a reply to it reaches nobody.
+    it('should leave Reply-To out when it holds no address', async () => {
+      const message = fetchedMessage(['Content-Type: text/plain'], 'Hello');
+      fetchOneByUid(client, {
+        ...message,
+        envelope: { ...message.envelope, replyTo: [{ name: 'undisclosed' }] },
+      });
+
+      expect((await service.getEmail('test', '10')).replyTo).toBeUndefined();
+    });
+
     it('should return the envelope Cc, Bcc, In-Reply-To and Message-ID', async () => {
       const message = fetchedMessage(['Subject: Re: quarterly report'], 'Hello');
       fetchOneByUid(client, {
