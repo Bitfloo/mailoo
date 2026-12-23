@@ -72,6 +72,13 @@ describe.skipIf(process.platform === 'win32')('prepareCalendarAttachmentDir', ()
     expect(new Set(dirs).size).toBe(4);
   });
 
+  // IMAP names INBOX in any letter case, and its directories have no folder suffix.
+  it('should use one directory for INBOX in any letter case', async () => {
+    expect(await prepareCalendarAttachmentDir('work', '7', 'Inbox')).toBe(
+      await prepareCalendarAttachmentDir('work', '7', 'INBOX'),
+    );
+  });
+
   it('should set a calendar-attachments directory left at 0775 to owner-only', async () => {
     await mkdir(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
     await chmod(CALENDAR_ATTACHMENTS_DIR, 0o775);

@@ -323,6 +323,15 @@ describe('HooksService calendar auto-add state', () => {
     expect(addEvent.mock.calls).toHaveLength(2);
   });
 
+  it('should not add an email of another folder again once it was processed', async () => {
+    const service = startStatic(invitation('211'));
+    for (let run = 0; run < 2; run += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await runBatch(service, [meta({ id: '211' })], 'personal', 'Projects');
+    }
+    expect(addEvent.mock.calls).toHaveLength(1);
+  });
+
   describe('with a rule that also moves the email', () => {
     const filingRule: HookRule = {
       ...inviteRule,

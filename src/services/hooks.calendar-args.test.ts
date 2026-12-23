@@ -282,6 +282,7 @@ describe('HooksService calendar add arguments', () => {
       '191',
       INVITE_ICS.replace('STATUS:CONFIRMED', 'STATUS:CANCELLED'),
     ],
+    ['METHOD:CANCEL in lower case', '189', INVITE_ICS.replace('REQUEST', 'cancel')],
     ['METHOD:REPLY', '192', INVITE_ICS.replace('METHOD:REQUEST', 'METHOD:REPLY')],
     ['METHOD:COUNTER in lower case', '193', INVITE_ICS.replace('REQUEST', 'counter')],
     ['METHOD:DECLINECOUNTER', '198', INVITE_ICS.replace('REQUEST', 'DECLINECOUNTER')],
