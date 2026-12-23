@@ -20,7 +20,7 @@ export default function buildCatalog({
   accounts: readonly string[];
   toolset?: ToolsetProfile;
 }): McpServer {
-  const server = createServer();
+  const server = createServer({ readOnly });
   const connections = {
     getAccountNames: () => [...accounts],
     getAccount: (name: string) => ({

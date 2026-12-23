@@ -71,7 +71,7 @@ export default async function openSession(
 ): Promise<OpenedSession> {
   const sid = randomUUID();
   // SDK binds one transport per McpServer.
-  const mcpServer = createServer();
+  const mcpServer = createServer({ readOnly: services.config.settings.readOnly });
   const scope = createHttpSessionScope({
     id: sid,
     server: mcpServer.server,
