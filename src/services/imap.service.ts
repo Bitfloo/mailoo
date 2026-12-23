@@ -118,6 +118,20 @@ async function searchUids(
   }
 }
 
+/**
+ * A date filter of a listing. imapflow leaves out a date it cannot read, so the answer would hold
+ * every date and look filtered. `Date` also reads a text without a year, such as "today-7", as a
+ * day in 2001.
+ */
+function searchDate(name: 'since' | 'before', value: string | undefined): Date | undefined {
+  if (!value) return undefined;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime()) || !/\d{4}/.test(value)) {
+    throw new Error(`${name} must be an ISO 8601 date such as 2026-10-01, got "${value}"`);
+  }
+  return date;
+}
+
 function parseAddress(addr: { name?: string; address?: string } | undefined): EmailAddress {
   return {
     name: addr?.name ?? undefined,
@@ -1120,6 +1134,8 @@ export default class ImapService {
       answered?: boolean;
     } = {},
   ): Promise<PaginatedResult<EmailMeta>> {
+    const since = searchDate('since', options.since);
+    const before = searchDate('before', options.before);
     const client = await this.connections.getImapClient(accountName);
     const mailbox = sanitizeMailboxName(options.mailbox ?? 'INBOX');
     const page = options.page ?? 1;
@@ -1129,8 +1145,8 @@ export default class ImapService {
     try {
       // Build search criteria
       const search: Record<string, unknown> = {};
-      if (options.since) search.since = new Date(options.since);
-      if (options.before) search.before = new Date(options.before);
+      if (since) search.since = since;
+      if (before) search.before = before;
       if (options.from) search.from = options.from;
       if (options.subject) search.subject = options.subject;
       if (options.seen !== undefined) search.seen = options.seen;
@@ -1360,6 +1376,8 @@ export default class ImapService {
       before?: string;
     } = {},
   ): Promise<PaginatedResult<EmailMeta>> {
+    const since = searchDate('since', options.since);
+    const before = searchDate('before', options.before);
     const client = await this.connections.getImapClient(accountName);
     const mailbox = sanitizeMailboxName(options.mailbox ?? 'INBOX');
     const page = options.page ?? 1;
@@ -1379,23 +1397,21 @@ export default class ImapService {
       if (options.to) {
         andConditions.push({ to: options.to });
       }
+      // A server refuses a size that is not a whole number, which reads as no match, and imapflow
+      // leaves out a zero, which would turn "smaller than nothing" into every message.
       if (options.largerThan !== undefined) {
-        andConditions.push({ larger: options.largerThan * 1024 });
+        andConditions.push({ larger: Math.max(0, Math.round(options.largerThan * 1024)) });
       }
       if (options.smallerThan !== undefined) {
-        andConditions.push({ smaller: options.smallerThan * 1024 });
+        andConditions.push({ smaller: Math.max(1, Math.round(options.smallerThan * 1024)) });
       }
       if (options.answered === true) {
         andConditions.push({ answered: true });
       } else if (options.answered === false) {
         andConditions.push({ answered: false });
       }
-      if (options.since) {
-        andConditions.push({ since: new Date(options.since) });
-      }
-      if (options.before) {
-        andConditions.push({ before: new Date(options.before) });
-      }
+      if (since) andConditions.push({ since });
+      if (before) andConditions.push({ before });
 
       // Use the combined criteria or just the base
       const searchCriteria =
