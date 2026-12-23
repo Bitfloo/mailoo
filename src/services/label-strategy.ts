@@ -9,6 +9,7 @@
 
 import type { ImapFlow } from 'imapflow';
 import type { LabelInfo, LabelStrategyType } from '../types/index.js';
+import { assertHeld } from './held-uids.js';
 import lockMailbox from './mailbox-lock.js';
 import assertMailboxRemovable from './protected-mailboxes.js';
 
@@ -52,6 +53,7 @@ function createProtonMailStrategy(): LabelStrategy {
       const targetPath = `${LABELS_PREFIX}${label}`;
       const lock = await lockMailbox(client, mailbox);
       try {
+        await assertHeld(client, emailId, mailbox);
         const result = await client.messageCopy(emailId, targetPath, { uid: true });
         if (!result) {
           throw new Error(
@@ -155,6 +157,7 @@ function createGmailStrategy(): LabelStrategy {
       assertGmailLabel(label);
       const lock = await lockMailbox(client, mailbox);
       try {
+        await assertHeld(client, emailId, mailbox);
         const result = await client.messageFlagsAdd(emailId, [label], {
           uid: true,
           useLabels: true,
@@ -171,6 +174,7 @@ function createGmailStrategy(): LabelStrategy {
       assertGmailLabel(label);
       const lock = await lockMailbox(client, mailbox);
       try {
+        await assertHeld(client, emailId, mailbox);
         const result = await client.messageFlagsRemove(emailId, [label], {
           uid: true,
           useLabels: true,
@@ -245,6 +249,7 @@ function createKeywordStrategy(): LabelStrategy {
       assertKeywordLabel(label);
       const lock = await lockMailbox(client, mailbox);
       try {
+        await assertHeld(client, emailId, mailbox);
         const result = await client.messageFlagsAdd(emailId, [label], { uid: true });
         if (!result) {
           throw new Error(`Server rejected adding keyword "${label}".`);
@@ -258,6 +263,7 @@ function createKeywordStrategy(): LabelStrategy {
       assertKeywordLabel(label);
       const lock = await lockMailbox(client, mailbox);
       try {
+        await assertHeld(client, emailId, mailbox);
         const result = await client.messageFlagsRemove(emailId, [label], { uid: true });
         if (!result) {
           throw new Error(`Server rejected removing keyword "${label}".`);

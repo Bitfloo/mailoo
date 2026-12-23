@@ -59,7 +59,8 @@ describe('ProtonMail labels', () => {
       const { client, strategy } = await protonStrategy();
       answersInUidModeOnly(client, 'messageCopy', { path: 'Archive', destination: 'Labels/Work' });
       answersInUidModeOnly(client, 'fetchOne', MESSAGE);
-      answersInUidModeOnly(client, 'search', [12]);
+      // The message in Archive, and its copy in the label folder.
+      answersInUidModeOnly(client, 'search', [5, 12]);
       answersInUidModeOnly(client, 'messageDelete', true);
 
       const call = strategy[method](client as unknown as ImapFlow, '5', 'Archive', 'Work');

@@ -266,32 +266,20 @@ export default class SmtpService {
     const { name: resolvedAccount, account } = this.resolveAccount(accountName);
     this.checkRateLimit(resolvedAccount);
 
-    const { email: draft, mailbox: draftsPath } = await this.imapService.fetchDraft(
+    const {
+      email: draft,
+      mailbox: draftsPath,
+      files,
+    } = await this.imapService.fetchDraft(
       resolvedAccount,
       draftId,
       mailbox,
+      MAX_OUTGOING_ATTACHMENT_BYTES,
     );
 
     const to = draft.to.map((a) => a.address).join(', ');
     const cc = draft.cc?.map((a) => a.address).join(', ');
     const bcc = draft.bcc?.map((a) => a.address).join(', ');
-
-    const attachments = await Promise.all(
-      draft.attachments.map(async (meta) => {
-        const downloaded = await this.imapService.downloadAttachment(
-          resolvedAccount,
-          String(draftId),
-          draftsPath,
-          meta.filename,
-          MAX_OUTGOING_ATTACHMENT_BYTES,
-        );
-        return {
-          filename: downloaded.filename,
-          content: Buffer.from(downloaded.contentBase64, 'base64'),
-          contentType: downloaded.mimeType,
-        };
-      }),
-    );
 
     const result = await this.sendAndAppend(resolvedAccount, {
       from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
@@ -301,7 +289,7 @@ export default class SmtpService {
       subject: draft.subject,
       inReplyTo: draft.inReplyTo,
       references: draft.references?.join(' '),
-      attachments,
+      attachments: files,
       ...(draft.bodyHtml ? { html: draft.bodyHtml } : { text: draft.bodyText ?? '' }),
     });
 

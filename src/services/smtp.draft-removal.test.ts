@@ -32,6 +32,7 @@ describe('SmtpService', () => {
     function draftInDrafts() {
       return {
         mailbox: 'Drafts',
+        files: [],
         email: {
           id: '42',
           subject: 'Contract follow-up',

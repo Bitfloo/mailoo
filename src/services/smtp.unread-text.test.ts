@@ -8,6 +8,7 @@ import {
 } from '../test-support/imap-client-fake.js';
 import { createMockRateLimiter, createMockTransport } from '../test-support/smtp-harness.js';
 import ImapService, { TEXT_PART_MAX_BYTES } from './imap.service.js';
+import { MAX_OUTGOING_ATTACHMENT_BYTES } from './outgoing-attachments.js';
 import SmtpService from './smtp.service.js';
 
 vi.mock('../logging.js', () => ({
@@ -167,6 +168,84 @@ describe('SmtpService, the text of a stored message it sends on', () => {
       error: null,
       sent: 1,
       deleted: 1,
+    });
+  });
+
+  describe('with files in the draft', () => {
+    const logo = { ...attachmentNode('2', 'logo.png'), disposition: 'inline' };
+
+    /** A draft of one text part and `file`; `answer` is what the server returns for the file. */
+    function serveDraftWith(file: object, answer: () => object) {
+      const text = { part: '1', type: 'text/plain', encoding: '7bit', size: 5 };
+      fetchOneByUid(client, {
+        ...draft,
+        bodyStructure: { type: 'multipart/mixed', childNodes: [text, file] },
+      });
+      client.download.mockImplementation(async (_uid: string, part: string) => {
+        if (part === '1') return content('Hello');
+        return answer();
+      });
+    }
+
+    it.each([
+      ['returns nothing for', () => ({}), 'The server returned no content for part 2 of draft 42'],
+      [
+        'returns no bytes of',
+        () => content(''),
+        'The server returned no content for part 2 of draft 42',
+      ],
+      [
+        'sends more than 50 MB of',
+        () => ({ content: Readable.from([Buffer.alloc(MAX_OUTGOING_ATTACHMENT_BYTES + 1)]) }),
+        'Part 2 of draft 42 is over the 52428800 byte limit',
+      ],
+    ])(
+      'should send nothing and keep the draft when the server %s an inline file',
+      async (_case, answer, error) => {
+        serveDraftWith(logo, answer);
+
+        expect(await outcomeOf(service.sendDraft('test', 42, 'Drafts'))).toEqual({
+          error,
+          sent: 0,
+          deleted: 0,
+        });
+      },
+    );
+
+    // The HTML names the image by its Content-ID, and inline keeps it out of the attachment list.
+    it('should send an inline image inline, with its Content-ID', async () => {
+      serveDraftWith({ ...logo, type: 'image/png', id: '<logo@example.com>' }, () =>
+        content('PNG'),
+      );
+
+      await service.sendDraft('test', 42, 'Drafts');
+
+      expect(transport.sendMail.mock.calls[0]?.[0].attachments).toEqual([
+        {
+          filename: 'logo.png',
+          contentType: 'image/png',
+          contentDisposition: 'inline',
+          cid: 'logo@example.com',
+          content: Buffer.from('PNG'),
+        },
+      ]);
+    });
+
+    it('should send an attached message as one file, without its own attachments again', async () => {
+      const forwarded = {
+        ...attachmentNode('2', 'original.eml'),
+        type: 'message/rfc822',
+        childNodes: [{ type: 'multipart/mixed', childNodes: [attachmentNode('2.2', 'scan.pdf')] }],
+      };
+      serveDraftWith(forwarded, () => content('Subject: Original\r\n\r\nHi'));
+
+      await service.sendDraft('test', 42, 'Drafts');
+
+      expect(
+        transport.sendMail.mock.calls[0]?.[0].attachments.map(
+          (file: { filename: string }) => file.filename,
+        ),
+      ).toEqual(['original.eml']);
     });
   });
 

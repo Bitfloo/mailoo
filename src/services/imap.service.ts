@@ -50,6 +50,7 @@ import ensurePrivateDir, {
   tightenFilesIn,
   writePrivateFile,
 } from '../utils/private-dir.js';
+import { assertHeld, missingUids } from './held-uids.js';
 import type { LabelStrategy } from './label-strategy.js';
 import { detectLabelStrategy } from './label-strategy.js';
 import type { SavedAttachment } from './local-calendar.service.js';
@@ -269,6 +270,30 @@ function attachmentMeta({
   // Quoted-printable keeps the reported size: unlike base64, its overhead depends on the content.
   if (encoding !== 'base64') return { filename, mimeType, size };
   return { filename, mimeType, size: decodedBase64Size(size), sizeIsEstimate: true };
+}
+
+/** A file of a draft, in the shape nodemailer attaches it. */
+export interface DraftFile {
+  filename: string | false;
+  contentType: string;
+  contentDisposition: 'attachment' | 'inline';
+  /** What the HTML names in `cid:`; without it an inline image shows as a broken one. */
+  cid?: string;
+  content: Buffer;
+}
+
+/** Every part of a message that holds no other part. An attached message counts as one file. */
+function leafParts(
+  bodyStructure: unknown,
+  depth = 0,
+): (Record<string, unknown> & { part: string })[] {
+  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return [];
+  const bs = bodyStructure as Record<string, unknown>;
+  if (mimeTypeOf(bs).startsWith('multipart/')) {
+    return ((bs.childNodes ?? []) as unknown[]).flatMap((child) => leafParts(child, depth + 1));
+  }
+  // imapflow gives the only part of a message no number; RFC 3501 calls it 1.
+  return [{ ...bs, part: typeof bs.part === 'string' && bs.part ? bs.part : '1' }];
 }
 
 function extractAttachments(bodyStructure: unknown): AttachmentMeta[] {
@@ -536,6 +561,42 @@ async function downloadWholeMimePart(
       ? `The text of email ${uid} is over ${TEXT_PART_MAX_BYTES} bytes and would be sent cut`
       : `The server returned no content for text part ${leaf.part} of email ${uid}`,
   );
+}
+
+/** What a draft holds besides the text parts that become the body of the sent mail. */
+async function fetchDraftFiles(
+  client: ImapFlow,
+  uid: string,
+  maxBytes: number,
+): Promise<DraftFile[]> {
+  const msg = await client.fetchOne(uid, { uid: true, bodyStructure: true }, { uid: true });
+  if (!msg) throw new Error(`Draft ${uid} is no longer in the folder`);
+  const text = Object.values(findTextMimeParts(msg.bodyStructure));
+  // An attached message can share its number with the text read out of it, and is still a file.
+  const others = leafParts(msg.bodyStructure).filter(
+    (bs) => !(text.includes(bs.part) && mimeTypeOf(bs).startsWith('text/')),
+  );
+  const files: DraftFile[] = [];
+  // eslint-disable-next-line no-restricted-syntax -- one download at a time per connection
+  for (const bs of others) {
+    const { filename, name } = partParameters(bs);
+    // eslint-disable-next-line no-await-in-loop
+    const read = await downloadPart(client, uid, bs.part, maxBytes);
+    if (read?.truncated) {
+      throw new Error(`Part ${bs.part} of draft ${uid} is over the ${maxBytes} byte limit`);
+    }
+    if (!read || (read.content.length === 0 && bs.size !== 0)) {
+      throw new Error(`The server returned no content for part ${bs.part} of draft ${uid}`);
+    }
+    files.push({
+      filename: filename ?? name ?? false,
+      contentType: mimeTypeOf(bs) || 'application/octet-stream',
+      contentDisposition: bs.disposition === 'attachment' ? 'attachment' : 'inline',
+      ...(typeof bs.id === 'string' && bs.id ? { cid: bs.id.replace(/^<|>$/g, '') } : {}),
+      content: read.content,
+    });
+  }
+  return files;
 }
 
 /** Default per-attachment limit for saveEmailAttachments. */
@@ -1046,29 +1107,6 @@ function assertBulkUids(ids: number[]): void {
   ids.forEach((id) => {
     parseMessageUid(String(id));
   });
-}
-
-/**
- * Those of the UIDs the open mailbox does not hold. A server answers OK to a change of a UID that
- * is gone, so without this a message moved by another client reads as moved or deleted here.
- */
-async function missingUids(client: ImapFlow, uids: number[]): Promise<number[]> {
-  const search = async () => {
-    const held = await client.search({ uid: uids.join(',') }, { uid: true });
-    // A refused SEARCH says nothing about the messages: the change itself then decides.
-    return Array.isArray(held) ? uids.filter((uid) => !held.includes(uid)) : [];
-  };
-  const missing = await search();
-  if (missing.length === 0) return missing;
-  // The watcher reports a new message from its own connection. This one may not have heard of it
-  // yet, and NOOP is where a server tells.
-  await client.noop();
-  return search();
-}
-
-async function assertHeld(client: ImapFlow, uidText: string, mailbox: string): Promise<void> {
-  const missing = await missingUids(client, [Number(uidText)]);
-  if (missing.length > 0) throw new Error(`Email ${uidText} not found in ${mailbox}`);
 }
 
 /** Applies `change` to the ids the open mailbox holds; the others count as failed, by name. */
@@ -2057,15 +2095,18 @@ export default class ImapService {
 
   /**
    * Fetch a draft message for sending.
-   * Returns the parsed draft with recipients and content.
+   * Returns the parsed draft with recipients and content, and everything else in it as files:
+   * the draft is deleted once it is sent, so a part left out here would be lost.
    */
   async fetchDraft(
     accountName: string,
     emailId: number,
     mailbox?: string,
+    maxFileBytes = SAVED_ATTACHMENT_MAX_BYTES,
   ): Promise<{
     email: Email;
     mailbox: string;
+    files: DraftFile[];
   }> {
     const uidText = parseMessageUid(String(emailId));
     const requestedMailbox = mailbox === undefined ? undefined : sanitizeMailboxName(mailbox);
@@ -2080,7 +2121,13 @@ export default class ImapService {
     }
 
     const email = await this.getEmail(accountName, uidText, draftsPath, { wholeText: true });
-    return { email, mailbox: draftsPath };
+    const lock = await lockMailbox(client, draftsPath);
+    try {
+      const files = await fetchDraftFiles(client, uidText, maxFileBytes);
+      return { email, mailbox: draftsPath, files };
+    } finally {
+      lock.release();
+    }
   }
 
   /** Delete a draft after it has been sent. */

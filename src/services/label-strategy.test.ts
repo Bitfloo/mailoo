@@ -39,6 +39,32 @@ describe('label mailbox selection', () => {
     },
   );
 
+  // The server answers OK to a change of a UID it does not hold, which read as a label set.
+  it.each([
+    ['keyword', 'addLabel', keywordStrategy],
+    ['keyword', 'removeLabel', keywordStrategy],
+    ['Gmail', 'addLabel', gmailStrategy],
+    ['Gmail', 'removeLabel', gmailStrategy],
+    ['ProtonMail', 'addLabel', protonStrategy],
+  ] as const)(
+    'should fail and change nothing when a %s %s names a message that is gone',
+    async (_, method, setup) => {
+      const { client, strategy } = await setup();
+      client.search.mockResolvedValue([]);
+
+      const error = await strategy[method](client as unknown as ImapFlow, '5', 'Archive', 'Work')
+        .then(() => 'labelled')
+        .catch((err: Error) => err.message);
+
+      expect({
+        error,
+        changes: [client.messageFlagsAdd, client.messageFlagsRemove, client.messageCopy].flatMap(
+          (command) => command.mock.calls,
+        ),
+      }).toEqual({ error: 'Email 5 not found in Archive', changes: [] });
+    },
+  );
+
   it('should copy a ProtonMail label from the message mailbox', async () => {
     const { client, strategy } = await protonStrategy();
     const { ranIn, record } = recordSelectedMailbox(client);

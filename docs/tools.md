@@ -38,8 +38,7 @@ shows and the encoded one.
 An attachment is chosen by `filename`. When two or more attachments in the
 message carry that name, the call fails and the error lists their MIME
 parts instead of returning the first one. The same refusal applies to
-`send_email` attachments copied with `emailId` + `filename` and to
-`send_draft` on a draft whose attachments share a name.
+`send_email` attachments copied with `emailId` + `filename`.
 
 `add_to_calendar` with `save_attachments`, and the mail-arrival hook that
 adds events to the calendar, save the non-calendar attachments of the
@@ -283,8 +282,8 @@ delivered mail does not show it.
 `send_email` and `forward_email` `attachments[]`: each item needs **`path`**, **`base64`**,
 or **`emailId` + `filename`** (copy from an existing message; `mailbox`
 defaults to INBOX). Optional `contentType`. When two attachments of the
-message share the copied `filename`, the item is refused, and so is
-`send_draft` for such a draft; see [`download_attachment`](#download_attachment).
+message share the copied `filename`, the item is refused; see
+[`download_attachment`](#download_attachment).
 
 `path` must be a regular file under the process working directory or
 the user's home directory. A path segment that starts with `.` is
@@ -306,6 +305,10 @@ are RFC 2047 encoded**.
 `save_draft` uses the server's `\\Drafts` folder when advertised. Otherwise
 it uses `Drafts`, creating that folder if it is missing. A refused creation
 is reported unless a fresh listing confirms another writer created it.
+
+`send_draft` sends every file in the draft, including inline images and
+files that another mail client put there. If one cannot be read, nothing is
+sent and the draft stays.
 
 `send_draft` removes the draft after the mail is sent. If that removal
 fails, the result still reports the mail as sent and says the draft is

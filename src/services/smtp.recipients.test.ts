@@ -50,7 +50,7 @@ async function serviceFor(email: Email, refuse: string[] = []) {
   });
   const imap = {
     getEmail: async () => email,
-    fetchDraft: async () => ({ mailbox: 'Drafts', email }),
+    fetchDraft: async () => ({ mailbox: 'Drafts', email, files: [] }),
     deleteDraft: async () => undefined,
   } as unknown as ImapService;
   const service = new SmtpService(connections, new RateLimiter(), imap, false);

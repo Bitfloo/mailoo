@@ -224,6 +224,77 @@ describe('Email Draft Operations', () => {
       }
     });
 
+    /** Sends a draft with these MIME parts, as another mail client stored it. Returns the source of the mail that arrives. */
+    async function sendForeignDraft(parts: string[]): Promise<string> {
+      const subject = `Foreign draft ${Date.now()}`;
+      const source = [
+        `From: ${TEST_EMAIL}`,
+        `To: ${TEST_EMAIL}`,
+        `Subject: ${subject}`,
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary=b',
+        '',
+        ...parts.flatMap((part) => ['--b', part]),
+        '--b--',
+        '',
+      ].join('\r\n');
+      const client = await services.connections.getImapClient(TEST_ACCOUNT_NAME);
+      const appended = await client.append('Drafts', Buffer.from(source), ['\\Draft']);
+      const uid = appended ? appended.uid : undefined;
+      if (!uid) throw new Error('GreenMail returned no UID for the draft');
+
+      await services.smtpService.sendDraft(TEST_ACCOUNT_NAME, uid, 'Drafts');
+
+      await waitForDelivery(subject);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+      const [{ id }] = items;
+      const sent = await services.imapService.exportEmail(TEST_ACCOUNT_NAME, id, 'INBOX', 65_536);
+      return sent.source.toString();
+    }
+
+    const file = (type: string, disposition: string, content: string, ...headers: string[]) =>
+      [
+        `Content-Type: ${type}`,
+        `Content-Disposition: ${disposition}`,
+        ...headers,
+        'Content-Transfer-Encoding: base64',
+        '',
+        btoa(content),
+      ].join('\r\n');
+
+    // Mail clients store a signature logo, and some store files, as inline parts. They were
+    // missing from the sent mail, and the draft that still held them was deleted.
+    it('should send the inline image and the inline file of a draft', async () => {
+      const source = await sendForeignDraft([
+        'Content-Type: text/html\r\n\r\n<p>Offer</p><img src="cid:logo@example.com">',
+        file(
+          'image/png',
+          'inline; filename=logo.png',
+          'logo-bytes',
+          'Content-ID: <logo@example.com>',
+        ),
+        file('application/pdf', 'inline; filename=offer.pdf', 'offer-bytes'),
+      ]);
+
+      expect({
+        logoId: /^Content-Id: <logo@example\.com>/im.test(source),
+        logo: source.includes(btoa('logo-bytes')),
+        offer: source.includes(btoa('offer-bytes')),
+      }).toEqual({ logoId: true, logo: true, offer: true });
+    });
+
+    it('should send both attachments of a draft when they share a name', async () => {
+      const source = await sendForeignDraft([
+        'Content-Type: text/plain\r\n\r\nTwo scans',
+        file('image/png', 'attachment; filename=scan.png', 'first-scan'),
+        file('image/png', 'attachment; filename=scan.png', 'second-scan'),
+      ]);
+
+      expect(
+        ['first-scan', 'second-scan'].filter((content) => source.includes(btoa(content))),
+      ).toEqual(['first-scan', 'second-scan']);
+    });
+
     it('should send a draft with an empty body', async () => {
       const subject = `Subject only ${Date.now()}`;
       const draft = await services.imapService.saveDraft(TEST_ACCOUNT_NAME, {

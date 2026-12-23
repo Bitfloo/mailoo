@@ -31,6 +31,21 @@ function replyDraft() {
       attachments: [{ filename: 'contract.pdf', mimeType: 'application/pdf', size: 9 }],
       headers: {},
     },
+    files: [
+      {
+        filename: 'contract.pdf',
+        contentType: 'application/pdf',
+        contentDisposition: 'attachment',
+        content: Buffer.from('%PDF-1.7\n'),
+      },
+      {
+        filename: false,
+        contentType: 'image/png',
+        contentDisposition: 'inline',
+        cid: 'logo@example.com',
+        content: Buffer.from('logo-bytes'),
+      },
+    ],
   };
 }
 
@@ -38,7 +53,6 @@ describe('SmtpService.sendDraft', () => {
   const sendMail = vi.fn();
   let imap: {
     fetchDraft: ReturnType<typeof vi.fn>;
-    downloadAttachment: ReturnType<typeof vi.fn>;
     deleteDraft: ReturnType<typeof vi.fn>;
     appendSentMessage: ReturnType<typeof vi.fn>;
   };
@@ -49,12 +63,6 @@ describe('SmtpService.sendDraft', () => {
     sendMail.mockReset().mockResolvedValue({ messageId: '<sent-42@example.com>' });
     imap = {
       fetchDraft: vi.fn().mockResolvedValue(replyDraft()),
-      downloadAttachment: vi.fn().mockResolvedValue({
-        filename: 'contract.pdf',
-        mimeType: 'application/pdf',
-        size: 9,
-        contentBase64: Buffer.from('%PDF-1.7\n').toString('base64'),
-      }),
       deleteDraft: vi.fn().mockResolvedValue(undefined),
       appendSentMessage: vi.fn().mockResolvedValue(undefined),
     };
@@ -128,27 +136,17 @@ describe('SmtpService.sendDraft', () => {
     });
   });
 
-  it('should pass the mailbox to fetchDraft', async () => {
+  it('should fetch the draft from the mailbox it was given, with the size limit', async () => {
     await service().sendDraft('test', 42, 'Entwürfe');
-    expect(imap.fetchDraft.mock.calls).toEqual([['test', 42, 'Entwürfe']]);
-  });
-
-  it('should download each draft attachment from the Drafts folder the server reported, with the size limit', async () => {
-    await service().sendDraft('test', 42);
-    expect(imap.downloadAttachment.mock.calls).toEqual([
-      ['test', '42', '[Gmail]/Drafts', 'contract.pdf', MAX_OUTGOING_ATTACHMENT_BYTES],
+    expect(imap.fetchDraft.mock.calls).toEqual([
+      ['test', 42, 'Entwürfe', MAX_OUTGOING_ATTACHMENT_BYTES],
     ]);
   });
 
-  it('should attach the downloaded files decoded from base64', async () => {
+  // The logo keeps its cid, which the HTML names, and the unnamed part gets no invented name.
+  it('should attach every file of the draft as it is stored there', async () => {
     await service().sendDraft('test', 42);
-    expect(sendMail.mock.calls[0]?.[0].attachments).toEqual([
-      {
-        filename: 'contract.pdf',
-        content: Buffer.from('%PDF-1.7\n'),
-        contentType: 'application/pdf',
-      },
-    ]);
+    expect(sendMail.mock.calls[0]?.[0].attachments).toEqual(replyDraft().files);
   });
 
   it('should refuse a draft send over the rate limit before fetching the draft', async () => {
@@ -176,25 +174,6 @@ describe('SmtpService.sendDraft', () => {
       otherSends: 0,
       sentCopyAccounts: ['test'],
     });
-  });
-
-  it('should attach every draft attachment', async () => {
-    const draft = replyDraft();
-    const annex = { filename: 'annex.pdf', mimeType: 'application/pdf', size: 9 };
-    imap.fetchDraft.mockResolvedValue({
-      ...draft,
-      email: { ...draft.email, attachments: [...draft.email.attachments, annex] },
-    });
-    imap.downloadAttachment.mockImplementation(async (...args: unknown[]) => ({
-      filename: args[3],
-      mimeType: 'application/pdf',
-      size: 9,
-      contentBase64: Buffer.from('%PDF-1.7\n').toString('base64'),
-    }));
-    await service().sendDraft('test', 42);
-    expect(
-      sendMail.mock.calls[0]?.[0].attachments.map((a: { filename: string }) => a.filename),
-    ).toEqual(['contract.pdf', 'annex.pdf']);
   });
 
   it('should refuse local file and URL access in the sent mail', async () => {

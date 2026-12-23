@@ -13,6 +13,7 @@ type LabelCommand =
   | 'messageCopy'
   | 'fetchOne'
   | 'search'
+  | 'noop'
   | 'messageDelete'
   | 'mailboxCreate'
   | 'mailboxDelete';
@@ -35,7 +36,9 @@ export function mockClient(gmail: boolean): LabelClient {
     messageFlagsRemove: vi.fn().mockResolvedValue(true),
     messageCopy: vi.fn().mockResolvedValue({ path: 'INBOX', destination: 'Labels/Work' }),
     fetchOne: vi.fn().mockResolvedValue(false),
-    search: vi.fn().mockResolvedValue([]),
+    // A search by UID finds what it asks for: the mailbox holds every message a test names.
+    search: vi.fn(async (query?: { uid?: string }) => (query?.uid ? [Number(query.uid)] : [])),
+    noop: vi.fn().mockResolvedValue(undefined),
     messageDelete: vi.fn().mockResolvedValue(true),
     mailboxCreate: vi.fn().mockResolvedValue({ path: 'created', created: true }),
     mailboxDelete: vi.fn().mockResolvedValue({ path: 'deleted' }),
