@@ -1527,7 +1527,7 @@
     },
     {
       "name": "find_email_folder",
-      "description": "Find which real mailbox folder(s) an email belongs to. Required before move_email or delete_email when the email was found in a virtual folder (e.g., \"All Mail\", \"Starred\"). Returns the real folder path to use as sourceMailbox.",
+      "description": "Find which real mailbox folder(s) an email belongs to. Required before move_email or delete_email when the email was found in a virtual folder (e.g., \"All Mail\", \"Starred\"). Returns each real folder path with the email ID the message has there. Pass both: an email ID is valid only in its own folder.",
       "inputSchema": {
         "type": "object",
         "properties": {

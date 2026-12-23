@@ -1509,7 +1509,7 @@ export default class ImapService {
     accountName: string,
     emailId: string,
     sourceMailbox: string,
-  ): Promise<{ folders: string[]; messageId?: string }> {
+  ): Promise<{ folders: { path: string; emailIds: string[] }[]; messageId?: string }> {
     const uidText = parseMessageUid(emailId);
     const safeSource = sanitizeMailboxName(sourceMailbox);
     const client = await this.connections.getImapClient(accountName);
@@ -1548,7 +1548,7 @@ export default class ImapService {
     });
 
     // 3. Search each real mailbox for the Message-ID (sequential — each needs its own lock)
-    const folders: string[] = [];
+    const folders: { path: string; emailIds: string[] }[] = [];
     const searchMailbox = async (mbPath: string): Promise<void> => {
       try {
         const lock = await lockMailbox(client, mbPath);
@@ -1558,7 +1558,8 @@ export default class ImapService {
             { uid: true },
           );
           if (results && Array.isArray(results) && results.length > 0) {
-            folders.push(mbPath);
+            // A UID counts within one mailbox, so the caller's ID may name another message here.
+            folders.push({ path: mbPath, emailIds: results.map(String) });
           }
         } finally {
           lock.release();

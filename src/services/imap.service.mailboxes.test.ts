@@ -265,7 +265,13 @@ describe('ImapService', () => {
       { name: 'Broken', path: 'Broken', listed: true, flags: new Set() },
       { name: 'Receipts', path: 'Receipts', listed: true, flags: new Set() },
     ];
-    const holding = new Set(['Archive', 'Receipts', '[Gmail]/All Mail', '[Gmail]/Starred']);
+    /** The UIDs each folder gives the message; a UID counts within one folder only. */
+    const holding = new Map([
+      ['Archive', [5]],
+      ['Receipts', [31, 40]],
+      ['[Gmail]/All Mail', [500]],
+      ['[Gmail]/Starred', [2]],
+    ]);
 
     /** Answers a header SEARCH for the folder the last lock selected; returns the folders searched. */
     function searchBySelectedFolder(headers: string): string[] {
@@ -280,19 +286,25 @@ describe('ImapService', () => {
       client.search.mockImplementation(async () => {
         searched.push(selected);
         if (selected === 'Broken') throw new Error('Command failed: NO [SERVERBUG]');
-        return holding.has(selected) ? [5] : [];
+        return holding.get(selected) ?? [];
       });
       return searched;
     }
 
     const headers = 'Subject: Invoice\r\nMessage-ID:   <abc@example.com>  \r\n\r\n';
 
-    it('should return the trimmed Message-ID and each real folder that holds it', async () => {
+    it('should return the trimmed Message-ID and each real folder with the email IDs it has there', async () => {
       searchBySelectedFolder(headers);
 
       const result = await service.findEmailFolder('test', '9', 'INBOX');
 
-      expect(result).toEqual({ folders: ['Archive', 'Receipts'], messageId: '<abc@example.com>' });
+      expect(result).toEqual({
+        folders: [
+          { path: 'Archive', emailIds: ['5'] },
+          { path: 'Receipts', emailIds: ['31', '40'] },
+        ],
+        messageId: '<abc@example.com>',
+      });
     });
 
     it('should skip unlisted, \\Noselect and virtual folders', async () => {

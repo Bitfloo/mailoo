@@ -978,7 +978,7 @@ Single-account setup reads `MCP_EMAIL_*` (`src/config/loader.ts`). The HTTP list
 | `search_emails` | Search by keyword; `since`/`before` (aliases `start_date`/`end_date`) |
 | `download_attachment` | Download an attachment (base64, or `savePath` to disk — not a read-only write) |
 | `export_email` | Export one message as its raw RFC 822 `.eml` source (base64, or `savePath` to disk); flags unchanged |
-| `find_email_folder` | Discover the real folder(s) an email resides in (resolves virtual folders) |
+| `find_email_folder` | Discover the real folder(s) an email resides in, with its email ID in each (resolves virtual folders) |
 | `extract_contacts` | Extract unique contacts from recent email headers |
 | `get_thread` | Reconstruct a conversation thread via References/In-Reply-To |
 | `list_templates` | List available email templates |
