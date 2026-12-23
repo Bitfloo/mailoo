@@ -521,7 +521,8 @@ export default class NotifierService {
 
     // 2. Desktop notification — if enabled + meets threshold (or forced by rule)
     if (this.config.desktop && (meetsThreshold || forceDesktop)) {
-      await this.sendDesktopNotification(payload);
+      // The MCP log entry above already carries the alert, so a failed banner is not an error here.
+      await this.sendDesktopNotification(payload).catch(() => undefined);
     }
 
     // 3. Webhook — if configured + meets webhook event filter
@@ -534,8 +535,13 @@ export default class NotifierService {
   // Desktop notification — native OS commands, zero npm deps
   // -------------------------------------------------------------------------
 
+  /** Rejects when nothing was shown: a test notification must not pass for a working setup. */
   private async sendDesktopNotification(payload: AlertPayload): Promise<void> {
-    if (this.desktopCount >= NotifierService.MAX_DESKTOP_PER_MIN) return;
+    if (this.desktopCount >= NotifierService.MAX_DESKTOP_PER_MIN) {
+      throw new Error(
+        `the limit of ${NotifierService.MAX_DESKTOP_PER_MIN} desktop notifications a minute is reached`,
+      );
+    }
     this.desktopCount += 1;
 
     const title = `📧 Mailoo — ${payload.priority === 'urgent' ? 'Urgent' : 'Important'}`;
@@ -544,18 +550,14 @@ export default class NotifierService {
     const playSound = this.config.sound && payload.priority === 'urgent';
     const commands = desktopNotificationCommands(process.platform, title, body, playSound);
 
-    try {
-      await commands.reduce(async (previous, command) => {
-        await previous;
-        try {
-          await NotifierService.execCommand(command.bin, command.args, command.env);
-        } catch (err) {
-          if (command.bin !== 'paplay') throw err;
-        }
-      }, Promise.resolve());
-    } catch {
-      // Desktop notification failure is non-fatal — silently degrade to MCP log only
-    }
+    await commands.reduce(async (previous, command) => {
+      await previous;
+      try {
+        await NotifierService.execCommand(command.bin, command.args, command.env);
+      } catch (err) {
+        if (command.bin !== 'paplay') throw err;
+      }
+    }, Promise.resolve());
   }
 
   private static async execCommand(

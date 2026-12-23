@@ -265,3 +265,69 @@ describe('desktop notification commands', () => {
     notifier.stop();
   });
 });
+
+describe('sendTestNotification', () => {
+  let notifier: NotifierService;
+
+  beforeEach(() => {
+    execFileMock.mockClear();
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    notifier = new NotifierService({
+      desktop: true,
+      sound: false,
+      urgencyThreshold: 'low',
+      webhookUrl: '',
+      webhookEvents: [],
+    });
+  });
+
+  afterEach(() => {
+    notifier.stop();
+    execFileMock.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  /** `which` finds every tool, and notify-send exits non-zero, as it does without a display. */
+  function failNotifySend(): void {
+    execFileMock.mockImplementation((file, _args, options, callback) => {
+      const cb = typeof options === 'function' ? options : callback;
+      cb?.(file === 'notify-send' ? new Error('Cannot autolaunch D-Bus without X11') : null);
+    });
+  }
+
+  async function alertOnce(): Promise<void> {
+    await notifier.alert({
+      account: 'work',
+      sender: { address: 'ada@example.com' },
+      subject: 'Board pack',
+      priority: 'urgent',
+    });
+  }
+
+  it('should report a failure with the reason when the desktop command fails', async () => {
+    failNotifySend();
+    expect(await notifier.sendTestNotification()).toEqual({
+      success: false,
+      message:
+        'Notification failed: Cannot autolaunch D-Bus without X11. Check platform setup instructions.',
+    });
+  });
+
+  it('should report a failure when the notification limit of the minute is used up', async () => {
+    await Promise.all(Array.from({ length: 5 }, alertOnce));
+    expect(await notifier.sendTestNotification()).toEqual({
+      success: false,
+      message:
+        'Notification failed: the limit of 5 desktop notifications a minute is reached. Check platform setup instructions.',
+    });
+  });
+
+  it('should report success when the desktop command exits cleanly', async () => {
+    expect((await notifier.sendTestNotification()).success).toBe(true);
+  });
+
+  it('should still settle an email alert when the desktop command fails', async () => {
+    failNotifySend();
+    await expect(alertOnce()).resolves.toBeUndefined();
+  });
+});
