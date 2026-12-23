@@ -587,7 +587,8 @@ export default class HooksService {
 
   /**
    * True when the user's calendar settled the event (added, already there, or declined
-   * in the dialog). A timed-out dialog, a missing display or a thrown error is false.
+   * in the dialog). A timed-out dialog, a missing display, a thrown error or a mail that
+   * cancels or answers an invitation is false.
    */
   private async applyCalendarAction(email: BatchEmail): Promise<boolean> {
     const { buildCalendarNotes } = await import('../utils/calendar-notes.js');
@@ -610,7 +611,7 @@ export default class HooksService {
       let icsUid: string | undefined;
 
       try {
-        const { default: CalSvc } = await import('./calendar.service.js');
+        const { default: CalSvc, isInvitation } = await import('./calendar.service.js');
         const calSvc = new CalSvc();
         const icsContents = await this.imapService.getCalendarParts(
           email.account,
@@ -619,14 +620,24 @@ export default class HooksService {
         );
         if (icsContents.length > 0) {
           const events = calSvc.extractFromParts(icsContents);
-          if (events.length > 0) {
+          const event = events.find(isInvitation);
+          if (event) {
             // An invitation without DTSTART has an empty start: keep the mail date.
-            if (events[0].start !== '') {
-              start = new Date(events[0].start);
-              end = new Date(events[0].end);
+            if (event.start !== '') {
+              start = new Date(event.start);
+              end = new Date(event.end);
             }
-            location = events[0].location;
-            icsUid = events[0].uid;
+            location = event.location;
+            icsUid = event.uid;
+          } else if (events.length > 0) {
+            // The times are those of the original meeting, so an add would put a meeting that
+            // was called off, or that is already in the calendar, there as a new event.
+            await mcpLog(
+              'info',
+              'hooks',
+              `Calendar: skipping auto-add for ${email.meta.id} (a cancellation or a reply, not an invitation)`,
+            );
+            return false;
           }
         }
       } catch {

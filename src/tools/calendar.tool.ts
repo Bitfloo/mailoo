@@ -16,6 +16,7 @@ import { z } from 'zod';
 import audit from '../safety/audit.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import type CalendarService from '../services/calendar.service.js';
+import { isCancellation } from '../services/calendar.service.js';
 import type ImapService from '../services/imap.service.js';
 import {
   LIST_EVENTS_DAYS_AHEAD,
@@ -226,6 +227,7 @@ function registerCalendarGroup(
           let eventOrganizer: string | undefined;
           let eventAttendees: string[] = [];
           let icsUid: string | undefined;
+          let cancelled = false;
 
           const icsContents = await imapService.getCalendarParts(account, mailbox, emailId);
           if (icsContents.length > 0) {
@@ -239,6 +241,7 @@ function registerCalendarGroup(
               }
               eventLocation = ev.location;
               icsUid = ev.uid;
+              cancelled = isCancellation(ev);
               if (ev.organizer) {
                 eventOrganizer = ev.organizer.name
                   ? `${ev.organizer.name} <${ev.organizer.address}>`
@@ -339,6 +342,10 @@ function registerCalendarGroup(
             status: result.status,
             message: result.message,
           };
+          if (cancelled) {
+            details.note =
+              'The invitation in this email is a cancellation: the organizer called this meeting off.';
+          }
           if (result.status === 'duplicate') {
             details.duplicate = result.duplicate;
             details.hint = 'Event already exists. Update the existing event.';

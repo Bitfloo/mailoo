@@ -11,6 +11,18 @@ import type { CalendarEvent, EmailAddress } from '../types/index.js';
 
 type IcalComponent = CalendarComponent;
 
+/** RFC 5546 methods that answer an invitation and repeat its times, so they look like one. */
+const ANSWER_METHODS = new Set(['REPLY', 'REFRESH', 'COUNTER', 'DECLINECOUNTER']);
+
+/** Exchange sends both marks; other calendars send either one. */
+export function isCancellation(event: CalendarEvent): boolean {
+  return event.status === 'CANCELLED' || event.method?.toUpperCase() === 'CANCEL';
+}
+
+export function isInvitation(event: CalendarEvent): boolean {
+  return !isCancellation(event) && !ANSWER_METHODS.has(event.method?.toUpperCase() ?? '');
+}
+
 export default class CalendarService {
   /**
    * Parse ICS text content into structured CalendarEvent objects.

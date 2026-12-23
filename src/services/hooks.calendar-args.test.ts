@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { MockInstance } from 'vitest';
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
+import { mcpLog } from '../logging.js';
 import {
   calendarImap,
   hooksConfig,
@@ -10,6 +11,7 @@ import {
   runBatch,
 } from '../test-support/hooks-harness.js';
 import type { Email, HookRule, HooksConfig } from '../types/index.js';
+import { isCalendarProcessed } from '../utils/calendar-state.js';
 import HooksService from './hooks.service.js';
 import type ImapService from './imap.service.js';
 import type { SavedAttachment } from './local-calendar.service.js';
@@ -265,6 +267,72 @@ describe('HooksService calendar add arguments', () => {
     const saved = { ...AGENDA, localPath: '/tmp/agenda.pdf', fileUrl: 'file:///tmp/agenda.pdf' };
     const args = await addArgs(invitation('185'), { saved: [saved] });
     expect(args?.[0].savedAttachments).toEqual([]);
+  });
+
+  /** The Exchange cancellation of INVITE_ICS: the same UID and times, another method and status. */
+  const CANCEL_ICS = INVITE_ICS.replace('METHOD:REQUEST', 'METHOD:CANCEL').replace(
+    'STATUS:CONFIRMED',
+    'STATUS:CANCELLED',
+  );
+
+  it.each([
+    ['METHOD:CANCEL', '190', INVITE_ICS.replace('METHOD:REQUEST', 'METHOD:CANCEL')],
+    [
+      'METHOD:REQUEST and STATUS:CANCELLED',
+      '191',
+      INVITE_ICS.replace('STATUS:CONFIRMED', 'STATUS:CANCELLED'),
+    ],
+    ['METHOD:REPLY', '192', INVITE_ICS.replace('METHOD:REQUEST', 'METHOD:REPLY')],
+    ['METHOD:COUNTER in lower case', '193', INVITE_ICS.replace('REQUEST', 'counter')],
+    ['METHOD:DECLINECOUNTER', '198', INVITE_ICS.replace('REQUEST', 'DECLINECOUNTER')],
+    ['METHOD:REFRESH', '199', INVITE_ICS.replace('REQUEST', 'REFRESH')],
+  ])('should add nothing to the calendar when the invitation has %s', async (_, id, ics) => {
+    await addArgs(invitation(id), { ics: [ics] });
+    expect(addEvent.mock.calls).toEqual([]);
+  });
+
+  it('should add nothing for a cancellation when triage asks for a calendar add', async () => {
+    const imap = calendarImap(invitation('194'));
+    imap.getCalendarParts.mockResolvedValue([CANCEL_ICS]);
+    const createMessage = vi.fn().mockResolvedValue({
+      model: 'fast',
+      content: { type: 'text', text: JSON.stringify([{ add_to_calendar: true }]) },
+    });
+    hooks = new HooksService(
+      hooksConfig({ batchDelay: 3600, onNewEmail: 'triage' }),
+      imap as unknown as ImapService,
+    );
+    hooks.start({ createMessage } as never, { sampling: true });
+
+    await runBatch(hooks, [meta({ id: '194' })]);
+
+    expect(addEvent.mock.calls).toEqual([]);
+  });
+
+  it('should log why a cancellation was not added, without its subject', async () => {
+    await addArgs(invitation('195'), { ics: [CANCEL_ICS] });
+    expect(
+      vi
+        .mocked(mcpLog)
+        .mock.calls.filter(([, , message]) => String(message).startsWith('Calendar')),
+    ).toEqual([
+      [
+        'info',
+        'hooks',
+        'Calendar: skipping auto-add for 195 (a cancellation or a reply, not an invitation)',
+      ],
+    ]);
+  });
+
+  it('should not record a cancellation as an email that was added', async () => {
+    await addArgs(invitation('196'), { ics: [CANCEL_ICS] });
+    await expect(isCalendarProcessed('personal', '196')).resolves.toBe(false);
+  });
+
+  it('should add the invitation when the same email also cancels an earlier meeting', async () => {
+    const earlier = CANCEL_ICS.replace('UID:', 'UID:OLD').replaceAll('20261005T', '20261001T');
+    const args = await addArgs(invitation('197'), { ics: [earlier, INVITE_ICS] });
+    expect(args?.[0].start).toEqual(new Date('2026-10-05T08:00:00Z'));
   });
 
   it('should save attachments in a folder named after the account and id, unsafe characters replaced', async () => {

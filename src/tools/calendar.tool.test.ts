@@ -226,6 +226,43 @@ describe('add_to_calendar event dates', () => {
   });
 });
 
+describe('add_to_calendar cancellation', () => {
+  /** The tool's JSON answer for a mail whose calendar part has this method and status. */
+  async function answerFor(method: string, status: string): Promise<Record<string, unknown>> {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      `METHOD:${method}`,
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:review-1@example.com',
+      'DTSTART:20260305T100000Z',
+      'DTEND:20260305T110000Z',
+      `STATUS:${status}`,
+      'SUMMARY:Quarterly review',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
+    ].join('\r\n');
+    const tools = captureWriteTools({
+      ics: [ics],
+      addEvent: async () => ({ status: 'added', message: 'done' }),
+    });
+    const result = await tools.add_to_calendar(CALENDAR_ARGS);
+    return JSON.parse(result.content[0]?.text ?? '') as Record<string, unknown>;
+  }
+
+  it('should add the event the user asked for and say that the invitation cancels it', async () => {
+    expect(await answerFor('CANCEL', 'CANCELLED')).toMatchObject({
+      status: 'added',
+      note: 'The invitation in this email is a cancellation: the organizer called this meeting off.',
+    });
+  });
+
+  it('should not mention a cancellation when the invitation is confirmed', async () => {
+    expect(await answerFor('REQUEST', 'CONFIRMED')).not.toHaveProperty('note');
+  });
+});
+
 describe('create_reminder audit log', () => {
   it('should record an added reminder under its list', async () => {
     const tools = captureWriteTools({
