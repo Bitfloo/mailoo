@@ -101,6 +101,11 @@ export default function registerBulkTools(server: McpServer, imapService: ImapSe
           result = await imapService.bulkSetFlags(accountInput, numericIds, mailbox, action);
         }
 
+        const failure =
+          result.failed > 0
+            ? `${result.succeeded} of ${result.total} succeeded, ${result.failed} failed. ${(result.errors ?? []).join('; ')}`.trim()
+            : undefined;
+
         await audit.log(
           'bulk_action',
           accountInput,
@@ -110,16 +115,17 @@ export default function registerBulkTools(server: McpServer, imapService: ImapSe
             ids: numericIds.length,
             destination,
           },
-          'ok',
+          failure === undefined ? 'ok' : 'error',
+          failure,
         );
 
+        const summary =
+          failure === undefined ? JSON.stringify(result, null, 2) : `Bulk "${action}": ${failure}`;
         return {
-          content: [
-            {
-              type: 'text' as const,
-              text: JSON.stringify(result, null, 2),
-            },
-          ],
+          // A partial batch changed some messages, so only a batch that changed none is an error.
+          ...(failure !== undefined && result.succeeded === 0 ? { isError: true as const } : {}),
+          content: [{ type: 'text' as const, text: summary }],
+          structuredContent: { ok: failure === undefined, summary },
         };
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);

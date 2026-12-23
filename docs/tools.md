@@ -186,6 +186,11 @@ same rule as the single-message tools; any other id rejects the whole call
 before the server is contacted. `mailbox` and `destination` follow the
 mailbox-name rules of the other tools (no control characters or wildcards).
 
+When the server refuses the batch, the call returns `isError` and the audit
+entry is an error. If only part of a batch succeeds, the text names both counts
+and `structuredContent.ok` is `false`, without `isError`, because some messages
+did change.
+
 ## `add_label` / `remove_label`
 
 On servers that store labels as IMAP keywords, a keyword must be an IMAP
