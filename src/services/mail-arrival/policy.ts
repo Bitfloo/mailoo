@@ -3,16 +3,11 @@
  */
 
 export type MailNoopReason =
-  | 'disabled'
-  | 'no_api_key'
-  | 'read_only'
-  | 'static_skip'
   | 'already_seen'
   | 'api_error'
   | 'no_folder_fit'
   | 'injection_filter'
   | 'spam_uncertain'
-  | 'invalid_folder'
   | 'not_in_source'
   | 'auto_move_off';
 

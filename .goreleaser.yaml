@@ -16,7 +16,6 @@ dockers_v2:
       - pnpm-workspace.yaml
       - tsconfig.build.json
       - tsconfig.json
-      - biome.json
       - LICENSE
       - COPYING
       - NOTICE
@@ -62,7 +61,6 @@ dockers_v2:
       - pnpm-workspace.yaml
       - tsconfig.build.json
       - tsconfig.json
-      - biome.json
       - LICENSE
       - COPYING
       - NOTICE

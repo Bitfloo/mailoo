@@ -27,7 +27,7 @@ import {
   SystemOneConfigSchema,
   ToolsetSchema,
 } from './schema.js';
-import { CONFIG_FILE, xdg } from './xdg.js';
+import { CONFIG_FILE } from './xdg.js';
 
 // ---------------------------------------------------------------------------
 // Environment variable loader (single-account quick setup)
@@ -637,4 +637,4 @@ export async function configExists(filePath: string = CONFIG_FILE): Promise<bool
 }
 
 /** Re-export for convenience */
-export { CONFIG_FILE, xdg };
+export { CONFIG_FILE };

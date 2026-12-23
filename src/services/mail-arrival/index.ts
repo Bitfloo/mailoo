@@ -15,8 +15,6 @@ import { buildQuestionMap } from './questions.js';
 import type { ArrivalEmail, MailState } from './state.js';
 import { buildMailState } from './state.js';
 
-export type { MailAction, MailNoopReason } from './policy.js';
-export { decideMailAction } from './policy.js';
 export type { ArrivalEmail } from './state.js';
 
 function noulValue(answers: Record<string, unknown>, id: string): number | undefined {
