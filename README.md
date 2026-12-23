@@ -1098,6 +1098,8 @@ A prompt is listed only when the toolset registers the tools it calls: `summariz
 | Zoho Mail | zoho.com |
 | GMX | gmx.com, gmx.de, gmx.net |
 
+The ProtonMail Bridge preset connects to `127.0.0.1` and saves `verify_ssl = false` for IMAP and SMTP. Every other preset keeps certificate checks on.
+
 ### Architecture
 
 ```
