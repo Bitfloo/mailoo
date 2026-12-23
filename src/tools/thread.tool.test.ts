@@ -75,3 +75,36 @@ describe('get_thread format full', () => {
     expect(text).not.toContain('evil.example');
   });
 });
+
+describe('get_thread of a long thread', () => {
+  const notice =
+    '⚠️ The thread may be incomplete: the search for its messages stops at 50 messages or 100 Message-IDs.';
+
+  async function linesAboveMessages(truncated: boolean) {
+    const run = captureGetThread({
+      getThread: vi.fn().mockResolvedValue({
+        threadId: '<t@example.com>',
+        messageCount: 1,
+        participants: [],
+        messages: [message('1', 'hello', undefined)],
+        truncated,
+      }),
+    });
+    const result = await run({
+      account: 'box',
+      message_id: '<t@example.com>',
+      mailbox: 'INBOX',
+      format: 'text',
+      newestFirst: false,
+    });
+    return (result.content[0]?.text ?? '').split('--- Message 1 of 1 ---')[0].split('\n');
+  }
+
+  it('should warn above the messages when a cap ended the search', async () => {
+    expect(await linesAboveMessages(true)).toContain(notice);
+  });
+
+  it('should give no warning when the whole thread was found', async () => {
+    expect(await linesAboveMessages(false)).not.toContain(notice);
+  });
+});

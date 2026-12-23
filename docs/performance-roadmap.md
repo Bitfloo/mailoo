@@ -34,7 +34,7 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 | Lazy connection creation | ✅ Done | `manager.ts` — connects on first use per account |
 | Connection health checks | ✅ Done | `manager.ts` — checks `.usable` before reuse; SMTP `verify()` |
 | Auto-reconnect with backoff | ✅ Done | `manager.ts`, `backoff.ts` — drops stale connections; after a failed connect waits 1 s doubling to 60 s, with jitter; `watcher.service.ts` reconnects its IDLE connections with exponential backoff |
-| Thread cap | ✅ Done | Thread reconstruction capped at 50 messages |
+| Thread cap | ✅ Done | Thread reconstruction capped at 50 messages and 100 Message-IDs looked up; the answer says when a cap was reached |
 | Contact extraction cap | ✅ Done | Caps at 500 recent messages for contact extraction |
 | Rate limiting (sends) | ✅ Done | `rate-limiter.ts` — token-bucket, 10/min/account |
 | Graceful shutdown | ✅ Done | `manager.ts` — `closeAll()` closes all connections |
@@ -153,7 +153,7 @@ These improvements reduce AI context window consumption — the true bottleneck.
 
 **Impact**: High | **Effort**: Medium
 
-**Current behavior**: `get_thread` applies `applyBodyFormatWithDefaultCap` (defaulting to `format="text"`, which keeps quotes and signatures, with the 20,000-character per-message cap) and caps threads at 50 messages (`MAX_THREAD_MESSAGES = 50`). `newestFirst=true` returns the newest message in full and older ones as header-only summaries.
+**Current behavior**: `get_thread` applies `applyBodyFormatWithDefaultCap` (defaulting to `format="text"`, which keeps quotes and signatures, with the 20,000-character per-message cap) and caps threads at 50 messages (`MAX_THREAD_MESSAGES = 50`) and 100 Message-IDs looked up (`MAX_THREAD_IDS`). `newestFirst=true` returns the newest message in full and older ones as header-only summaries.
 
 **Remaining target**: Add 150-character snippets to those summaries, so a 20-message thread can be read before expanding individual messages with `get_email`.
 

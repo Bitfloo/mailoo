@@ -6,7 +6,7 @@ import type { ImapFlow } from 'imapflow';
 import { CALENDAR_ATTACHMENTS_DIR, xdg } from '../config/xdg.js';
 import { MAX_MESSAGE_UID } from '../safety/validation.js';
 import { INLINE_MAX_BYTES, SAVE_PATH_MAX_BYTES } from '../tools/attachments.tool.js';
-import { MAX_THREAD_MESSAGES, SAVED_ATTACHMENT_MAX_BYTES } from './imap.service.js';
+import { MAX_THREAD_IDS, MAX_THREAD_MESSAGES, SAVED_ATTACHMENT_MAX_BYTES } from './imap.service.js';
 import lockMailbox, { MAILBOX_LOCK_TIMEOUT_MS } from './mailbox-lock.js';
 import { MAX_OUTGOING_ATTACHMENT_BYTES } from './outgoing-attachments.js';
 import { PROTECTED_SPECIAL_USE } from './protected-mailboxes.js';
@@ -102,9 +102,11 @@ describe('docs/tools.md', () => {
 });
 
 describe('docs/performance-roadmap.md', () => {
-  it('should state the get_thread message cap', async () => {
+  it('should state the get_thread caps', async () => {
     const doc = await readFile(join(docsDir, 'performance-roadmap.md'), 'utf-8');
 
-    expect(doc).toContain(`Thread reconstruction capped at ${MAX_THREAD_MESSAGES} messages`);
+    expect(doc).toContain(
+      `Thread reconstruction capped at ${MAX_THREAD_MESSAGES} messages and ${MAX_THREAD_IDS} Message-IDs looked up`,
+    );
   });
 });

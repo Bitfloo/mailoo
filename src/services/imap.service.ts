@@ -593,6 +593,12 @@ async function writeAttachmentParts(
 /** get_thread fetches each message in full; a mailing-list thread can run to hundreds. */
 export const MAX_THREAD_MESSAGES = 50;
 
+/**
+ * The sender chooses how many ids a References header names, and each costs three SEARCHes with
+ * the mailbox locked. Twice the messages leaves room for parents the mailbox does not hold.
+ */
+export const MAX_THREAD_IDS = 2 * MAX_THREAD_MESSAGES;
+
 const THREAD_HEADERS = ['Message-ID', 'References', 'In-Reply-To'];
 
 /** Every Message-ID a fetched header block names, unfolding continuation lines first. */
@@ -632,11 +638,15 @@ async function collectThreadIds(client: ImapFlow, uids: number[], ids: Set<strin
 }
 
 /**
- * UIDs of the thread around messageId, at most max. A reply may name only the
- * message it answers, in In-Reply-To, so the ids of every message found are
- * searched in turn until no new message turns up.
+ * UIDs of the thread around messageId. A reply may name only the message it
+ * answers, in In-Reply-To, so the ids of every message found are searched in
+ * turn until no new message turns up. `truncated` says that a cap ended the
+ * search first, so the thread may have more messages.
  */
-async function findThreadUids(client: ImapFlow, messageId: string, max: number): Promise<number[]> {
+async function findThreadUids(
+  client: ImapFlow,
+  messageId: string,
+): Promise<{ uids: number[]; truncated: boolean }> {
   const ids = new Set([messageId]);
   const searched = new Set<string>();
   const found = new Set<number>();
@@ -644,17 +654,20 @@ async function findThreadUids(client: ImapFlow, messageId: string, max: number):
   let unread: number[] = [];
   do {
     for (const id of [...ids].filter((known) => !searched.has(known))) {
-      if (found.size >= max) break;
+      if (found.size >= MAX_THREAD_MESSAGES || searched.size >= MAX_THREAD_IDS) break;
       searched.add(id);
       for (const uid of await searchThreadHeaders(client, id)) found.add(uid);
     }
     unread = [...found].filter((uid) => !read.has(uid));
-    if (unread.length > 0 && found.size < max) {
+    if (unread.length > 0 && found.size < MAX_THREAD_MESSAGES) {
       for (const uid of unread) read.add(uid);
       await collectThreadIds(client, unread, ids);
     }
-  } while (unread.length > 0 && found.size < max);
-  return [...found].slice(0, max);
+  } while (unread.length > 0 && found.size < MAX_THREAD_MESSAGES);
+  return {
+    uids: [...found].slice(0, MAX_THREAD_MESSAGES),
+    truncated: found.size >= MAX_THREAD_MESSAGES || searched.size < ids.size,
+  };
 }
 /* eslint-enable no-await-in-loop, no-restricted-syntax */
 
@@ -2306,7 +2319,8 @@ export default class ImapService {
   /**
    * Reconstruct an email thread by following References / In-Reply-To chains.
    * Searches by Message-ID header for each reference and returns messages in
-   * chronological order. Caps at MAX_THREAD_MESSAGES to prevent runaway chains.
+   * chronological order. Caps at MAX_THREAD_MESSAGES messages and MAX_THREAD_IDS
+   * ids looked up; `truncated` says one of them was reached.
    */
   async getThread(
     accountName: string,
@@ -2317,18 +2331,20 @@ export default class ImapService {
     messages: Email[];
     participants: EmailAddress[];
     messageCount: number;
+    truncated: boolean;
   }> {
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      const uidList = await findThreadUids(client, messageId, MAX_THREAD_MESSAGES);
+      const { uids: uidList, truncated } = await findThreadUids(client, messageId);
       if (uidList.length === 0) {
         return {
           threadId: messageId,
           messages: [],
           participants: [],
           messageCount: 0,
+          truncated,
         };
       }
 
@@ -2378,6 +2394,7 @@ export default class ImapService {
         messages,
         participants: Array.from(participantMap.values()),
         messageCount: messages.length,
+        truncated,
       };
     } finally {
       lock.release();

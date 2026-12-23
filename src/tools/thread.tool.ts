@@ -10,8 +10,11 @@ import { z } from 'zod';
 
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import type ImapService from '../services/imap.service.js';
+import { MAX_THREAD_IDS, MAX_THREAD_MESSAGES } from '../services/imap.service.js';
 import { applyBodyFormatWithDefaultCap } from '../utils/email-body.js';
 import { accountParam } from './schema-helpers.js';
+
+const PARTIAL_THREAD_NOTICE = `⚠️ The thread may be incomplete: the search for its messages stops at ${MAX_THREAD_MESSAGES} messages or ${MAX_THREAD_IDS} Message-IDs.`;
 
 // ---------------------------------------------------------------------------
 
@@ -82,6 +85,7 @@ export default function registerThreadTools(server: McpServer, imapService: Imap
           .join(', ');
         const parts: string[] = [
           `🧵 Thread: ${total} message${total === 1 ? '' : 's'}`,
+          ...(thread.truncated ? [PARTIAL_THREAD_NOTICE] : []),
           `Thread-ID: ${thread.threadId}`,
           delimitUntrusted(`Participants: ${participants}`),
           '',
