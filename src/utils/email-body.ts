@@ -5,7 +5,14 @@
  * must not hide a materially richer HTML alternative.
  */
 
-import { decodeEntities, isSpace, MAX_DECODE_PASSES, sanitizeAttributes } from './email-html.js';
+import type { Attribute } from './email-html.js';
+import {
+  decodeEntities,
+  isSpace,
+  MAX_DECODE_PASSES,
+  readAttributes,
+  sanitizeAttributes,
+} from './email-html.js';
 
 export type BodyFormat = 'full' | 'text' | 'stripped';
 
@@ -23,7 +30,6 @@ const DROP_WITH_CONTENT = new Set([
   'noscript',
   'iframe',
   'object',
-  'embed',
   'svg',
   'math',
   'textarea',
@@ -33,6 +39,7 @@ const DROP_WITH_CONTENT = new Set([
 /** Empty tags that load a remote resource or submit a form. */
 const DROP_TAG = new Set([
   ...DROP_WITH_CONTENT,
+  'embed',
   'link',
   'meta',
   'base',
@@ -44,52 +51,47 @@ const DROP_TAG = new Set([
   'source',
   'track',
   'form',
+  // A browser reads the inside of these as plain text up to their end tag, so markup this walk
+  // sees inside an attribute value there would come out live.
+  'xmp',
+  'noembed',
+  'noframes',
+  'plaintext',
 ]);
+
+/** Everything else, a comment and Outlook's <o:p> among them, is dropped from rendered HTML. */
+const KEPT_TAG_NAME = /^[a-z][a-z0-9]*$/;
 
 interface HtmlTag {
   name: string;
   closing: boolean;
+  attributes: Attribute[];
   end: number;
 }
 
-function isTagNameChar(char: string): boolean {
-  const code = char.codePointAt(0) ?? 0;
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+const TAG_NAME = /[a-z][^\t\n\f\r />]*/iy;
+/** `<!-->` and `<!--->` are whole comments, and `--!>` ends one as `-->` does. */
+const COMMENT = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))/y;
+
+/** A comment, a doctype or anything else a browser drops whole. */
+function nonElement(end: number): HtmlTag {
+  return { name: '!', closing: false, attributes: [], end };
 }
 
+/** The tag at `start`, or undefined when there is none or the input ends inside it. */
 function readTag(html: string, start: number): HtmlTag | undefined {
-  if (html.startsWith('<!--', start)) {
-    const end = html.indexOf('-->', start + 4);
-    return { name: 'comment', closing: false, end: end === -1 ? html.length : end + 3 };
+  COMMENT.lastIndex = start;
+  if (COMMENT.test(html)) return nonElement(COMMENT.lastIndex);
+  const closing = html[start + 1] === '/';
+  TAG_NAME.lastIndex = closing ? start + 2 : start + 1;
+  const [name] = TAG_NAME.exec(html) ?? [];
+  if (name === undefined) {
+    if (!closing && html[start + 1] !== '!' && html[start + 1] !== '?') return undefined;
+    const end = html.indexOf('>', start + 2);
+    return end === -1 ? undefined : nonElement(end + 1);
   }
-  let i = start + 1;
-  if (html[i] === '!' || html[i] === '?') {
-    const end = html.indexOf('>', i);
-    if (end === -1) return undefined;
-    return { name: '!', closing: false, end: end + 1 };
-  }
-  let closing = false;
-  if (html[i] === '/') {
-    closing = true;
-    i += 1;
-  }
-  const nameStart = i;
-  while (i < html.length && isTagNameChar(html[i] ?? '')) i += 1;
-  if (i === nameStart) return undefined;
-  const name = html.slice(nameStart, i).toLowerCase();
-  let quote = '';
-  while (i < html.length) {
-    const ch = html[i] ?? '';
-    if (quote) {
-      if (ch === quote) quote = '';
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '>') {
-      return { name, closing, end: i + 1 };
-    }
-    i += 1;
-  }
-  return undefined;
+  const rest = readAttributes(html, TAG_NAME.lastIndex);
+  return rest && { name: name.toLowerCase(), closing, ...rest };
 }
 
 /**
@@ -122,10 +124,8 @@ function tagText(name: string, closing: boolean): string {
   return '';
 }
 
-function sanitizeTag(raw: string): string {
-  const match = /^<(\/?)([A-Za-z0-9]+)([\s\S]*)>$/.exec(raw);
-  if (!match || match[1] === '/') return raw;
-  return `<${match[2]}${sanitizeAttributes(match[3] ?? '')}>`;
+function sanitizeTag({ name, closing, attributes }: HtmlTag): string {
+  return closing ? `</${name}>` : `<${name}${sanitizeAttributes(attributes)}>`;
 }
 
 function walkHtml(html: string, mode: 'text' | 'html'): string {
@@ -144,21 +144,19 @@ function walkHtml(html: string, mode: 'text' | 'html'): string {
     const marker = html[next + 1];
     if (!tag) {
       if (marker && /[A-Za-z/!?]/.test(marker)) break;
-      parts.push('<');
+      // Dropping the comment or tag behind it would otherwise let `<` start a tag of its own.
+      parts.push(mode === 'html' ? '&lt;' : '<');
       i = next + 1;
     } else if (DROP_WITH_CONTENT.has(tag.name) && !tag.closing) {
       lower ??= asciiLower(html);
       i = skipUntilClose(html, lower, tag.end, tag.name);
-    } else if (
-      mode === 'html' &&
-      (DROP_TAG.has(tag.name) || tag.name === 'comment' || tag.name === '!')
-    ) {
+    } else if (mode === 'html' && (DROP_TAG.has(tag.name) || !KEPT_TAG_NAME.test(tag.name))) {
       i = tag.end;
     } else if (mode === 'text') {
       parts.push(tagText(tag.name, tag.closing));
       i = tag.end;
     } else {
-      parts.push(sanitizeTag(html.slice(next, tag.end)));
+      parts.push(sanitizeTag(tag));
       i = tag.end;
     }
   }
@@ -173,7 +171,8 @@ function capHtml(html: string): { html: string; note: string } {
 /** Strips HTML markup and decodes common entities to produce readable plain text. */
 export function stripHtml(html: string): string {
   const capped = capHtml(html);
-  let current = capped.html;
+  // Tags go before anything is decoded: `&quot;` in an attribute value does not end it.
+  let current = walkHtml(capped.html, 'text');
   for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
     const text = walkHtml(decodeEntities(current), 'text')
       .replace(/\n{3,}/g, '\n\n')
@@ -202,6 +201,21 @@ function cutEscapedPlain(escaped: string, limit: number): string {
   const head = escaped.slice(0, limit);
   const amp = head.lastIndexOf('&');
   return amp !== -1 && !head.includes(';', amp) ? head.slice(0, amp) : head;
+}
+
+/**
+ * The first `limit` characters of sanitized HTML, cut back to before a tag the limit would split.
+ * A tag left open takes in the text after the body, another message's among it, as attributes.
+ * Sanitized HTML writes `<` only to start a tag, and `>` inside one as `&gt;`.
+ */
+function cutHtml(html: string, limit: number): string {
+  const head = html.slice(0, limit);
+  const open = head.lastIndexOf('<');
+  return open > head.lastIndexOf('>') ? head.slice(0, open) : head;
+}
+
+function cutText(text: string, limit: number): string {
+  return text.slice(0, limit);
 }
 
 function escapePlainForHtml(text: string): string {
@@ -252,8 +266,7 @@ export const DEFAULT_BODY_MAX_LENGTH = 20_000;
 
 interface FormattedBody {
   body: string;
-  /** True when body is an escaped plain part, which a cap must not cut inside an entity. */
-  escaped: boolean;
+  cut: (body: string, limit: number) => string;
 }
 
 function formatBody(
@@ -263,16 +276,12 @@ function formatBody(
 ): FormattedBody {
   if (format === 'full') {
     const plain = bodyText && !looksLikeRawMime(bodyText) ? bodyText : undefined;
-    if (plain !== undefined) return { body: escapePlainForHtml(plain), escaped: true };
+    if (plain !== undefined) return { body: escapePlainForHtml(plain), cut: cutEscapedPlain };
     const html = bodyHtml !== undefined ? sanitizeEmailHtml(bodyHtml) : '(no content)';
-    return { body: html, escaped: false };
+    return { body: html, cut: cutHtml };
   }
   const base = preferRicherPlain(bodyText, bodyHtml) || '(no content)';
-  return { body: format === 'stripped' ? stripReplyChain(base) : base, escaped: false };
-}
-
-function cutBody(body: string, escaped: boolean, limit: number): string {
-  return escaped ? cutEscapedPlain(body, limit) : body.slice(0, limit);
+  return { body: format === 'stripped' ? stripReplyChain(base) : base, cut: cutText };
 }
 
 /**
@@ -289,9 +298,9 @@ export function applyBodyFormat(
   format: BodyFormat,
   maxLength?: number,
 ): string {
-  const { body, escaped } = formatBody(bodyText, bodyHtml, format);
+  const { body, cut } = formatBody(bodyText, bodyHtml, format);
   if (maxLength !== undefined && maxLength > 0 && body.length > maxLength) {
-    const head = cutBody(body, escaped, maxLength);
+    const head = cut(body, maxLength);
     return `${head}\n\n… (${body.length - head.length} more characters — increase maxLength to read the full body)`;
   }
   return body;
@@ -310,9 +319,9 @@ export function applyBodyFormatWithDefaultCap(
   if (maxLength !== undefined) {
     return applyBodyFormat(bodyText, bodyHtml, format, maxLength);
   }
-  const { body, escaped } = formatBody(bodyText, bodyHtml, format);
+  const { body, cut } = formatBody(bodyText, bodyHtml, format);
   if (body.length > DEFAULT_BODY_MAX_LENGTH) {
-    return `${cutBody(body, escaped, DEFAULT_BODY_MAX_LENGTH)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`;
+    return `${cut(body, DEFAULT_BODY_MAX_LENGTH)}\n\n[Truncated at ${DEFAULT_BODY_MAX_LENGTH} characters — pass a larger maxLength for the complete body]`;
   }
   return body;
 }

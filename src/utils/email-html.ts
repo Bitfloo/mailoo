@@ -103,7 +103,14 @@ function decodeBounded(input: string): string {
   return current;
 }
 
-function dropAttribute(name: string, value: string | undefined): boolean {
+/**
+ * The characters HTML calls an error in an attribute name. Written back after the attribute in
+ * front was dropped, `="` would open a quoted value that swallows the tags behind it.
+ */
+const BROKEN_NAME = /["'<=]/;
+
+function dropAttribute({ name, value }: Attribute): boolean {
+  if (BROKEN_NAME.test(name)) return true;
   const decodedName = decodeBounded(name);
   if (EVENT_HANDLER_NAME.test(decodedName) || STYLE_NAME.test(decodedName)) return true;
   if (FETCH_ATTR_NAME.test(decodedName)) return true;
@@ -114,70 +121,68 @@ function dropAttribute(name: string, value: string | undefined): boolean {
   return LINK_ATTR_NAME.test(decodedName) && !SAFE_URL_VALUE.test(readUrl(value));
 }
 
-interface ScannedAttribute {
-  end: number;
-  kept: string;
-  drop: boolean;
+export interface Attribute {
+  name: string;
+  value: string | undefined;
+  /** The attribute as the mail wrote it, with white space in front. */
+  written: string;
 }
 
-function scanAttribute(input: string, start: number): ScannedAttribute {
+function skipWhile(html: string, start: number, matches: (char: string) => boolean): number {
   let i = start;
-  while (i < input.length && isSpace(input[i] ?? '')) i += 1;
-  const nameStart = i;
-  while (i < input.length) {
-    const ch = input[i] ?? '';
-    if (isSpace(ch) || ch === '=' || ch === '/' || ch === '"' || ch === "'") break;
-    i += 1;
+  while (i < html.length && matches(html[i] ?? '')) i += 1;
+  return i;
+}
+
+const isGap = (char: string) => isSpace(char) || char === '/';
+
+/**
+ * The attributes from `start` to the `>` that ends the tag, or undefined when the input ends
+ * inside the tag. Follows the tokenizer states of the HTML standard (section 13.2.5): the text
+ * after a tag is only what a browser reads as text if both end the tag at the same `>`. A quote
+ * opens a value only straight after `=`; anywhere else it is part of a name or an unquoted value.
+ */
+export function readAttributes(
+  html: string,
+  start: number,
+): { attributes: Attribute[]; end: number } | undefined {
+  const attributes: Attribute[] = [];
+  let i = start;
+  while (i < html.length) {
+    const nameStart = skipWhile(html, i, isGap);
+    if (html[nameStart] === '>') return { attributes, end: nameStart + 1 };
+    const gap = html.slice(i, nameStart).replaceAll('/', '') || ' ';
+    // An equals sign in first place is part of the name.
+    i = skipWhile(html, nameStart + 1, (char) => !isGap(char) && char !== '>' && char !== '=');
+    const name = html.slice(nameStart, i);
+    let value: string | undefined;
+    const equals = skipWhile(html, i, isSpace);
+    if (html[equals] === '=') {
+      const valueStart = skipWhile(html, equals + 1, isSpace);
+      const quote = html[valueStart];
+      if (quote === '"' || quote === "'") {
+        const close = html.indexOf(quote, valueStart + 1);
+        if (close === -1) return undefined;
+        value = html.slice(valueStart + 1, close);
+        i = close + 1;
+      } else {
+        i = skipWhile(html, valueStart, (char) => !isSpace(char) && char !== '>');
+        value = html.slice(valueStart, i);
+      }
+    }
+    attributes.push({ name, value, written: gap + html.slice(nameStart, i) });
   }
-  const name = input.slice(nameStart, i);
-  if (!name) {
-    const end = Math.min(input.length, i + 1);
-    const separator = (input[i] ?? '') === '/';
-    return { end, kept: separator ? '' : input.slice(start, end), drop: false };
-  }
-  const afterName = i;
-  while (i < input.length && isSpace(input[i] ?? '')) i += 1;
-  if ((input[i] ?? '') !== '=') {
-    return {
-      end: afterName,
-      kept: input.slice(start, afterName),
-      drop: dropAttribute(name, undefined),
-    };
-  }
-  i += 1;
-  while (i < input.length && isSpace(input[i] ?? '')) i += 1;
-  const quote = input[i];
-  let value = '';
-  if (quote === '"' || quote === "'") {
-    i += 1;
-    const valueStart = i;
-    while (i < input.length && input[i] !== quote) i += 1;
-    value = input.slice(valueStart, i);
-    if (i < input.length) i += 1;
-  } else {
-    const valueStart = i;
-    while (i < input.length && !isSpace(input[i] ?? '')) i += 1;
-    value = input.slice(valueStart, i);
-  }
-  return { end: i, kept: input.slice(start, i), drop: dropAttribute(name, value) };
+  return undefined;
 }
 
 /**
- * Event-handler attributes may sit directly against the previous quoted value
- * (`class="x"onerror=alert(1)`). A whitespace-only strip leaves that handler in place.
- * Attribute values are copied whole, so the letters "on" inside them stay.
+ * The attributes a rendered mail may keep, as written. Angle brackets in a value are escaped:
+ * a body cut by maxLength can end inside a quoted value, and the markup after it would then be
+ * read from the middle of this one.
  */
-export function sanitizeAttributes(source: string): string {
-  let out = '';
-  let i = 0;
-  while (i < source.length) {
-    const scanned = scanAttribute(source, i);
-    if (scanned.end <= i) break;
-    if (!scanned.drop && scanned.kept) {
-      const needsSpace = !isSpace(scanned.kept[0] ?? '') && !isSpace(out.at(-1) ?? '');
-      out += needsSpace ? ` ${scanned.kept}` : scanned.kept;
-    }
-    i = scanned.end;
-  }
-  return out;
+export function sanitizeAttributes(attributes: Attribute[]): string {
+  return attributes
+    .filter((attribute) => !dropAttribute(attribute))
+    .map(({ written }) => written.replaceAll('<', '&lt;').replaceAll('>', '&gt;'))
+    .join('');
 }

@@ -95,7 +95,8 @@ it comes from:
   removed), starts with `http:`, `https:` or `mailto:`.
 
 A `maxLength` cap on an escaped plain part ends before an entity it would
-split, so the body never ends in a partial `&amp;`, `&lt;` or `&gt;`.
+split, so the body never ends in a partial `&amp;`, `&lt;` or `&gt;`. A cap on
+an HTML part ends before a tag it would split.
 
 The search for body, attachment and calendar parts goes at most 32 containers
 deep. Parts nested deeper are ignored. The source fallback that can then fill
