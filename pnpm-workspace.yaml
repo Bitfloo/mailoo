@@ -19,6 +19,7 @@ allowBuilds:
 # still run the packageManager version.
 pmOnFail: ignore
 
-# archiver-utils uses glob.sync, which the patched modern glob still exports.
+# Nothing resolves glob today. The pin stays as a guard so a future transitive
+# glob in the affected range resolves to the patched release.
 overrides:
   "glob@>=9 <=14.0.1": "^14.0.2"
