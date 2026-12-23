@@ -658,7 +658,8 @@ async function findThreadUids(client: ImapFlow, messageId: string, max: number):
 }
 /* eslint-enable no-await-in-loop, no-restricted-syntax */
 
-const DEFAULT_DATE_SORT_WINDOW = 250;
+/** Messages whose dates one listing FETCH reads. */
+const DATE_SORT_BLOCK = 250;
 const FALLBACK_SOURCE_MAX_BYTES = 65_536;
 export const FALLBACK_SOURCE_TRUNCATED_NOTE = `\n\n… (message source cut at ${FALLBACK_SOURCE_MAX_BYTES} bytes when downloaded)`;
 const PREVIEW_MAX_CHARS = 200;
@@ -820,23 +821,13 @@ async function fetchPreviews(
   return previews;
 }
 
-async function orderUidsByDate(
-  client: ImapFlow,
-  uids: number[],
-  maxWindow = DEFAULT_DATE_SORT_WINDOW,
-): Promise<number[]> {
-  if (uids.length === 0) return [];
-  const sortedAsc = [...uids].sort((a, b) => a - b);
-  const windowSize = Math.max(maxWindow, DEFAULT_DATE_SORT_WINDOW);
-  const tailUids = sortedAsc.length > windowSize ? sortedAsc.slice(-windowSize) : sortedAsc;
-  const olderUidsDesc =
-    sortedAsc.length > windowSize ? sortedAsc.slice(0, -windowSize).reverse() : [];
-
+/** These UIDs newest first, by one FETCH of their dates. Undated and vanished ones come last. */
+async function orderUidsByDate(client: ImapFlow, uids: number[]): Promise<number[]> {
   const seenInFetch = new Set<number>();
   const dated: { uid: number; t: number }[] = [];
   // eslint-disable-next-line no-restricted-syntax
   for await (const msg of client.fetch(
-    tailUids.join(','),
+    uids.join(','),
     { uid: true, envelope: true },
     { uid: true },
   )) {
@@ -851,8 +842,34 @@ async function orderUidsByDate(
     });
   }
   dated.sort((a, b) => b.t - a.t || b.uid - a.uid);
-  const missingTailDesc = tailUids.filter((u) => !seenInFetch.has(u)).reverse();
-  return [...dated.map((d) => d.uid), ...missingTailDesc, ...olderUidsDesc];
+  const missingDesc = uids.filter((u) => !seenInFetch.has(u)).reverse();
+  return [...dated.map((d) => d.uid), ...missingDesc];
+}
+
+/**
+ * The UIDs of the page that starts at `start`. UID order is not date order, but sorting a large
+ * mailbox by date would read every ENVELOPE in it. So the matches are cut into blocks of
+ * DATE_SORT_BLOCK from the highest UID down, and each block is sorted by date. The blocks are the
+ * same for every page, so paging through shows each match once, and a page reads the dates of the
+ * blocks it touches only.
+ */
+async function uidsOfPage(
+  client: ImapFlow,
+  uids: number[],
+  start: number,
+  pageSize: number,
+): Promise<number[]> {
+  const ascending = [...uids].sort((a, b) => a - b);
+  const end = Math.min(start + pageSize, uids.length);
+  const firstBlock = start - (start % DATE_SORT_BLOCK);
+  const ordered: number[] = [];
+  for (let skip = firstBlock; skip < end; skip += DATE_SORT_BLOCK) {
+    const blockEnd = ascending.length - skip;
+    const block = ascending.slice(Math.max(0, blockEnd - DATE_SORT_BLOCK), blockEnd);
+    // eslint-disable-next-line no-await-in-loop -- one FETCH at a time per connection
+    ordered.push(...(await orderUidsByDate(client, block)));
+  }
+  return ordered.slice(start - firstBlock, end - firstBlock);
 }
 
 function messageToEmailMeta(msg: Record<string, unknown>, preview?: string): EmailMeta {
@@ -1185,15 +1202,9 @@ export default class ImapService {
         };
       }
 
-      // Sort by date (newest first), then paginate — UID order is not date order
-      uids = await orderUidsByDate(
-        client,
-        uids,
-        Math.max(page * pageSize * 3, DEFAULT_DATE_SORT_WINDOW),
-      );
       const total = uids.length;
       const start = (page - 1) * pageSize;
-      const pageUids = uids.slice(start, start + pageSize);
+      const pageUids = await uidsOfPage(client, uids, start, pageSize);
 
       if (pageUids.length === 0) {
         return {
@@ -1452,14 +1463,9 @@ export default class ImapService {
         };
       }
 
-      uids = await orderUidsByDate(
-        client,
-        uids,
-        Math.max(page * pageSize * 3, DEFAULT_DATE_SORT_WINDOW),
-      );
       const total = uids.length;
       const start = (page - 1) * pageSize;
-      const pageUids = uids.slice(start, start + pageSize);
+      const pageUids = await uidsOfPage(client, uids, start, pageSize);
 
       if (pageUids.length === 0) {
         return {

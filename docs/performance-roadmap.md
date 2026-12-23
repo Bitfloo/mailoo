@@ -22,7 +22,7 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 | ENVELOPE fetching for listings | ✅ Done | `imap.service.ts` — uses `{ envelope: true }` |
 | BODYSTRUCTURE for attachment detection | ✅ Done | `imap.service.ts` — uses `{ bodyStructure: true }` |
 | Selective MIME part fetching | ✅ Done | `imap.service.ts` — `getEmail()`, `getThread()`, and `peekText()` walk `bodyStructure` (`findTextMimeParts`) and download leaf `text/plain` / `text/html` parts instead of full `source: true` (with a 64 KiB `source` fallback only when no text MIME parts exist) |
-| Bounded UID date-sorting window | ✅ Done | `imap.service.ts` — `orderUidsByDate()` in `listEmails()` and `searchEmails()` fetches `ENVELOPE` only for the newest UID window (`Math.max(page * pageSize * 3, 250)`) for mailboxes with >250 matching messages |
+| Bounded UID date-sorting window | ✅ Done | `imap.service.ts` — `uidsOfPage()` in `listEmails()` and `searchEmails()` cuts the matches into blocks of 250 from the highest UID down, sorts each block by date and fetches `ENVELOPE` only for the one or two blocks a page touches |
 | Bounded preview part fetch | ✅ Done | `imap.service.ts` — after the page FETCH, `listEmails()` and `searchEmails()` fetch the first `PREVIEW_PART_MAX_BYTES` of each message's text part, one partial FETCH per text section on the page, decode its transfer encoding and charset (`decodePartPrefix`), and cap the preview at `PREVIEW_MAX_CHARS` |
 | Body truncation & quote/signature stripping | ✅ Done | `email-body.ts`, `emails.tool.ts`, `thread.tool.ts` — default `format="text"` converts HTML to plain text; `format="stripped"` also cuts the signature and drops `>` quote lines (`stripReplyChain`); a default 20,000-character cap applies when `maxLength` is omitted (`applyBodyFormatWithDefaultCap`) |
 | Real-time IMAP IDLE watcher | ✅ Done | `watcher.service.ts` (`WatcherService`) — dedicated IDLE connections per monitored folder with exponential backoff reconnect (`1s` → `60s`) |
@@ -45,10 +45,10 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 |-----|-----------------|--------|
 | Conservative SMTP pool defaults | Pooling defaults to `max_connections=1`, `max_messages=100` | Low — tune for high-throughput workloads |
 | No ENVELOPE/BODYSTRUCTURE cache | Fresh SEARCH + FETCH every request | High — repeat listings pay full IMAP cost |
-| Unbounded initial UID list on `SEARCH` | `SEARCH` returns all matching UIDs before `orderUidsByDate()` bounds `ENVELOPE` fetches to the newest ≥250 UIDs | Medium — very large mailboxes still transfer the full UID list on search |
+| Unbounded initial UID list on `SEARCH` | `SEARCH` returns all matching UIDs before `uidsOfPage()` bounds `ENVELOPE` fetches to at most 500 UIDs a page | Medium — very large mailboxes still transfer the full UID list on search |
 | No IMAP command pipelining | ImapFlow runs one command at a time per connection, so calls on one account queue | Medium — see P3.1 |
 | `get_emails` fetches one message at a time | Up to 20 `getEmail()` calls, each with its own FETCH and part downloads | Medium — `ImapService.getEmails()` batches the FETCH, but no tool calls it |
-| `has_attachment` filter is client-side | IMAP has no attachment search, so `BODYSTRUCTURE` is fetched for every SEARCH match before the newest-UID window applies | High on large mailboxes without other filters |
+| `has_attachment` filter is client-side | IMAP has no attachment search, so `BODYSTRUCTURE` is fetched for every SEARCH match before a page is cut out | High on large mailboxes without other filters |
 
 ---
 
@@ -81,7 +81,7 @@ const transport = nodemailer.createTransport({
 
 **Impact**: High | **Effort**: Low
 
-**Current behavior**: `listEmails()` and `searchEmails()` pass matching UIDs to `orderUidsByDate()`, which sorts UIDs ascending and fetches `ENVELOPE` headers only for a bounded window of the newest UIDs (`Math.max(page * pageSize * 3, 250)`) rather than fetching envelopes for every message in mailboxes with >250 messages. Older UIDs outside the window are appended in descending UID order before slicing `uids.slice(start, start + pageSize)`.
+**Current behavior**: `listEmails()` and `searchEmails()` pass the matching UIDs to `uidsOfPage()`, which cuts them into blocks of 250 from the highest UID down and sorts each block by date, newest first. The blocks do not depend on the page, so paging through with one page size shows every match exactly once while the mailbox does not change, and a page fetches `ENVELOPE` for at most two blocks. Up to 250 matches the whole list is in date order. Beyond that the order is by date within a block, not across blocks: a message with a low UID and a recent date, such as one filed before an import of older mail, is listed in the block of its UID.
 
 **Remaining target**: Avoid fetching the full UID array from `SEARCH` on huge mailboxes when no search filters are active by using `STATUS` (`messages`, `uidNext`) and UID-range constraints:
 ```typescript

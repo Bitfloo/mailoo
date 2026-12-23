@@ -487,6 +487,54 @@ describe('ImapService', () => {
     );
   });
 
+  describe('paging a mailbox larger than one block of dates', () => {
+    /**
+     * `count` messages of which UIDs 101 to 150 carry the newest dates, as when recent mail was
+     * filed in the folder before an import of older mail.
+     */
+    function serveMailbox(count: number) {
+      const rows = Array.from({ length: count }, (_, i) => {
+        const year = i >= 100 && i < 150 ? 2026 : 2020;
+        return listedMessage(i + 1, new Date(Date.UTC(year, 0, 1) + i * 3_600_000).toISOString());
+      });
+      client.search.mockResolvedValue(rows.map((row) => row.uid));
+      fetchServesRows(client, rows);
+      return rows.map((row) => String(row.uid));
+    }
+
+    it.each(
+      listers.flatMap(([name, list]) => [20, 50, 100].map((size) => [name, size, list] as const)),
+    )(
+      'should show each match of %s once when it is paged %i at a time',
+      async (_name, pageSize, list) => {
+        const all = serveMailbox(400);
+
+        const shown: string[] = [];
+        for (let page = 1, more = true; more; page += 1) {
+          // eslint-disable-next-line no-await-in-loop -- a caller asks for the next page after this one
+          const result = await list(service, { page, pageSize });
+          shown.push(...result.items.map((item) => item.id));
+          more = result.hasMore;
+        }
+
+        expect(shown.sort((x, y) => Number(x) - Number(y))).toEqual(all);
+      },
+    );
+
+    it.each(listers)(
+      'should read the dates of two blocks at most for a deep page of %s',
+      async (_name, list) => {
+        serveMailbox(5_000);
+
+        await list(service, { page: 23, pageSize: 100 });
+
+        const dateFetches = client.fetch.mock.calls.filter(([, query]) => !query.flags);
+        const uidsDated = dateFetches.flatMap(([range]) => String(range).split(','));
+        expect(uidsDated.length).toBeLessThanOrEqual(500);
+      },
+    );
+  });
+
   describe('listEmails date-sort window', () => {
     it('caps envelope date-sorting window to newest UIDs when matches exceed 250', async () => {
       const uids = Array.from({ length: 500 }, (_, i) => i + 1);
