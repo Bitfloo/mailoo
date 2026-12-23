@@ -120,6 +120,39 @@ describe('addReminder due date', () => {
   });
 });
 
+describe('addReminder due date without a time', () => {
+  beforeEach(() => {
+    // In UTC a UTC midnight is also a local one, so the shifted day would not show.
+    vi.stubEnv('TZ', 'America/New_York');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('should be due on the given day west of UTC', async () => {
+    osascriptImpl.mockResolvedValueOnce({ stdout: '{"status":"added"}', stderr: '' });
+    await withReminders(async (svc) =>
+      svc.addReminder({ title: 'Renew permit', dueDate: '2026-02-20' }, { confirm: false }),
+    );
+    const script = osascriptImpl.mock.calls[0]?.[1][1] ?? '';
+    expect(dateSetBy(script, 'dueD', new Date(2026, 0, 31, 12, 0, 0))).toEqual(
+      new Date(2026, 1, 20, 0, 0, 0),
+    );
+  });
+});
+
+describe('addReminder due date that is not a date', () => {
+  it('should reject instead of adding a reminder without a due date', async () => {
+    osascriptImpl.mockResolvedValue({ stdout: '{"status":"added"}', stderr: '' });
+    await expect(
+      withReminders(async (svc) =>
+        svc.addReminder({ title: 'Renew permit', dueDate: 'tomorrow 5pm' }, { confirm: false }),
+      ),
+    ).rejects.toThrow('Invalid due date "tomorrow 5pm"');
+  });
+});
+
 describe('addReminder script', () => {
   const invoice = {
     title: 'Pay "Acme" \\ invoice',
