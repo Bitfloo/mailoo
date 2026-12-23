@@ -22,6 +22,7 @@ const LOADS_AUDIT_WITHOUT_WRITING = new Set([
   'src/cli/scheduler-crontab.test.ts',
   'src/mcp-catalog.test.ts',
   'src/safety/http-session-scope.test.ts',
+  'src/server.test.ts',
   'src/services/scheduler-loop.test.ts',
   'src/services/tools-doc.test.ts',
   'src/tools/annotations.test.ts',
