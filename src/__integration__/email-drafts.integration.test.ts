@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -10,6 +12,44 @@ import {
   TEST_EMAIL,
   waitForDelivery,
 } from './helpers/index.js';
+
+/**
+ * GreenMail behind a proxy that closes the connection once `cut()` was called and a request for
+ * the text of a message comes by, as a network drop at that moment would.
+ */
+async function startDroppingImap(host: string, port: number) {
+  let armed = false;
+  const server = net.createServer((client) => {
+    const upstream = net.connect(port, host);
+    const drop = () => {
+      client.destroy();
+      upstream.destroy();
+    };
+    [client, upstream].forEach((socket) => {
+      socket.on('error', drop);
+      socket.on('close', drop);
+    });
+    upstream.on('data', (data) => client.write(data));
+    client.on('data', (data) => {
+      if (armed && data.toString('latin1').includes('BODY.PEEK[TEXT]')) {
+        armed = false;
+        drop();
+      } else {
+        upstream.write(data);
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return {
+    port: (server.address() as AddressInfo).port,
+    cut: () => {
+      armed = true;
+    },
+    close: () => server.close(),
+  };
+}
 
 describe('Email Draft Operations', () => {
   let services: TestServices;
@@ -145,6 +185,56 @@ describe('Email Draft Operations', () => {
         65_536,
       );
       expect(source.toString()).not.toContain('bob@localhost');
+    });
+
+    // A blank mail went out and the only copy of the text was deleted.
+    it('should keep the draft and send nothing when the connection drops while its text is read', async () => {
+      const account = buildTestAccount();
+      const proxy = await startDroppingImap(account.imap.host, account.imap.port);
+      const dropping = createTestServices({
+        ...account,
+        imap: { ...account.imap, host: '127.0.0.1', port: proxy.port },
+      });
+      try {
+        const subject = `Dropped draft ${Date.now()}`;
+        const draft = await dropping.imapService.saveDraft(TEST_ACCOUNT_NAME, {
+          to: ['test@localhost'],
+          subject,
+          body: 'Our final price is 900 EUR.',
+        });
+        proxy.cut();
+
+        const outcome = await dropping.smtpService
+          .sendDraft(TEST_ACCOUNT_NAME, draft.id, draft.mailbox)
+          .then(
+            () => 'sent',
+            () => 'refused',
+          );
+
+        const matching = async (mailbox: string) =>
+          (await services.imapService.listEmails(TEST_ACCOUNT_NAME, { mailbox, subject })).total;
+        expect({
+          outcome,
+          drafts: await matching(draft.mailbox),
+          inbox: await matching('INBOX'),
+        }).toEqual({ outcome: 'refused', drafts: 1, inbox: 0 });
+      } finally {
+        await dropping.connections.closeAll();
+        proxy.close();
+      }
+    });
+
+    it('should send a draft with an empty body', async () => {
+      const subject = `Subject only ${Date.now()}`;
+      const draft = await services.imapService.saveDraft(TEST_ACCOUNT_NAME, {
+        to: ['bob@localhost'],
+        subject,
+        body: '',
+      });
+
+      await services.smtpService.sendDraft(TEST_ACCOUNT_NAME, draft.id, draft.mailbox);
+
+      await waitForDelivery(subject, { user: 'bob' });
     });
   });
 });

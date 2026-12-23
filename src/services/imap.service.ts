@@ -467,30 +467,61 @@ function decodeLeafText(octets: Buffer, leaf: TextMimeLeaf): string {
 export const TEXT_PART_MAX_BYTES = 4 * MAX_HTML_INPUT_CHARS;
 export const TEXT_PART_TRUNCATED_NOTE = `\n\n… (text part cut at ${TEXT_PART_MAX_BYTES} bytes when downloaded)`;
 
+/** The text of one leaf up to the ceiling, or undefined when the server sent nothing to read. */
+async function readTextLeaf(
+  client: ImapFlow,
+  uid: number,
+  leaf: TextMimeLeaf,
+): Promise<{ text: string; cut: boolean } | undefined> {
+  const { wholeMessage } = leaf;
+  const downloaded = await downloadPart(
+    client,
+    String(uid),
+    leaf.part,
+    wholeMessage ? EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES : TEXT_PART_MAX_BYTES,
+  );
+  if (!downloaded) return undefined;
+  const octets = wholeMessage ? messageBody(downloaded.content) : downloaded.content;
+  if (!octets) return undefined;
+  const kept = octets.subarray(0, TEXT_PART_MAX_BYTES);
+  return {
+    text: wholeMessage ? decodeLeafText(kept, leaf) : kept.toString('utf-8'),
+    cut: downloaded.truncated || octets.length > TEXT_PART_MAX_BYTES,
+  };
+}
+
 async function downloadMimePart(
   client: ImapFlow,
   uid: number,
   leaf: TextMimeLeaf,
 ): Promise<string | undefined> {
   try {
-    const { wholeMessage } = leaf;
-    const downloaded = await downloadPart(
-      client,
-      String(uid),
-      leaf.part,
-      wholeMessage ? EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES : TEXT_PART_MAX_BYTES,
-    );
-    if (!downloaded) return undefined;
-    const octets = wholeMessage ? messageBody(downloaded.content) : downloaded.content;
-    if (!octets) return undefined;
-    const cut = downloaded.truncated || octets.length > TEXT_PART_MAX_BYTES;
-    const kept = octets.subarray(0, TEXT_PART_MAX_BYTES);
-    const text = wholeMessage ? decodeLeafText(kept, leaf) : kept.toString('utf-8');
-    if (looksLikeRawMime(text)) return undefined;
-    return cut ? `${text}${TEXT_PART_TRUNCATED_NOTE}` : text;
+    const read = await readTextLeaf(client, uid, leaf);
+    if (!read || looksLikeRawMime(read.text)) return undefined;
+    return read.cut ? `${read.text}${TEXT_PART_TRUNCATED_NOTE}` : read.text;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The text of one leaf for a mail that is about to be sent. What is missing here is missing from
+ * the sent mail, and a sent draft is deleted, so a part that cannot be read in full is an error.
+ */
+async function downloadWholeMimePart(
+  client: ImapFlow,
+  uid: number,
+  leaf: TextMimeLeaf,
+): Promise<string> {
+  const read = await readTextLeaf(client, uid, leaf);
+  if (read && !read.cut) return read.text;
+  // Some servers answer NIL for an empty part.
+  if (!read && leaf.node.size === 0) return '';
+  throw new Error(
+    read
+      ? `The text of email ${uid} is over ${TEXT_PART_MAX_BYTES} bytes and would be sent cut`
+      : `The server returned no content for text part ${leaf.part} of email ${uid}`,
+  );
 }
 
 /** Default per-attachment limit for saveEmailAttachments. */
@@ -854,10 +885,16 @@ async function fetchPage(client: ImapFlow, pageUids: number[]): Promise<EmailMet
   });
 }
 
+interface EmailReadOptions {
+  /** Fail when the text cannot be read in full, instead of returning what there is of it. */
+  wholeText?: boolean;
+}
+
 async function messageToEmail(
   msg: Record<string, unknown>,
   client: ImapFlow,
   uid: number,
+  { wholeText = false }: EmailReadOptions = {},
 ): Promise<Email> {
   const meta = messageToEmailMeta(msg);
   const envelope = (msg.envelope ?? {}) as Record<string, unknown>;
@@ -879,14 +916,9 @@ async function messageToEmail(
   }
 
   const parts = findTextMimeLeaves(msg.bodyStructure);
-  if (parts.plain) {
-    const plain = await downloadMimePart(client, uid, parts.plain);
-    if (plain !== undefined) bodyText = plain;
-  }
-  if (parts.html) {
-    const html = await downloadMimePart(client, uid, parts.html);
-    if (html !== undefined) bodyHtml = html;
-  }
+  const download = wholeText ? downloadWholeMimePart : downloadMimePart;
+  if (parts.plain) bodyText = await download(client, uid, parts.plain);
+  if (parts.html) bodyHtml = await download(client, uid, parts.html);
 
   let sourceBuffer = Buffer.isBuffer(msg.source) ? msg.source : undefined;
   let sourceCut = false;
@@ -905,7 +937,10 @@ async function messageToEmail(
           sourceBuffer = sourceCut ? fbSource.subarray(0, FALLBACK_SOURCE_MAX_BYTES) : fbSource;
         }
       }
-    } catch {
+      // A refused FETCH resolves false.
+      if (!sourceBuffer) throw new Error(`The server returned no source for email ${uid}`);
+    } catch (error) {
+      if (wholeText) throw error;
       // Ignore fallback fetch errors
     }
   }
@@ -922,6 +957,11 @@ async function messageToEmail(
         const contentType = (headers['content-type'] ?? '').toLowerCase();
         if (contentType.includes('multipart/')) {
           // Container — leaf parts are downloaded above.
+        } else if (wholeText && sourceBuffer.length >= FALLBACK_SOURCE_MAX_BYTES) {
+          // A full window is all a server that honours the partial FETCH shows of a longer source.
+          throw new Error(
+            `Email ${uid} is over ${FALLBACK_SOURCE_MAX_BYTES} bytes and its text could not be located, so it would be sent cut`,
+          );
         } else if (contentType.includes('text/html')) {
           bodyHtml = body;
         } else {
@@ -1172,7 +1212,12 @@ export default class ImapService {
   // Get single email
   // -------------------------------------------------------------------------
 
-  async getEmail(accountName: string, emailId: string, mailbox = 'INBOX'): Promise<Email> {
+  async getEmail(
+    accountName: string,
+    emailId: string,
+    mailbox = 'INBOX',
+    options: EmailReadOptions = {},
+  ): Promise<Email> {
     const uidText = parseMessageUid(emailId);
     const uid = Number(uidText);
     const safeMailbox = sanitizeMailboxName(mailbox);
@@ -1196,7 +1241,7 @@ export default class ImapService {
         throw new Error(`Email ${emailId} not found in ${mailbox}`);
       }
 
-      return await messageToEmail(msg as unknown as Record<string, unknown>, client, uid);
+      return await messageToEmail(msg as unknown as Record<string, unknown>, client, uid, options);
     } finally {
       lock.release();
     }
@@ -1980,7 +2025,7 @@ export default class ImapService {
       draftsPath = draftsFolder?.path ?? 'Drafts';
     }
 
-    const email = await this.getEmail(accountName, uidText, draftsPath);
+    const email = await this.getEmail(accountName, uidText, draftsPath, { wholeText: true });
     return { email, mailbox: draftsPath };
   }
 

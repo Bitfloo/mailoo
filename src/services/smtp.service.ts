@@ -210,6 +210,7 @@ export default class SmtpService {
       resolvedAccount,
       options.emailId,
       options.mailbox,
+      { wholeText: true },
     );
     const fromDisplay = original.from.name
       ? `${original.from.name} <${original.from.address}>`
