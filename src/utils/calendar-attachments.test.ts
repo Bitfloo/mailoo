@@ -62,6 +62,16 @@ describe.skipIf(process.platform === 'win32')('prepareCalendarAttachmentDir', ()
     expect(await modeOf(CALENDAR_ATTACHMENTS_DIR)).toBe(0o700);
   });
 
+  it('should give two emails with the same UID in different folders different directories', async () => {
+    const dirs = await Promise.all(
+      // The last two differ only in characters that a directory name cannot keep.
+      ['INBOX', 'Projects', 'Work/A', 'Work.A'].map(async (mailbox) =>
+        prepareCalendarAttachmentDir('work', '7', mailbox),
+      ),
+    );
+    expect(new Set(dirs).size).toBe(4);
+  });
+
   it('should set a calendar-attachments directory left at 0775 to owner-only', async () => {
     await mkdir(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
     await chmod(CALENDAR_ATTACHMENTS_DIR, 0o775);

@@ -579,7 +579,7 @@ export default class HooksService {
     const { isCalendarProcessed, markCalendarProcessed } = await import(
       '../utils/calendar-state.js'
     );
-    if (await isCalendarProcessed(email.account, email.meta.id)) {
+    if (await isCalendarProcessed(email.account, email.meta.id, email.mailbox)) {
       await mcpLog(
         'info',
         'hooks',
@@ -588,7 +588,13 @@ export default class HooksService {
       return;
     }
     if (await this.applyCalendarAction(email)) {
-      await markCalendarProcessed(email.account, email.meta.id, 'event', email.meta.subject);
+      await markCalendarProcessed(
+        email.account,
+        email.meta.id,
+        'event',
+        email.meta.subject,
+        email.mailbox,
+      );
     }
   }
 
@@ -657,7 +663,11 @@ export default class HooksService {
       // Save attachments
       let savedAttachments: Awaited<ReturnType<typeof this.imapService.saveEmailAttachments>> = [];
       if (full.attachments.length > 0) {
-        const destDir = await prepareCalendarAttachmentDir(email.account, email.meta.id);
+        const destDir = await prepareCalendarAttachmentDir(
+          email.account,
+          email.meta.id,
+          email.mailbox,
+        );
         savedAttachments = await this.imapService.saveEmailAttachments(
           email.account,
           email.meta.id,

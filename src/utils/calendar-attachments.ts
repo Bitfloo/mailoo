@@ -5,23 +5,35 @@
  * tightened, never a guessed dirname of the destination.
  */
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
 import ensurePrivateDir from './private-dir.js';
 
-export function calendarAttachmentFolder(account: string, emailId: string): string {
-  return path.join(
-    CALENDAR_ATTACHMENTS_DIR,
-    `${account}-${emailId}`.replace(/[^a-zA-Z0-9-_]/g, '_'),
-  );
+/**
+ * A UID repeats across mailboxes. The mailbox goes in as a hash because its name can be longer
+ * than a directory name may be, and replacing its unsafe characters would make two names equal.
+ */
+export function calendarAttachmentFolder(
+  account: string,
+  emailId: string,
+  mailbox = 'INBOX',
+): string {
+  const folder = `${account}-${emailId}`.replace(/[^a-zA-Z0-9-_]/g, '_');
+  const suffix =
+    mailbox.toUpperCase() === 'INBOX'
+      ? ''
+      : `-${createHash('sha256').update(mailbox).digest('hex').slice(0, 8)}`;
+  return path.join(CALENDAR_ATTACHMENTS_DIR, `${folder}${suffix}`);
 }
 
 /** Tightens `$XDG_DATA_HOME/mailoo/calendar-attachments`, then returns the per-message folder. */
 export default async function prepareCalendarAttachmentDir(
   account: string,
   emailId: string,
+  mailbox = 'INBOX',
 ): Promise<string> {
   await ensurePrivateDir(CALENDAR_ATTACHMENTS_DIR);
-  return calendarAttachmentFolder(account, emailId);
+  return calendarAttachmentFolder(account, emailId, mailbox);
 }

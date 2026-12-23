@@ -97,7 +97,8 @@ export async function runBatch(
   service: HooksService,
   emails: EmailMeta[],
   account = 'personal',
+  mailbox = 'INBOX',
 ): Promise<void> {
-  eventBus.emit('email:new', { account, mailbox: 'INBOX', emails });
+  eventBus.emit('email:new', { account, mailbox, emails });
   await (service as unknown as { flushBatch: () => Promise<void> }).flushBatch();
 }

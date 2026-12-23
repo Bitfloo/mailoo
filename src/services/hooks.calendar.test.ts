@@ -299,6 +299,15 @@ describe('HooksService calendar auto-add state', () => {
     },
   );
 
+  it('should add both emails when two watched folders have one with the same UID', async () => {
+    const service = startStatic(invitation('210'));
+    for (const mailbox of ['INBOX', 'Projects']) {
+      // eslint-disable-next-line no-await-in-loop
+      await runBatch(service, [meta({ id: '210' })], 'personal', mailbox);
+    }
+    expect(addEvent.mock.calls).toHaveLength(2);
+  });
+
   describe('with a rule that also moves the email', () => {
     const filingRule: HookRule = {
       ...inviteRule,

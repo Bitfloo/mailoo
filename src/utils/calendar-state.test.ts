@@ -99,6 +99,35 @@ describe('calendar state file', () => {
   });
 });
 
+describe('calendar state per folder', () => {
+  it('should not take an email for processed when another folder has one with the same UID', async () => {
+    await markCalendarProcessed('personal', '30', 'event', 'Kickoff', 'INBOX');
+    expect(await isCalendarProcessed('personal', '30', 'Projects')).toBe(false);
+  });
+
+  it('should find an email processed in a folder other than INBOX', async () => {
+    await markCalendarProcessed('personal', '30', 'event', 'Kickoff', 'Projects');
+    expect(await isCalendarProcessed('personal', '30', 'Projects')).toBe(true);
+  });
+
+  // RFC 3501 5.1: INBOX is case-insensitive, and watcher.folders is used as written.
+  it.each(['INBOX', 'Inbox'])(
+    'should honour an entry an earlier version wrote when the email is in %s',
+    async (mailbox) => {
+      await fs.mkdir(stateDir, { recursive: true });
+      await fs.writeFile(
+        CALENDAR_STATE_FILE,
+        JSON.stringify({
+          processedEmails: {
+            personal__165: { processedAt: '2026-10-05T08:00:00.000Z', action: 'event' },
+          },
+        }),
+      );
+      expect(await isCalendarProcessed('personal', '165', mailbox)).toBe(true);
+    },
+  );
+});
+
 /**
  * Holds the first read of the state file until the other writer has read it
  * too (no lock) or found the lock taken, so two read-modify-writes overlap.

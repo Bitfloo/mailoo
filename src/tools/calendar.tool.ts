@@ -268,7 +268,7 @@ function registerCalendarGroup(
           }[] = [];
 
           if (saveAttachments && email.attachments.length > 0) {
-            const destDir = await prepareCalendarAttachmentDir(account, emailId);
+            const destDir = await prepareCalendarAttachmentDir(account, emailId, mailbox);
             savedAttachments = await imapService.saveEmailAttachments(
               account,
               emailId,
@@ -900,7 +900,7 @@ function registerCalendarGroup(
           const { isCalendarProcessed, listCalendarProcessed } = await import(
             '../utils/calendar-state.js'
           );
-          const alreadyProcessed = await isCalendarProcessed(account, emailId);
+          const alreadyProcessed = await isCalendarProcessed(account, emailId, mailbox);
           const processedList = alreadyProcessed ? await listCalendarProcessed() : [];
           const processedEntry = processedList.find(({ key }) => key.includes(emailId));
 

@@ -1,9 +1,9 @@
 import { chmod, mkdir, rm, stat } from 'node:fs/promises';
-import path from 'node:path';
 import type { MockInstance } from 'vitest';
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
 import { calendarImap, hooksConfig, invitation, meta } from '../test-support/hooks-harness.js';
 import type { Email } from '../types/index.js';
+import { calendarAttachmentFolder } from '../utils/calendar-attachments.js';
 import eventBus from './event-bus.js';
 import HooksService from './hooks.service.js';
 import type ImapService from './imap.service.js';
@@ -114,7 +114,7 @@ describe('HooksService calendar auto-add', () => {
       getEmail: [['work', '7', 'Projects']],
       getCalendarParts: [['work', 'Projects', '7']],
       saveEmailAttachments: [
-        ['work', '7', 'Projects', path.join(CALENDAR_ATTACHMENTS_DIR, 'work-7')],
+        ['work', '7', 'Projects', calendarAttachmentFolder('work', '7', 'Projects')],
       ],
     });
   });
@@ -126,7 +126,7 @@ describe('HooksService calendar auto-add', () => {
       await chmod(CALENDAR_ATTACHMENTS_DIR, 0o775);
       const imap = await autoAdd({ ...invitation('70'), attachments: [AGENDA] }, () => {});
       expect(imap.saveEmailAttachments.mock.calls).toEqual([
-        ['work', '70', 'Projects', path.join(CALENDAR_ATTACHMENTS_DIR, 'work-70')],
+        ['work', '70', 'Projects', calendarAttachmentFolder('work', '70', 'Projects')],
       ]);
       // eslint-disable-next-line no-bitwise
       expect((await stat(CALENDAR_ATTACHMENTS_DIR)).mode & 0o777).toBe(0o700);

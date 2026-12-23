@@ -80,6 +80,7 @@ interface Fakes {
   ics?: string[];
   addEvent?: (event: { start: Date; end: Date }) => Promise<AddEventResult>;
   addReminder?: () => Promise<AddReminderResult>;
+  saveEmailAttachments?: (...args: unknown[]) => Promise<(typeof SAVED_AGENDA)[]>;
 }
 
 function captureWriteTools(fakes: Fakes): Record<string, Handler> {
@@ -94,7 +95,7 @@ function captureWriteTools(fakes: Fakes): Record<string, Handler> {
     {
       getEmail: async () => fakes.email ?? EMAIL,
       getCalendarParts: async () => fakes.ics ?? [],
-      saveEmailAttachments: async () => [SAVED_AGENDA],
+      saveEmailAttachments: fakes.saveEmailAttachments ?? (async () => [SAVED_AGENDA]),
     } as never,
     new CalendarService(),
     { addEvent: fakes.addEvent } as never,
@@ -120,6 +121,24 @@ describe.skipIf(process.platform === 'win32')('add_to_calendar attachment direct
     await tools.add_to_calendar(CALENDAR_ARGS);
     // eslint-disable-next-line no-bitwise
     expect((await stat(CALENDAR_ATTACHMENTS_DIR)).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe('add_to_calendar attachments per folder', () => {
+  it('should save the files of two emails with the same UID apart when their folders differ', async () => {
+    const saveEmailAttachments = vi.fn(async () => [SAVED_AGENDA]);
+    const tools = captureWriteTools({
+      email: {
+        ...EMAIL,
+        attachments: [{ filename: 'agenda.pdf', mimeType: 'application/pdf', size: 2048 }],
+      },
+      saveEmailAttachments,
+      addEvent: async () => ({ status: 'added', message: 'done' }),
+    });
+    await tools.add_to_calendar({ ...CALENDAR_ARGS, mailbox: 'INBOX' });
+    await tools.add_to_calendar({ ...CALENDAR_ARGS, mailbox: 'Projects' });
+    const [first, second] = saveEmailAttachments.mock.calls.map((args: unknown[]) => args[3]);
+    expect(first).not.toBe(second);
   });
 });
 

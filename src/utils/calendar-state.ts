@@ -39,8 +39,13 @@ interface StateFile {
   processedEmails: Record<string, ProcessedEntry>;
 }
 
-function stateKey(accountName: string, emailId: string): string {
-  return `${accountName.replace(/\s+/g, '_')}__${emailId}`;
+/**
+ * IMAP numbers messages per folder, so the folder is part of the key. INBOX keeps the key
+ * that earlier versions wrote, or their entries would be missed and their events added again.
+ */
+function stateKey(accountName: string, emailId: string, mailbox: string): string {
+  const key = `${accountName.replace(/\s+/g, '_')}__${emailId}`;
+  return mailbox.toUpperCase() === 'INBOX' ? key : `${key}__${mailbox}`;
 }
 
 async function readState(): Promise<StateFile> {
@@ -93,9 +98,13 @@ async function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** Returns true if this email has already been auto-processed by the hook system. */
-export async function isCalendarProcessed(accountName: string, emailId: string): Promise<boolean> {
+export async function isCalendarProcessed(
+  accountName: string,
+  emailId: string,
+  mailbox = 'INBOX',
+): Promise<boolean> {
   const state = await readState();
-  return stateKey(accountName, emailId) in state.processedEmails;
+  return stateKey(accountName, emailId, mailbox) in state.processedEmails;
 }
 
 /** Marks an email as processed so the hook auto-trigger won't fire again. */
@@ -104,10 +113,11 @@ export async function markCalendarProcessed(
   emailId: string,
   action: CalendarAction,
   title?: string,
+  mailbox = 'INBOX',
 ): Promise<void> {
   await withStateLock(async () => {
     const state = await readState();
-    state.processedEmails[stateKey(accountName, emailId)] = {
+    state.processedEmails[stateKey(accountName, emailId, mailbox)] = {
       processedAt: new Date().toISOString(),
       action,
       title,
