@@ -36,6 +36,19 @@ export default defineConfig([
   ...nodeConfig,
   ...typescriptConfig,
   {
+    name: 'node/esm-imports',
+    files: ['src/**/*.ts'],
+    rules: {
+      // Node loads the emitted files directly. Relative imports need the .js suffix, even for index.js.
+      'import-x/extensions': [
+        'error',
+        'ignorePackages',
+        { pattern: { js: 'always' }, checkTypeImports: true },
+      ],
+      'import-x/no-useless-path-segments': ['error', { commonjs: true, noUselessIndex: false }],
+    },
+  },
+  {
     name: 'biome-compat/disable-formatting-rules',
     rules: {
       '@stylistic/indent': 'off',

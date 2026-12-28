@@ -1,6 +1,6 @@
 /**
- * Who a reply, a draft and a partly refused send reach, read from the RCPT commands a real
- * nodemailer transport issues: the recipient list it is handed is not yet the one it uses.
+ * Check the RCPT commands a real nodemailer transport issues because the recipient list
+ * it is handed is not necessarily the one it uses.
  */
 
 import ConnectionManager from '../connections/manager.js';
@@ -183,6 +183,28 @@ describe('draft recipients', () => {
     });
     await service.sendDraft('test', 9);
     expect(recipients).toEqual(['a@example.com', 'hidden@example.com', 'archive@example.com']);
+  });
+});
+
+it('should send to all 1,000 To, Cc and Bcc recipients exactly once in order', async () => {
+  const { service, recipients } = await serviceFor(original);
+  const to = Array.from({ length: 500 }, (_, i) => `reader+${i}@example.test`);
+  const cc = Array.from({ length: 250 }, (_, i) => `O'Neil.${i}@team.example.test`);
+  const bcc = Array.from({ length: 250 }, (_, i) => `archive-${i}@example.test`);
+  const expected = [...to, ...cc, ...bcc];
+
+  const { status, rejected } = await service.sendEmail('test', {
+    to,
+    cc,
+    bcc,
+    subject: 'Newsletter',
+    body: 'Monthly update',
+  });
+
+  expect({ status, rejected, recipients }).toStrictEqual({
+    status: 'sent',
+    rejected: undefined,
+    recipients: expected,
   });
 });
 

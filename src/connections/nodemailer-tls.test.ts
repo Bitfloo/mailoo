@@ -4,53 +4,15 @@
  * does not trust must be refused, so a downgrade of that default fails here.
  */
 
-import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { Server } from 'node:https';
 import { createServer } from 'node:https';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { promisify } from 'node:util';
 
 import nmfetch from 'nodemailer/lib/fetch';
 import XOAuth2 from 'nodemailer/lib/xoauth2';
 
-const execFileAsync = promisify(execFile);
-const CERT_ERROR = /certificate|unable to verify|self-signed/i;
+import createLoopbackCertificate from '../test-support/loopback-certificate.js';
 
-async function createUntrustedCert(): Promise<{
-  cert: Buffer;
-  key: Buffer;
-  cleanup: () => Promise<void>;
-}> {
-  const dir = await mkdtemp(join(tmpdir(), 'mailoo-tls-'));
-  const keyPath = join(dir, 'key.pem');
-  const certPath = join(dir, 'cert.pem');
-  await execFileAsync('openssl', [
-    'req',
-    '-x509',
-    '-newkey',
-    'rsa:2048',
-    '-keyout',
-    keyPath,
-    '-out',
-    certPath,
-    '-days',
-    '1',
-    '-nodes',
-    '-subj',
-    '/CN=127.0.0.1',
-    '-addext',
-    'subjectAltName=IP:127.0.0.1',
-  ]);
-  return {
-    cert: await readFile(certPath),
-    key: await readFile(keyPath),
-    cleanup: async () => {
-      await rm(dir, { recursive: true, force: true });
-    },
-  };
-}
+const CERT_ERROR = /certificate|unable to verify|self-signed/i;
 
 async function listen(server: Server): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -73,8 +35,7 @@ async function closeServer(server: Server): Promise<void> {
 }
 
 async function withUntrustedHttps(run: (url: string) => Promise<void>): Promise<void> {
-  const fixture = await createUntrustedCert();
-  const server = createServer({ cert: fixture.cert, key: fixture.key }, (_req, res) => {
+  const server = createServer(await createLoopbackCertificate(), (_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ access_token: 'token', expires_in: 3600 }));
   });
@@ -83,7 +44,6 @@ async function withUntrustedHttps(run: (url: string) => Promise<void>): Promise<
     await run(`https://127.0.0.1:${port}/token`);
   } finally {
     await closeServer(server);
-    await fixture.cleanup();
   }
 }
 
