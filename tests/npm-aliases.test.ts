@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 import {
-  chmod,
   cp,
   mkdir,
   mkdtemp,
@@ -273,37 +272,43 @@ describe('build-npm-alias.sh', () => {
 });
 
 /**
- * Stands in for npm. `view` answers from STUB_PUBLISHED ("name@version ...") and STUB_REPOS
- * ("name=url ...", an empty url is a package without a repository field) with the E404 npm gives
- * for what is not there, or fails with the code in STUB_VIEW_ERROR ("name=code ...") for that
- * name. `publish` records the package it ran in and its flags, reads standard input as npm does
- * when it asks for a one-time password, fails for the names in STUB_FAIL_PUBLISH and, for the names
- * in STUB_HANG_PUBLISH, writes its pid to "$STUB_LOG.pid" and waits there, as npm does at that
- * prompt. Nothing leaves the machine.
+ * Stands in for npm and pnpm. `view` answers from STUB_PUBLISHED ("name@version ...") and STUB_REPOS
+ * ("name=url ...", an empty url is a package without a repository field). pnpm distinguishes a
+ * missing version of an existing package from a missing package. `publish` records the package
+ * and its flags, reads standard input like npm at an OTP prompt and fails for STUB_FAIL_PUBLISH.
+ * For STUB_HANG_PUBLISH it writes its pid to "$STUB_LOG.pid" and waits at that prompt.
  */
 const STUB_NPM = `#!/usr/bin/env bash
+if [[ $0 != "$STUB_CLIENT" ]]; then
+  echo "$0 $*" >> "$STUB_LOG.wrong-client"
+  exit 1
+fi
+view_error() {
+  if [[ \${0##*/} == pnpm ]]; then
+    echo "Error: ERR_PNPM_\${2:-FETCH_$1}" >&2
+  else
+    echo "npm error code E$1" >&2
+  fi
+  exit 1
+}
 case "$1" in
   view)
-    if [[ $3 == version ]]; then
-      [[ " $STUB_PUBLISHED " == *" $2 "* ]] && echo "\${2##*@}" && exit 0
-      echo "npm error code E404" >&2
-      exit 1
-    fi
     for entry in $STUB_VIEW_ERROR; do
-      if [[ \${entry%%=*} == "$2" ]]; then
-        echo "npm error code \${entry#*=}" >&2
-        exit 1
-      fi
+      [[ \${entry%%=*} == "$2" ]] && view_error "\${entry#*=}"
     done
+    if [[ $3 == version && " $STUB_PUBLISHED " == *" $2 "* ]]; then
+      echo "\${2##*@}"
+      exit 0
+    fi
     for entry in $STUB_REPOS; do
-      if [[ \${entry%%=*} == "$2" ]]; then
+      if [[ \${entry%%=*} == "\${2%@*}" ]]; then
+        [[ $3 == version ]] && view_error 404 PACKAGE_NOT_FOUND
         # npm prints nothing, and exits 0, for a field a package that exists does not have.
         [[ $3 == repository.url ]] && echo "\${entry#*=}"
         exit 0
       fi
     done
-    echo "npm error code E404" >&2
-    exit 1
+    view_error 404
     ;;
   publish)
     name=$(jq -r .name package.json)
@@ -339,6 +344,7 @@ interface PublishRun {
 interface PublishSetup {
   args?: string[];
   inActions?: boolean;
+  releasePnpm?: 'missing' | 'relative' | 'non-executable';
   /** Versions npm already has, as "name@version". The main package's own version is always there. */
   published?: string[];
   mainOnNpm?: boolean;
@@ -350,7 +356,7 @@ interface PublishSetup {
   hangSeconds?: number;
   /** Run without TMPDIR in the environment. */
   noTmpdir?: boolean;
-  /** The error code npm answers with when asked about a name, by name. */
+  /** HTTP status by exact view target (name or name@version). */
   viewError?: Record<string, string>;
   /** What the workflow's `needs.npm.result` is; unset outside the workflow. */
   npmJob?: string;
@@ -402,7 +408,7 @@ interface StubbedNpm {
   scratch: string;
 }
 
-/** Runs `use` with the publish script and an environment where `npm` is the stub. */
+/** Keep both clients on PATH stubbed even when the script picks the wrong one. */
 async function withStubbedNpm<T>(
   setup: PublishSetup,
   use: (stub: StubbedNpm) => Promise<T>,
@@ -414,8 +420,12 @@ async function withStubbedNpm<T>(
   const scratch = join(dir, 'tmp dir');
   try {
     await mkdir(scratch);
-    await writeFile(join(dir, 'npm'), STUB_NPM);
-    await chmod(join(dir, 'npm'), 0o755);
+    const pnpm = join(dir, 'release tools', 'pnpm');
+    await mkdir(join(dir, 'release tools'));
+    for (const cli of [join(dir, 'npm'), join(dir, 'pnpm'), pnpm]) {
+      const mode = cli === pnpm && setup.releasePnpm === 'non-executable' ? 0o644 : 0o755;
+      await writeFile(cli, STUB_NPM, { mode });
+    }
     const script = setup.list
       ? await copyWithList(join(dir, 'copy dir'), { ...setup, list: setup.list })
       : join(root, 'scripts/publish-npm-aliases.sh');
@@ -423,8 +433,13 @@ async function withStubbedNpm<T>(
       ...(setup.published ?? []),
       ...(setup.mainOnNpm === false ? [] : [`${main.name}@${main.version}`]),
     ];
+    const releasePnpm = setup.releasePnpm === 'relative' ? 'pnpm' : pnpm;
     const env = {
       PATH: `${dir}:${process.env.PATH}`,
+      HOME: dir,
+      npm_config_offline: 'true',
+      STUB_CLIENT: setup.inActions ? pnpm : join(dir, 'npm'),
+      ...(setup.inActions && setup.releasePnpm !== 'missing' ? { RELEASE_PNPM: releasePnpm } : {}),
       ...(setup.noTmpdir ? {} : { TMPDIR: scratch }),
       STUB_LOG: log,
       STUB_PUBLISHED: published.join(' '),
@@ -440,7 +455,10 @@ async function withStubbedNpm<T>(
       ...(setup.inActions ? { GITHUB_ACTIONS: 'true' } : {}),
       ...(setup.npmJob ? { NPM_JOB_RESULT: setup.npmJob } : {}),
     };
-    return await use({ script, env, log, scratch });
+    const result = await use({ script, env, log, scratch });
+    // A failed lookup can be swallowed by the script. Catch wrong clients even on those paths.
+    expect(await lines(`${log}.wrong-client`)).toEqual([]);
+    return result;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -448,7 +466,8 @@ async function withStubbedNpm<T>(
 
 async function runPublish(setup: PublishSetup = {}): Promise<PublishRun> {
   return withStubbedNpm(setup, async ({ script, env, log, scratch }) => {
-    const pending = execFileAsync('bash', [script, ...(setup.args ?? [])], { env });
+    // The relative pnpm exists and is executable here, but the alias is published from another cwd.
+    const pending = execFileAsync('bash', [script, ...(setup.args ?? [])], { env, cwd: env.HOME });
     // A terminal is not what a test run has; end-of-input is the nearest thing that lets npm's
     // read return.
     pending.child.stdin?.end();
@@ -532,16 +551,34 @@ describe('publish-npm-aliases.sh', () => {
     }
   });
 
-  it('should publish through the workflow without a browser confirmation', async () => {
-    const main = await rootPackage();
-    const [name] = await aliasNames();
+  it.each([
+    { args: [], flags: '--access public --provenance --ignore-scripts' },
+    { args: ['--dry-run'], flags: '--access public --dry-run --provenance --ignore-scripts' },
+  ])(
+    'should use the release pnpm for workflow lookups and publishing with $flags',
+    async ({ args, flags }) => {
+      const main = await rootPackage();
+      const names = await aliasNames();
 
-    const run = await runPublish({ inActions: true, repos: await ownRepos() });
+      const run = await runPublish({ args, inActions: true, repos: await ownRepos() });
 
-    expect(run.code).toBe(0);
-    expect(run.published[0]).toBe(`publish ${name}@${main.version} --access public`);
-    expect(run.published.join('\n')).not.toContain('--auth-type');
-  });
+      expect(run.code).toBe(0);
+      expect(run.published).toEqual(
+        names.map((name) => `publish ${name}@${main.version} ${flags}`),
+      );
+    },
+  );
+
+  it.each(['missing', 'relative', 'non-executable'] as const)(
+    'should reject a %s RELEASE_PNPM in the workflow before consulting PATH',
+    async (releasePnpm) => {
+      const run = await runPublish({ inActions: true, releasePnpm, repos: await ownRepos() });
+
+      expect(run.code).not.toBe(0);
+      expect(run.stderr).toContain('RELEASE_PNPM');
+      expect(run.published).toEqual([]);
+    },
+  );
 
   it('should leave standard input to npm, which asks for the one-time password there', async () => {
     // The stub's publish reads standard input to the end, as npm does at the prompt. A loop that
@@ -589,9 +626,8 @@ describe('publish-npm-aliases.sh', () => {
     expect(run.stdout).toContain('::warning::');
   });
 
-  // Only E404 means absent: an auth or rate-limit error is not an answer either.
-  it.each(['E500', 'E403', 'E429'])(
-    'should fail the run when npm answers %s about a name, instead of treating it as absent',
+  it.each(['500', '403', '429'])(
+    'should fail the run when pnpm answers %s about a name, instead of treating it as absent',
     async (code) => {
       // A green run would leave the alias on the previous release.
       const names = await aliasNames();
@@ -605,7 +641,35 @@ describe('publish-npm-aliases.sh', () => {
       expect(run.published).toEqual([]);
       expect(run.stdout).not.toContain('::warning::');
       expect(run.stderr).toContain('could not look up');
-      expect(run.stderr).toContain(`npm error code ${code}`);
+      expect(run.stderr).toContain(`Error: ERR_PNPM_FETCH_${code}`);
+    },
+  );
+
+  it.each([
+    { inActions: true, code: '500' },
+    { inActions: true, code: '403' },
+    { inActions: true, code: '429' },
+    { inActions: false, code: '500' },
+    { inActions: false, code: '403' },
+    { inActions: false, code: '429' },
+  ])(
+    'should fail on a $code version lookup for an owned alias and publish only the next alias (Actions: $inActions)',
+    async ({ code, inActions }) => {
+      const main = await rootPackage();
+      const [broken, next] = MULTI_ALIAS_NAMES;
+
+      const run = await runPublish({
+        list: MULTI_ALIAS_NAMES,
+        inActions,
+        repos: await ownRepos(MULTI_ALIAS_NAMES),
+        viewError: { [`${broken}@${main.version}`]: code },
+      });
+
+      expect(run.code).not.toBe(0);
+      expect(run.stderr).toContain(
+        inActions ? `Error: ERR_PNPM_FETCH_${code}` : `npm error code E${code}`,
+      );
+      expect(publishedPackages(run)).toEqual([`${next}@${main.version}`]);
     },
   );
 
@@ -617,7 +681,7 @@ describe('publish-npm-aliases.sh', () => {
       list: MULTI_ALIAS_NAMES,
       inActions: true,
       repos: await ownRepos(MULTI_ALIAS_NAMES),
-      viewError: { [broken]: 'E500' },
+      viewError: { [broken]: '500' },
     });
 
     expect(run.code).not.toBe(0);
@@ -675,22 +739,26 @@ describe('publish-npm-aliases.sh', () => {
     expect(publishedPackages(run)).toEqual([`${name}@${main.version}`]);
   });
 
-  it('should refuse a name that belongs to another repository and still publish the rest', async () => {
-    const main = await rootPackage();
-    const [taken, next] = MULTI_ALIAS_NAMES;
+  it.each([false, true])(
+    'should refuse a name that belongs to another repository and still publish the rest (Actions: %s)',
+    async (inActions) => {
+      const main = await rootPackage();
+      const [taken, next] = MULTI_ALIAS_NAMES;
 
-    const run = await runPublish({
-      list: MULTI_ALIAS_NAMES,
-      repos: {
-        ...(await ownRepos(MULTI_ALIAS_NAMES)),
-        [taken]: 'git+https://github.com/someone-else/other.git',
-      },
-    });
+      const run = await runPublish({
+        list: MULTI_ALIAS_NAMES,
+        inActions,
+        repos: {
+          ...(await ownRepos(MULTI_ALIAS_NAMES)),
+          [taken]: 'git+https://github.com/someone-else/other.git',
+        },
+      });
 
-    expect(run.code).not.toBe(0);
-    expect(run.stderr).toContain(`TAKEN ${taken}`);
-    expect(publishedPackages(run)).toEqual([`${next}@${main.version}`]);
-  });
+      expect(run.code).not.toBe(0);
+      expect(run.stderr).toContain(`TAKEN ${taken}`);
+      expect(publishedPackages(run)).toEqual([`${next}@${main.version}`]);
+    },
+  );
 
   it('should refuse a package that has no repository field, which is never one of ours', async () => {
     const main = await rootPackage();
@@ -868,14 +936,17 @@ describe('publish-npm-aliases.sh', () => {
     },
   );
 
-  it('should pass --dry-run on to npm', async () => {
+  it('should keep browser confirmation and pass --dry-run on to npm locally', async () => {
+    const main = await rootPackage();
+    const names = await aliasNames();
     const run = await runPublish({ args: ['--dry-run'] });
 
     expect(run.code).toBe(0);
-    expect(run.published.length).toBeGreaterThan(0);
-    for (const line of run.published) {
-      expect(line).toContain('--dry-run');
-    }
+    expect(run.published).toEqual(
+      names.map(
+        (name) => `publish ${name}@${main.version} --access public --dry-run --auth-type=web`,
+      ),
+    );
   });
 });
 

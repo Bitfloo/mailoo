@@ -1,7 +1,7 @@
 import { jobGate, runsJob } from './workflow-gates.js';
 import { releaseJob } from './workflow-yaml.js';
 
-const npmJob = () => releaseJob('npm publish --access public');
+const npmJob = () => releaseJob('"$RELEASE_PNPM" publish --access public');
 const stampJob = () => releaseJob('- name: Set version in server.json\n');
 const dockerJob = () => releaseJob('goreleaser/goreleaser-action@');
 

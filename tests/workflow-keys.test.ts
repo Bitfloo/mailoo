@@ -28,7 +28,7 @@ const workflows = workflowTexts().map(
  * reads it.
  */
 const KEYS = {
-  workflow: ['concurrency', 'jobs', 'name', 'on', 'permissions'],
+  workflow: ['concurrency', 'env', 'jobs', 'name', 'on', 'permissions'],
   job: ['env', 'if', 'name', 'needs', 'permissions', 'runs-on', 'steps'],
   step: ['env', 'name', 'run', 'uses', 'with', 'working-directory'],
 };
@@ -80,6 +80,7 @@ const ENV: Record<string, string[]> = {
   'codeql.yml': [],
   'docker-sha.yml': [],
   'release.yml': [
+    'workflow: {"RELEASE_PNPM":"${{ github.workspace }}/docker/pnpm-cli/node_modules/@pnpm/exe.linux-x64/pnpm","PNPM_CONFIG_REGISTRY":"https://registry.npmjs.org/"}',
     'mcp: {"INPUT_VERSION":"${{ inputs.version }}"}',
     'docker: {"INPUT_VERSION":"${{ inputs.version }}"}',
     'docker: {"GITHUB_TOKEN":"${{ secrets.GITHUB_TOKEN }}"}',

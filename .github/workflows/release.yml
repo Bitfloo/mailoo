@@ -20,6 +20,12 @@ on:
 permissions:
   contents: read
 
+# The pnpm wrapper can download a missing binary. Use the runner's locked
+# executable directly so a failed optional install stops both publishers.
+env:
+  RELEASE_PNPM: ${{ github.workspace }}/docker/pnpm-cli/node_modules/@pnpm/exe.linux-x64/pnpm
+  PNPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+
 jobs:
   verify:
     name: Verify release package and mail workflows
@@ -48,17 +54,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          registry-url: https://registry.npmjs.org
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      # Trusted publishing (OIDC, npm >= 11.5.1): npmjs.com trusts Bitfloo/mailoo
-      # release.yml, so there is no token to leak or expire, and provenance is
-      # attached automatically. pnpm does not do this OIDC exchange, hence npm.
-      # npm ci checks the lockfile integrity. A version tag is not a hash.
+      # npm trusts this repository and workflow via OIDC. Require provenance
+      # even when pnpm cannot determine package visibility. CI accepts detached tags.
       - run: npm ci --ignore-scripts
-        working-directory: tools/npm-cli
-      - run: tools/npm-cli/node_modules/.bin/npm publish --access public
+        working-directory: docker/pnpm-cli
+      - run: '"$RELEASE_PNPM" publish --access public --provenance --ignore-scripts --publish-branch develop'
 
   mcp:
     name: Publish to MCP Registry
@@ -166,13 +169,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          registry-url: https://registry.npmjs.org
       - run: npm ci --ignore-scripts
-        working-directory: tools/npm-cli
-      # Nothing waits for this job, so an alias that cannot be published (no trusted
-      # publisher yet, a name taken) leaves npm, the MCP Registry and Docker alone.
-      # The script runs on the same hash-pinned npm as the npm job (>= 11.5.1 is
-      # what the OIDC exchange needs), so that one goes first on PATH.
-      - run: PATH="$PWD/tools/npm-cli/node_modules/.bin:$PATH" bash scripts/publish-npm-aliases.sh
+        working-directory: docker/pnpm-cli
+      # An unclaimed alias must not hold up the MCP Registry or Docker.
+      - run: bash scripts/publish-npm-aliases.sh
         env:
           NPM_JOB_RESULT: ${{ needs.npm.result }}

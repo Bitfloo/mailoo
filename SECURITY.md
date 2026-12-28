@@ -37,7 +37,7 @@ Mailoo handles email credentials and message content. What the code does:
 
 `pnpm audit --prod` checks the server dependencies. `pnpm audit` also checks development tooling. [The lockfile tests](tests/dependency-floors.test.ts) guard against reintroducing versions affected by [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) and [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4). ESLint 9 still uses the callable `minimatch` 3.x API, which predates both affected ranges.
 
-The release workflow installs npm separately from `tools/npm-cli/package-lock.json`; it is not part of the server or the production image. That npm tarball still bundles `glob`, `minimatch`, `tar`, `promzard` and `postcss-selector-parser` versions with open advisories; `npm audit` in `tools/npm-cli` lists them. The release job uses that npm only to publish this repository's own packages. npm's bundled dependencies bypass ordinary dependency overrides. Updating the server lockfile does not fix this separate publishing tool; it requires a fixed upstream npm release.
+The release workflow publishes the main package and its aliases with pnpm using [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/). Both jobs require provenance and use the Linux executable pinned by SHA-512 in [the image build lockfile](docker/pnpm-cli/package-lock.json). Run `npm audit` in `docker/pnpm-cli` to check this separate lockfile.
 
 ## Best Practices for Users
 

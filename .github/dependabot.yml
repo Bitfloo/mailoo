@@ -40,11 +40,10 @@ updates:
       - dependency-name: "@types/node"
         versions: [">=26.0.0"]
 
-  # The release npm CLI and the image pnpm CLI, each pinned by its package lock.
-  # Kept out of the groups above: a pnpm bump also has to move packageManager
-  # and the corepack hash pins, so it fails CI on its own until it does.
+  # The image and release workflow share one lock. A pnpm bump needs the
+  # packageManager and Corepack hashes updated together (tests/ci-policy.test.ts).
   - package-ecosystem: npm
-    directories: ["/tools/npm-cli", "/docker/pnpm-cli"]
+    directory: /docker/pnpm-cli
     schedule:
       interval: weekly
       day: monday
@@ -52,14 +51,7 @@ updates:
     cooldown:
       default-days: 3
     ignore:
-      # A pnpm bump has to move packageManager and the corepack hash pins in the
-      # same commit (tests/ci-policy.test.ts), which Dependabot cannot do, so it
-      # is bumped by hand. The npm CLI here still gets its updates.
       - dependency-name: "pnpm"
-      # The release npm CLI publishes the package. A new npm major is a release
-      # tooling change, not a routine update.
-      - dependency-name: "npm"
-        versions: [">=12.0.0"]
 
   - package-ecosystem: github-actions
     directory: /

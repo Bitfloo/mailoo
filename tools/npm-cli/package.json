@@ -1,8 +1,0 @@
-{
-  "name": "mailoo-npm-cli",
-  "private": true,
-  "packageManager": "npm@11.21.1",
-  "dependencies": {
-    "npm": "11.21.3"
-  }
-}
