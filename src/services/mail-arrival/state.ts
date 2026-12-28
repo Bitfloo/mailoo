@@ -5,6 +5,7 @@ import { preferRicherPlain, stripReplyChain } from '../../utils/email-body.js';
 export interface ArrivalEmail {
   account: string;
   mailbox: string;
+  uidValidity?: string;
   meta: EmailMeta;
 }
 

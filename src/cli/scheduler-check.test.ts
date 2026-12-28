@@ -14,6 +14,7 @@ import type { ScheduledEmail } from '../types/index.js';
 const xdgRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-cli-xdg-'));
 vi.stubEnv('XDG_CONFIG_HOME', path.join(xdgRoot, 'config'));
 vi.stubEnv('XDG_STATE_HOME', path.join(xdgRoot, 'state'));
+vi.stubEnv('XDG_DATA_HOME', path.join(xdgRoot, 'data'));
 
 const { CONFIG_FILE, SCHEDULED_DIR } = await import('../config/xdg.js');
 const { loadConfig } = await import('../config/loader.js');
@@ -69,6 +70,7 @@ describe('scheduler check command', () => {
     vi.stubEnv('MCP_EMAIL_ADDRESS', '');
     vi.stubEnv('MCP_EMAIL_IMAP_HOST', '');
     vi.stubEnv('MCP_EMAIL_SMTP_HOST', '');
+    vi.stubEnv('MCP_EMAIL_READ_ONLY', undefined);
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-cli-check-'));
     [smtp, imap, token] = await Promise.all([
       startFakeSmtp(),
@@ -84,13 +86,14 @@ describe('scheduler check command', () => {
 
   interface CheckOptions {
     auth?: 'password' | 'oauth2';
+    readOnly?: boolean;
     saveToSent?: boolean;
     rateLimit?: number;
     due?: number;
   }
 
   async function writeConfig(
-    { auth = 'password', saveToSent = false, rateLimit }: CheckOptions,
+    { auth = 'password', saveToSent = false, rateLimit, readOnly = false }: CheckOptions,
     configPath = path.join(root, 'config.toml'),
   ) {
     const credentials =
@@ -110,6 +113,7 @@ describe('scheduler check command', () => {
       configPath,
       [
         '[settings]',
+        `read_only = ${String(readOnly)}`,
         `save_to_sent = ${String(saveToSent)}`,
         ...(rateLimit === undefined ? [] : [`rate_limit = ${rateLimit}`]),
         '',
@@ -170,18 +174,33 @@ describe('scheduler check command', () => {
     expect(lines).toEqual(['✅ Sent 1 scheduled email(s)']);
   });
 
-  // `mailoo scheduler check` calls runCheck with no arguments, so its defaults are what users run.
-  it('should read the default config and print to the console when called with no arguments', async () => {
-    await writeDueEmails({}, { config: CONFIG_FILE, queue: SCHEDULED_DIR });
+  // cron and launchd run the command with its default config and queue.
+  async function checkDefaultQueue(options: CheckOptions) {
+    await writeDueEmails(options, { config: CONFIG_FILE, queue: SCHEDULED_DIR });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      await runCheck();
-      expect(log.mock.calls).toEqual([['✅ Sent 1 scheduled email(s)']]);
-    } finally {
+    onTestFinished(async () => {
       log.mockRestore();
       await fs.rm(path.dirname(CONFIG_FILE), { recursive: true, force: true });
       await fs.rm(SCHEDULED_DIR, { recursive: true, force: true });
-    }
+    });
+    await runCheck();
+    return log.mock.calls;
+  }
+
+  it('should read the default config and print to the console when called with no arguments', async () => {
+    expect(await checkDefaultQueue({})).toEqual([['✅ Sent 1 scheduled email(s)']]);
+  });
+
+  it('should leave due mail queued without contacting SMTP when read_only is set', async () => {
+    expect({
+      output: await checkDefaultQueue({ readOnly: true }),
+      auths: smtp.auths.length,
+      queue: await fs.readdir(SCHEDULED_DIR),
+    }).toEqual({
+      output: [['Read-only mode. Scheduled emails remain queued.']],
+      auths: 0,
+      queue: [`${DUE_IDS[0]}.json`],
+    });
   });
 
   it('should print an email that is still sending and one that was sent when the list command runs', async () => {

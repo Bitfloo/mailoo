@@ -7,13 +7,14 @@ import {
   createMockImapClient,
   downloadReturnsPartName,
   fetchOneByUid,
+  fetchUidRows,
 } from '../test-support/imap-client-fake.js';
 import lockCallsByOwner from '../test-support/lock-sites.js';
 import ImapService from './imap.service.js';
 import { MAILBOX_LOCK_TIMEOUT_MS } from './mailbox-lock.js';
 
 type Client = ReturnType<typeof createMockImapClient>;
-type Command = Exclude<keyof Client, 'usable' | 'namespace' | '_releaseFn'>;
+type Command = Exclude<keyof Client, 'capabilities' | 'usable' | 'namespace' | '_releaseFn'>;
 
 /** One lockMailbox call site in imap.service.ts, reached with mailbox 'Archive'. */
 interface LockSite {
@@ -137,17 +138,10 @@ const SITES: Record<string, LockSite> = {
     fails: 'fetchOne',
     readOnly: true,
   },
-  peekText: {
-    method: 'peekText',
-    call: async (svc) => svc.peekText('test', '9', 'Archive'),
-    serve: (c) => c.fetchOne.mockResolvedValue({ uid: 9, bodyStructure: plainBody }),
-    fails: 'fetchOne',
-    readOnly: true,
-  },
-  peekAttachments: {
-    method: 'peekAttachments',
-    call: async (svc) => svc.peekAttachments('test', '9', 'Archive'),
-    serve: (c) => c.fetchOne.mockResolvedValue({ uid: 9, bodyStructure: plainBody }),
+  getArrivalData: {
+    method: 'getArrivalData',
+    call: async (svc) => svc.getArrivalData('test', '9', 'Archive', { includeBody: true }),
+    serve: (c) => c.fetchOne.mockResolvedValue({ uid: 9, headers, bodyStructure: plainBody }),
     fails: 'fetchOne',
     readOnly: true,
   },
@@ -210,6 +204,7 @@ describe('ImapService', () => {
 
   beforeEach(() => {
     client = createMockImapClient();
+    client.fetchAll.mockImplementation(fetchUidRows(3, 5, 9, 42));
     connections = createMockConnectionManager(client);
     service = new ImapService(connections);
   });

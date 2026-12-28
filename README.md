@@ -606,7 +606,7 @@ Sent copies, IMAP4rev2, Sieve host/port, and `read_only` env vars:
 
 ### Email Scheduling
 
-The scheduler enables future email delivery with a layered architecture:
+[Read-only mode](docs/configuration.md#settingsread_only) pauses scheduled delivery and leaves queued mail in place. To pause the daemon too, check the configuration and environment used by cron or launchd.
 
 1. **MCP auto-check** — Processes the queue on server startup, before the watcher connects, and every 60 seconds while the MCP server is running. With several `stdio` servers, only the one that runs the watcher and hooks checks. A check still running when the next one is due is skipped, and failed sends are logged to the connected MCP client at `warning`
 2. **CLI** — `npx -y @bitfloo/mailoo@latest scheduler check` for manual or cron-based processing. It sends with the same account settings as the server, including OAuth2 and `save_to_sent`, and closes its IMAP/SMTP connections before it exits
@@ -637,7 +637,9 @@ npx -y @bitfloo/mailoo@latest scheduler check
 npx -y @bitfloo/mailoo@latest scheduler uninstall
 ```
 
-Scheduled emails are JSON files in `~/.local/state/mailoo/scheduled/`. Before sending, a check claims the entry with a lock file next to it and keeps that claim fresh while SMTP runs, so the in-process timer, `mailoo scheduler check` and other server processes do not send it twice. If the process dies after the server accepted a message but before it was recorded as sent, the entry can be sent again after the claim goes stale (at least once, not exactly once). Every attempt for one entry carries the same Message-ID, `<schedule id@account domain>`, so a receiving server or client can drop the second copy. Once SMTP has accepted a message, a failure to update the queue file is reported, and the entry is not sent again as long as either the sent record or the move into `sent/` succeeded. If both failed, the next check sends it again unless it has used all its attempts, then it is marked `failed`. Each entry tracks its attempts (at most 3) and the last error; `list_scheduled` returns both, and `scheduler list` shows the error of a failed entry. An entry the rate limit holds back stays pending for the next check and does not use an attempt.
+Mailoo stores the queue in `~/.local/state/mailoo/scheduled/`. A check claims one entry and keeps its lock fresh through SMTP delivery. When a worker dies before starting a pending send, another worker can claim it after the lock expires. A record still marked `sending` may already have reached the server. The next worker marks it `failed` with “Delivery unknown” and stops automatic retries. Check Sent and confirm delivery before rescheduling. A missing Sent copy alone cannot rule out delivery.
+
+Every attempt uses the same Message-ID, `<schedule id@account domain>`. Each entry tracks its attempts (at most 3) and the most recent SMTP error. A rate-limited entry stays pending without using an attempt. After SMTP acceptance, Mailoo reports queue update errors and tries to preserve either a sent record or a move into `sent/`. If both writes fail, the same interruption rule applies. `list_scheduled` reports attempts and the last error. `scheduler list` shows errors on failed entries.
 
 ### Real-time Watcher & AI Hooks
 
@@ -656,6 +658,7 @@ folders = ["INBOX"]
 idle_timeout = 1740     # 29 minutes (IMAP spec max is 30)
 
 [settings.hooks]
+# accounts = ["work"]  # Optional. Omit for all accounts or use [] to disable arrival hooks.
 on_new_email = "triage" # "triage" | "notify" | "none"
 preset = "inbox-zero"   # "inbox-zero" | "gtd" | "priority-focus" | "notification-only" | "custom"
 auto_label = true       # apply AI-suggested labels
@@ -685,8 +688,16 @@ match = { from = "ceo@example.com|cto@example.test" }
 actions = { flag = true, labels = ["VIP"] }
 ```
 
-Batches run one at a time. At most 500 new emails wait for the next batch; more
-are skipped with a warning in the log and stay in the mailbox unchanged.
+Batches run one at a time. At most 500 new emails wait for the next batch.
+When the queue fills, the watcher resumes from the first deferred UID as space
+opens. The cursor survives a reconnect within the running process. A fresh
+start or a change of UIDVALIDITY starts at the current end of the folder.
+
+Use `settings.hooks.accounts` to assign arrival automation to selected account names.
+The process variable `MCP_EMAIL_HOOK_ACCOUNTS` overrides this list even with TOML accounts.
+Excluded accounts skip rules, sampling, System One, alerts and calendar actions.
+Explicit MCP calls are unaffected. Choose one automatic mail sorter per account
+across applications to avoid competing moves.
 
 #### Presets
 
@@ -833,7 +844,12 @@ Not sent: To, Cc, and Bcc addresses, `Message-ID`, other raw headers, attachment
 
 Mailoo remembers the last 5000 messages it classified and does not send them again. A message that reaches two of your accounts is classified once in each. A message whose request, or whose header read, failed is not remembered, so the next notice of it tries again.
 
-`auto_move` and `auto_flag` are separate poles and default false. Filing destinations come from `folders[].path` (validated against IMAP LIST), not a live listing of every mailbox.
+For each filing the audit log records flag and move outcomes separately. An incomplete
+filing is logged as an error. Repeated notices within the in-memory history return
+the incomplete result without repeating an uncertain move. Check both folders before
+acting again, since a server may have copied the message before reporting failure.
+
+`auto_move` and `auto_flag` are independent and default to false. Filing destinations come from `folders[].path` (validated against IMAP LIST), not a live listing of every mailbox.
 
 ```toml
 [settings.system_one]
@@ -924,8 +940,8 @@ Paths follow the XDG defaults in `src/config/xdg.ts` unless `XDG_CONFIG_HOME`, `
 |---|---|---|
 | `$XDG_CONFIG_HOME/mailoo/config.toml` (mode `0600`) | Accounts and settings, including passwords and OAuth secrets | `src/config/loader.ts`; `configure_alerts` with `save` through `src/services/alerts-config.ts` |
 | `$XDG_DATA_HOME/mailoo/audit.log` | Append-only audit lines. File and directory modes: [SECURITY.md](SECURITY.md#security-considerations) | `src/safety/audit.ts` |
-| `$XDG_STATE_HOME/mailoo/` (mode `0700`) | The directory for the state files below. Whatever creates it (the writer lease, the scheduler, calendar state, the install count) gives it mode `0700`, and every `stdio` and `http` server start, read-only included, and every scheduler check (`mailoo scheduler check` from cron), sets an existing one to `0700` when group or others have access. A read-only start does not create it, except when the install count is switched on, which writes its marker there. Only this directory is changed: a parent that already existed keeps its mode, and a symlinked directory is left as it is | `src/utils/private-dir.ts`, `src/config/state-dir.ts` |
-| `$XDG_STATE_HOME/mailoo/scheduled/` and `scheduled/sent/` | Scheduled-send JSON records (mode `0600`), replaced through a temp file and rename, in directories created owner-only. A check or a new schedule refuses a queue directory that is a symlink or belongs to another user | `src/services/scheduler.service.ts` |
+| `$XDG_STATE_HOME/mailoo/` (mode `0700`) | The directory for the state files below. Whatever creates it (the writer lease, the scheduler, calendar state, the install count) gives it mode `0700`, and every `stdio` and `http` server start, read-only included, and every writable scheduler check (`mailoo scheduler check` from cron), sets an existing one to `0700` when group or others have access. A read-only start does not create it, except when the install count is switched on, which writes its marker there. Only this directory is changed: a parent that already existed keeps its mode, and a symlinked directory is left as it is | `src/utils/private-dir.ts`, `src/config/state-dir.ts` |
+| `$XDG_STATE_HOME/mailoo/scheduled/` and `scheduled/sent/` | Scheduled-send JSON records (mode `0600`), replaced through a temp file and rename, in directories created owner-only. See [queue checks and platform limits](SECURITY.md#security-considerations) | `src/services/scheduler.service.ts` |
 | `$XDG_DATA_HOME/mailoo/calendar-attachments/` (mode `0700`, files `0600`) | Attachment files saved for a calendar event. The directory is created, or an existing one set to `0700`, before a per-message folder is written. A per-message folder that is a symlink or belongs to another user is refused, and each file is written without following a symlink | `src/services/imap.service.ts` |
 | `$XDG_STATE_HOME/mailoo/mailbox-writers.lock` (mode `0600`) | Which `stdio` server runs hooks, the watcher and the scheduler. The holder refreshes it and deletes it on shutdown; timings in [configuration](docs/configuration.md#one-mailbox-writer-per-machine) | `src/safety/writer-lease.ts` |
 | `$XDG_STATE_HOME/mailoo/install-count` (mode `0600`) | The digit `1`, written before the install count request and kept whatever the answer. No identity. Absent until an opted-in server first tries to count | `src/services/install-count.ts` |
@@ -951,6 +967,7 @@ Single-account setup reads `MCP_EMAIL_*` (`src/config/loader.ts`). The HTTP list
 | `MCP_EMAIL_OAUTH2_PROVIDER`, `MCP_EMAIL_OAUTH2_CLIENT_ID`, `MCP_EMAIL_OAUTH2_CLIENT_SECRET`, `MCP_EMAIL_OAUTH2_REFRESH_TOKEN` | OAuth2 |
 | `MCP_EMAIL_RATE_LIMIT`, `MCP_EMAIL_READ_ONLY`, `MCP_EMAIL_TOOLSET`, `MCP_EMAIL_DEFAULT_ACCOUNT`, `MCP_EMAIL_SAVE_TO_SENT` | Settings |
 | `MCP_EMAIL_WATCHER_ENABLED`, `MCP_EMAIL_WATCHER_FOLDERS`, `MCP_EMAIL_WATCHER_IDLE_TIMEOUT` | IDLE watcher |
+| `MCP_EMAIL_HOOK_ACCOUNTS` | Comma-separated account names for arrival hooks. An empty value disables hooks for every account. |
 | `MCP_EMAIL_HOOK_ON_NEW_EMAIL`, `MCP_EMAIL_HOOK_PRESET`, `MCP_EMAIL_HOOK_AUTO_LABEL`, `MCP_EMAIL_HOOK_AUTO_FLAG`, `MCP_EMAIL_HOOK_BATCH_DELAY`, `MCP_EMAIL_HOOK_CUSTOM_INSTRUCTIONS` | Hooks |
 | `MCP_EMAIL_ALERT_DESKTOP`, `MCP_EMAIL_ALERT_SOUND`, `MCP_EMAIL_ALERT_URGENCY_THRESHOLD`, `MCP_EMAIL_ALERT_WEBHOOK_URL`, `MCP_EMAIL_ALERT_WEBHOOK_ALLOW_PRIVATE` | Alerts |
 | `MCP_EMAIL_HOOK_AUTO_CALENDAR`, `MCP_EMAIL_HOOK_CALENDAR_NAME`, `MCP_EMAIL_HOOK_CALENDAR_ALARM_MINUTES`, `MCP_EMAIL_HOOK_CALENDAR_CONFIRM` | Automatic calendar |

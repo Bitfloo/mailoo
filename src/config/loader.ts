@@ -2,7 +2,7 @@
  * Configuration loader.
  *
  * A complete environment account takes precedence over TOML.
- * Read-only, toolset and default-account settings also override TOML per process.
+ * Read-only, toolset, default account and hook scope also override TOML per process.
  */
 
 import type { Stats } from 'node:fs';
@@ -352,6 +352,35 @@ function normalizeSystemOne(
   };
 }
 
+function normalizeHooks(raw: RawAppConfig['settings']['hooks']): AppConfig['settings']['hooks'] {
+  return {
+    accounts:
+      process.env.MCP_EMAIL_HOOK_ACCOUNTS?.split(',')
+        .map((name) => name.trim())
+        .filter(Boolean) ?? raw.accounts,
+    onNewEmail: raw.on_new_email,
+    preset: raw.preset,
+    autoLabel: raw.auto_label,
+    autoFlag: raw.auto_flag,
+    batchDelay: raw.batch_delay,
+    customInstructions: raw.custom_instructions,
+    systemPrompt: raw.system_prompt,
+    rules: raw.rules.map(normalizeHookRule),
+    alerts: {
+      desktop: raw.alerts.desktop,
+      sound: raw.alerts.sound,
+      urgencyThreshold: raw.alerts.urgency_threshold,
+      webhookUrl: raw.alerts.webhook_url,
+      webhookEvents: raw.alerts.webhook_events,
+      allowPrivateWebhooks: raw.alerts.allow_private_webhooks,
+    },
+    autoCalendar: raw.auto_calendar,
+    calendarName: raw.calendar_name,
+    calendarAlarmMinutes: raw.calendar_alarm_minutes,
+    calendarConfirm: raw.calendar_confirm,
+  };
+}
+
 function normalizeConfig(raw: RawAppConfig): AppConfig {
   const envToolset = process.env.MCP_EMAIL_TOOLSET?.trim();
   const envDefaultAccount = process.env.MCP_EMAIL_DEFAULT_ACCOUNT?.trim();
@@ -376,28 +405,7 @@ function normalizeConfig(raw: RawAppConfig): AppConfig {
         idleTimeout: raw.settings.watcher.idle_timeout,
       },
       systemOne: normalizeSystemOne(raw.settings.system_one),
-      hooks: {
-        onNewEmail: raw.settings.hooks.on_new_email,
-        preset: raw.settings.hooks.preset,
-        autoLabel: raw.settings.hooks.auto_label,
-        autoFlag: raw.settings.hooks.auto_flag,
-        batchDelay: raw.settings.hooks.batch_delay,
-        customInstructions: raw.settings.hooks.custom_instructions,
-        systemPrompt: raw.settings.hooks.system_prompt,
-        rules: raw.settings.hooks.rules.map(normalizeHookRule),
-        alerts: {
-          desktop: raw.settings.hooks.alerts.desktop,
-          sound: raw.settings.hooks.alerts.sound,
-          urgencyThreshold: raw.settings.hooks.alerts.urgency_threshold,
-          webhookUrl: raw.settings.hooks.alerts.webhook_url,
-          webhookEvents: raw.settings.hooks.alerts.webhook_events,
-          allowPrivateWebhooks: raw.settings.hooks.alerts.allow_private_webhooks,
-        },
-        autoCalendar: raw.settings.hooks.auto_calendar,
-        calendarName: raw.settings.hooks.calendar_name,
-        calendarAlarmMinutes: raw.settings.hooks.calendar_alarm_minutes,
-        calendarConfirm: raw.settings.hooks.calendar_confirm,
-      },
+      hooks: normalizeHooks(raw.settings.hooks),
     },
     accounts: raw.accounts.map(normalizeAccount),
   };
@@ -555,6 +563,7 @@ save_to_sent = true  # IMAP APPEND to \\Sent after SMTP send (set false for Gmai
 # idle_timeout = 1740    # seconds (29 min, IMAP max is 30)
 
 # [settings.hooks]
+# accounts = ["work"]  # Omit for all accounts. An empty list turns off all arrival hooks.
 # on_new_email = "notify"  # "triage" (AI) | "notify" (log) | "none"
 # preset = "priority-focus" # "inbox-zero" | "gtd" | "priority-focus" | "notification-only" | "custom"
 # auto_label = false       # auto-apply AI-suggested labels

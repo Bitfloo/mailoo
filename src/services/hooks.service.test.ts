@@ -1,7 +1,14 @@
 import { mcpLog } from '../logging.js';
 import type { MockImap } from '../test-support/hooks-harness.js';
-import { flushHooks, hooksConfig, meta, mockImap } from '../test-support/hooks-harness.js';
+import {
+  flushHooks,
+  hooksConfig,
+  meta,
+  mockImap,
+  recorder,
+} from '../test-support/hooks-harness.js';
 import type { HookRule } from '../types/index.js';
+import eventBus from './event-bus.js';
 import HooksService from './hooks.service.js';
 import type ImapService from './imap.service.js';
 import type { MailArrival } from './mail-arrival/index.js';
@@ -26,7 +33,51 @@ describe('HooksService IMAP apply', () => {
     vi.useRealTimers();
   });
 
-  it('calls setFlags(account, emailId, mailbox, action) at flag and markRead sites', async () => {
+  it.each([{ accounts: [] }, { accounts: ['work'] }])(
+    'should limit automatic actions to $accounts',
+    async ({ accounts }) => {
+      const imap = mockImap();
+      const seen: string[] = [];
+      const alert = vi.spyOn(NotifierService.prototype, 'alert').mockResolvedValue(undefined);
+      hooks = new HooksService(
+        hooksConfig({
+          accounts,
+          rules: [
+            { name: 'Invoices', match: { subject: 'Invoice' }, actions: { moveTo: 'Receipts' } },
+          ],
+        }),
+        imap as unknown as ImapService,
+        recorder(seen),
+      );
+      hooks.start({} as never, {});
+      for (const account of ['personal', 'work']) {
+        eventBus.emit('email:new', {
+          account,
+          mailbox: 'INBOX',
+          emails: [meta({ subject: 'Invoice' }), meta({ id: account })],
+        });
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect({
+        classified: seen,
+        moved: imap.moveEmail.mock.calls.map(([account]) => account),
+        alerted: alert.mock.calls.map(([payload]) => payload.account),
+      }).toEqual({ classified: accounts, moved: accounts, alerted: [...accounts, ...accounts] });
+    },
+  );
+
+  it('should not send excluded accounts to sampling', async () => {
+    const createMessage = vi.fn();
+    hooks = new HooksService(
+      hooksConfig({ onNewEmail: 'triage', accounts: [] }),
+      mockImap() as unknown as ImapService,
+    );
+    hooks.start({ createMessage } as never, { sampling: true });
+    await flushHooks([meta()]);
+    expect(createMessage.mock.calls).toEqual([]);
+  });
+
+  it('should guard both static flag changes with the watched UIDVALIDITY', async () => {
     const imap = mockImap();
     hooks = new HooksService(
       hooksConfig({
@@ -44,12 +95,13 @@ describe('HooksService IMAP apply', () => {
 
     await flushHooks([meta()]);
 
-    expect(imap.setFlags).toHaveBeenCalledWith('personal', '10', 'INBOX', 'flag');
-    expect(imap.setFlags).toHaveBeenCalledWith('personal', '10', 'INBOX', 'read');
-    expect(imap.setFlags).not.toHaveBeenCalledWith('personal', 'INBOX', '10', expect.anything());
+    expect(imap.setFlags.mock.calls).toEqual([
+      ['personal', '10', 'INBOX', 'flag', '7'],
+      ['personal', '10', 'INBOX', 'read', '7'],
+    ]);
   });
 
-  it('STOREs flag then MOVEs on static move_to', async () => {
+  it('should guard the flag and subsequent move with the watched UIDVALIDITY', async () => {
     const imap = mockImap();
     hooks = new HooksService(
       hooksConfig({
@@ -67,14 +119,14 @@ describe('HooksService IMAP apply', () => {
 
     await flushHooks([meta({ from: { address: 'billing@example.com' } })]);
 
-    expect(imap.setFlags).toHaveBeenCalledWith('personal', '10', 'INBOX', 'flag');
-    expect(imap.moveEmail).toHaveBeenCalledWith('personal', '10', 'INBOX', 'Receipts');
+    expect(imap.setFlags).toHaveBeenCalledWith('personal', '10', 'INBOX', 'flag', '7');
+    expect(imap.moveEmail).toHaveBeenCalledWith('personal', '10', 'INBOX', 'Receipts', '7');
     expect(imap.setFlags.mock.invocationCallOrder[0]).toBeLessThan(
       imap.moveEmail.mock.invocationCallOrder[0],
     );
   });
 
-  it('calls setFlags(account, emailId, mailbox, flag) from the triage site', async () => {
+  it('should guard sampled flag changes with the watched UIDVALIDITY', async () => {
     const imap = mockImap();
     const createMessage = vi.fn().mockResolvedValue({
       model: 'fast',
@@ -90,9 +142,7 @@ describe('HooksService IMAP apply', () => {
 
     await flushHooks([meta()]);
 
-    expect(createMessage).toHaveBeenCalled();
-    expect(imap.setFlags).toHaveBeenCalledWith('personal', '10', 'INBOX', 'flag');
-    expect(imap.setFlags).not.toHaveBeenCalledWith('personal', 'INBOX', '10', expect.anything());
+    expect(imap.setFlags.mock.calls).toEqual([['personal', '10', 'INBOX', 'flag', '7']]);
   });
 
   it('XORs MailArrival.handle against triageBatch createMessage', async () => {
@@ -112,23 +162,6 @@ describe('HooksService IMAP apply', () => {
 
     expect(handle).toHaveBeenCalledOnce();
     expect(createMessage).not.toHaveBeenCalled();
-  });
-
-  it('logs flushBatch rejection instead of swallowing it', async () => {
-    const imap = mockImap();
-    vi.spyOn(NotifierService.prototype, 'alert').mockRejectedValue(new Error('alert down'));
-    hooks = new HooksService(hooksConfig(), imap as unknown as ImapService, {
-      mailArrival: { handle: async () => ({ kind: 'noop' }) } as unknown as MailArrival,
-    });
-    hooks.start({} as never, { sampling: false });
-
-    await flushHooks([meta()]);
-
-    expect(mcpLog).toHaveBeenCalledWith(
-      'warning',
-      'hooks',
-      expect.stringContaining('flushBatch failed'),
-    );
   });
 });
 
@@ -168,7 +201,7 @@ describe('HooksService static rule actions', () => {
       { name: 'first', match: fromAlice, actions: { labels: ['First'] } },
       { name: 'second', match: { from: '*@example.com' }, actions: { labels: ['Second'] } },
     ]);
-    expect(imap.addLabel.mock.calls).toEqual([['personal', '10', 'INBOX', 'First']]);
+    expect(imap.addLabel.mock.calls).toEqual([['personal', '10', 'INBOX', 'First', '7']]);
   });
 
   it('should apply every label of a rule', async () => {
@@ -176,8 +209,8 @@ describe('HooksService static rule actions', () => {
       { name: 'tags', match: fromAlice, actions: { labels: ['Board', 'Q4'] } },
     ]);
     expect(imap.addLabel.mock.calls).toEqual([
-      ['personal', '10', 'INBOX', 'Board'],
-      ['personal', '10', 'INBOX', 'Q4'],
+      ['personal', '10', 'INBOX', 'Board', '7'],
+      ['personal', '10', 'INBOX', 'Q4', '7'],
     ]);
   });
 
@@ -203,7 +236,7 @@ describe('HooksService static rule actions', () => {
       [{ name: 'r', match: fromAlice, actions: { flag: true, moveTo: 'Done' } }],
       imap,
     );
-    expect(imap.moveEmail.mock.calls).toEqual([['personal', '10', 'INBOX', 'Done']]);
+    expect(imap.moveEmail.mock.calls).toEqual([['personal', '10', 'INBOX', 'Done', '7']]);
   });
 });
 

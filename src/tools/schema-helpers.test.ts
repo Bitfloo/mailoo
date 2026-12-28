@@ -1,8 +1,6 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-
+import { bulkUidSet } from '../safety/validation.js';
 import createServer from '../server.js';
+import callTool from '../test-support/call-tool.js';
 import { applyBodyFormatWithDefaultCap, DEFAULT_BODY_MAX_LENGTH } from '../utils/email-body.js';
 import registerBulkTools from './bulk.tool.js';
 import registerDraftTools from './drafts.tool.js';
@@ -10,7 +8,6 @@ import registerEmailsTools from './emails.tool.js';
 import registerFolderTools from './folders.tool.js';
 import registerManageTools from './manage.tool.js';
 import {
-  normalizeNumericIds,
   normalizeStringIds,
   resolveDraftId,
   resolveEmailId,
@@ -30,27 +27,6 @@ afterAll(async () => {
   await auditHome.restore();
 });
 
-interface ToolResponse {
-  isError?: boolean;
-  content: { type: string; text?: string }[];
-  structuredContent?: { ok: boolean; summary: string; dryRun?: boolean };
-}
-
-async function callTool(
-  server: McpServer,
-  name: string,
-  args: Record<string, unknown>,
-): Promise<ToolResponse> {
-  const client = new Client({ name: 'mailoo-schema-helpers-test', version: '0.0.0' });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
-  try {
-    return (await client.callTool({ name, arguments: args })) as unknown as ToolResponse;
-  } finally {
-    await Promise.allSettled([client.close(), server.close()]);
-  }
-}
-
 describe('schema-helpers parameter normalization', () => {
   it('resolves emailId from emailId, id, or email_id as string or number', () => {
     expect(resolveEmailId({ emailId: '42' })).toBe('42');
@@ -64,8 +40,8 @@ describe('schema-helpers parameter normalization', () => {
 
   it('normalizes string and numeric ID arrays', () => {
     expect(normalizeStringIds([42, '43'])).toEqual(['42', '43']);
-    expect(normalizeNumericIds(['42', 43])).toEqual([42, 43]);
-    expect(() => normalizeNumericIds(['abc'])).toThrow(/Invalid email ID/);
+    expect(bulkUidSet(['42', 43, '42'])).toEqual([42, 43]);
+    expect(() => bulkUidSet(['abc'])).toThrow(/Invalid email ID/);
   });
 
   it('resolves draft ID from id, emailId, or email_id as number or numeric string', () => {

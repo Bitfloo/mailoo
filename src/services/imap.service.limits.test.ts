@@ -63,7 +63,11 @@ describe('ImapService part ceilings', () => {
 
   const textReaders = [
     ['getEmail', async (svc: ImapService) => (await svc.getEmail('test', '10')).bodyText],
-    ['peekText', async (svc: ImapService) => svc.peekText('test', '10')],
+    [
+      'getArrivalData',
+      async (svc: ImapService) =>
+        (await svc.getArrivalData('test', '10', 'INBOX', { includeBody: true })).bodyText,
+    ],
   ] as const;
 
   describe('text parts', () => {

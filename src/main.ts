@@ -172,7 +172,7 @@ async function runServer(): Promise<void> {
           config: config.settings.systemOne,
           imap: imapService,
           apiKey: process.env.TYPESAFE_API_KEY,
-          accounts: config.accounts,
+          accounts: config.accounts.filter((account) => hooksService.accepts(account.name)),
           moveToPaths: config.settings.hooks.rules
             .map((rule) => rule.actions.moveTo)
             .filter((path): path is string => Boolean(path)),

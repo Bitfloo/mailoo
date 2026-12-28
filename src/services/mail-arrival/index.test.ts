@@ -53,7 +53,7 @@ describe('MailArrival.tryCreate', () => {
     });
     expect(result).toBeNull();
     expect(TypeSafeClientMock).not.toHaveBeenCalled();
-    expect(imap.listMailboxes).not.toHaveBeenCalled();
+    expect(imap.listMailboxPaths).not.toHaveBeenCalled();
   });
 
   it('should return null when apiKey is blank', async () => {
@@ -97,9 +97,9 @@ describe('MailArrival.tryCreate', () => {
     expect(TypeSafeClientMock.mock.calls).toEqual([[{ apiKey: 'test-key', logLevel: 'error' }]]);
   });
 
-  it('should still return an instance when listMailboxes rejects', async () => {
+  it('should still return an instance when listMailboxPaths rejects', async () => {
     const imap = mockImap();
-    imap.listMailboxes.mockRejectedValue(new Error('LIST failed'));
+    imap.listMailboxPaths.mockRejectedValue(new Error('LIST failed'));
     const result = await MailArrival.tryCreate({
       config: systemOneConfig(),
       imap: imap as unknown as ImapService,
@@ -171,11 +171,9 @@ describe('MailArrival.handle question map', () => {
       username: 'work@example.com',
     };
     const imap = mockImap();
-    const inbox = { name: 'INBOX', path: 'INBOX', totalMessages: 0, unseenMessages: 0 };
-    const receipts = { name: 'Receipts', path: 'Receipts', totalMessages: 0, unseenMessages: 0 };
-    imap.listMailboxes.mockImplementation(async (name: string) => {
-      if (name === 'work') return [inbox];
-      return [inbox, receipts];
+    imap.listMailboxPaths.mockImplementation(async (name: string) => {
+      if (name === 'work') return ['INBOX'];
+      return ['INBOX', 'Receipts'];
     });
     const arrival = await MailArrival.tryCreate({
       config: systemOneConfig(),

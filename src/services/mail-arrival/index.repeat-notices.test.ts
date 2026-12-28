@@ -90,7 +90,7 @@ describe('MailArrival.handle repeat notices', () => {
 
   it('should classify a message again after its sender checks could not be read', async () => {
     const imap = mockImap();
-    imap.getEmailSecurity.mockRejectedValueOnce(new Error('Connection not available'));
+    imap.getArrivalData.mockRejectedValueOnce(new Error('Connection not available'));
     const arrival = await createArrival(imap);
     await arrival.handle(arrivalEmail('10'));
     expect(await arrival.handle(arrivalEmail('10'))).toEqual(filedAsReceipt);
@@ -139,6 +139,13 @@ describe('MailArrival.handle repeat notices', () => {
       }),
     ];
     expect(actions).toEqual([filedAsReceipt, filedAsReceipt, filedAsReceipt]);
+  });
+
+  it('should classify a reused UID without a Message-ID after the mailbox is rebuilt', async () => {
+    const arrival = await createArrival(mockImap());
+    const email = withoutMessageId(arrivalEmail('10'));
+    await arrival.handle({ ...email, uidValidity: '1' });
+    expect(await arrival.handle({ ...email, uidValidity: '2' })).toEqual(filedAsReceipt);
   });
 
   // Mail sent to two of the user's addresses is two arrivals, one in each account.

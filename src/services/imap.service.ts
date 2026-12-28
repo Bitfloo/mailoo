@@ -10,6 +10,7 @@ import type { IConnectionManager } from '../connections/types.js';
 import { sanitizeAttachmentFilename } from '../safety/local-paths.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import {
+  bulkUidSet,
   parseMessageUid,
   sanitizeMailboxName,
   sanitizeSearchQuery,
@@ -46,6 +47,12 @@ import toIsoDate from '../utils/iso-date.js';
 import compileRfc822 from '../utils/mail-compose.js';
 import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import ensurePrivateDir, { assertOwnDirectory, writePrivateFile } from '../utils/private-dir.js';
+import {
+  checkUidValidity,
+  fetchPresentUids,
+  requireMessage,
+  requireSelectiveRemoval,
+} from './imap-writes.js';
 import type { LabelStrategy } from './label-strategy.js';
 import { detectLabelStrategy } from './label-strategy.js';
 import type { SavedAttachment } from './local-calendar.service.js';
@@ -596,7 +603,6 @@ async function findThreadUids(client: ImapFlow, messageId: string, max: number):
 }
 /* eslint-enable no-await-in-loop, no-restricted-syntax */
 
-const DEFAULT_DATE_SORT_WINDOW = 250;
 const FALLBACK_SOURCE_MAX_BYTES = 65_536;
 export const FALLBACK_SOURCE_TRUNCATED_NOTE = `\n\n… (message source cut at ${FALLBACK_SOURCE_MAX_BYTES} bytes when downloaded)`;
 const PREVIEW_MAX_CHARS = 200;
@@ -758,39 +764,103 @@ async function fetchPreviews(
   return previews;
 }
 
-async function orderUidsByDate(
-  client: ImapFlow,
-  uids: number[],
-  maxWindow = DEFAULT_DATE_SORT_WINDOW,
-): Promise<number[]> {
-  if (uids.length === 0) return [];
-  const sortedAsc = [...uids].sort((a, b) => a - b);
-  const windowSize = Math.max(maxWindow, DEFAULT_DATE_SORT_WINDOW);
-  const tailUids = sortedAsc.length > windowSize ? sortedAsc.slice(-windowSize) : sortedAsc;
-  const olderUidsDesc =
-    sortedAsc.length > windowSize ? sortedAsc.slice(0, -windowSize).reverse() : [];
+// A 10-digit UID plus separator fits 500 times in a command smaller than 8 KiB.
+const INDEX_BATCH = 500;
+const INDEX_LIMIT = 100_000;
 
-  const seenInFetch = new Set<number>();
-  const dated: { uid: number; t: number }[] = [];
-  // eslint-disable-next-line no-restricted-syntax
-  for await (const msg of client.fetch(
-    tailUids.join(','),
-    { uid: true, envelope: true },
-    { uid: true },
-  )) {
-    const raw = msg as unknown as Record<string, unknown>;
-    const uid = raw.uid as number;
-    seenInFetch.add(uid);
-    const envelope = (raw.envelope ?? {}) as Record<string, unknown>;
-    const parsed = envelope.date ? new Date(envelope.date as string).getTime() : Number.NaN;
-    dated.push({
-      uid,
-      t: Number.isNaN(parsed) ? uid : parsed,
-    });
+interface MailIndex {
+  mailbox: string;
+  uidValidity: bigint;
+  dates: Map<number, number>;
+  attachments: Map<number, boolean>;
+  last?: { matches: number[]; filter?: boolean; ordered: number[] };
+}
+
+// A UID can be reused after a folder reset. Only immutable facts survive between
+// requests, scoped to the last selected mailbox on this account's connection.
+const indexes = new WeakMap<ImapFlow, MailIndex>();
+
+function mailIndex(client: ImapFlow, mailbox: string): MailIndex {
+  const uidValidity = client.mailbox ? client.mailbox.uidValidity : 0n;
+  const old = indexes.get(client);
+  if (old?.mailbox === mailbox && old.uidValidity === uidValidity) return old;
+  const index = {
+    mailbox,
+    uidValidity,
+    dates: new Map<number, number>(),
+    attachments: new Map<number, boolean>(),
+  };
+  indexes.delete(client);
+  return index;
+}
+
+async function fetchIndexMetadata(
+  client: ImapFlow,
+  { dates, attachments }: MailIndex,
+  missing: number[],
+  { withAttachments }: { withAttachments: boolean },
+): Promise<void> {
+  for (let start = 0; start < missing.length; start += INDEX_BATCH) {
+    const range = missing.slice(start, start + INDEX_BATCH).join(',');
+    // eslint-disable-next-line no-restricted-syntax, no-await-in-loop
+    for await (const row of client.fetch(
+      range,
+      { uid: true, envelope: true, ...(withAttachments ? { bodyStructure: true } : {}) },
+      { uid: true },
+    )) {
+      const date = row.envelope?.date;
+      const time = date ? new Date(date).getTime() : Number.NaN;
+      dates.set(row.uid, Number.isNaN(time) ? -Infinity : time);
+      if (withAttachments) attachments.set(row.uid, hasAttachments(row.bodyStructure));
+    }
   }
-  dated.sort((a, b) => b.t - a.t || b.uid - a.uid);
-  const missingTailDesc = tailUids.filter((u) => !seenInFetch.has(u)).reverse();
-  return [...dated.map((d) => d.uid), ...missingTailDesc, ...olderUidsDesc];
+}
+
+async function indexMatches(
+  client: ImapFlow,
+  index: MailIndex,
+  matches: number[],
+  filter?: boolean,
+) {
+  const { dates, attachments, last } = index;
+  if (
+    last &&
+    last.filter === filter &&
+    matches.length === last.matches.length &&
+    matches.every((uid, i) => uid === last.matches[i])
+  ) {
+    return { ordered: last.ordered, incomplete: false };
+  }
+
+  function needsMetadata(uid: number) {
+    return !dates.has(uid) || (filter !== undefined && !attachments.has(uid));
+  }
+  const missing = matches.filter(needsMetadata);
+  if (dates.size + missing.length > INDEX_LIMIT) {
+    // At capacity, a few arrivals would otherwise force a full refetch on the next page.
+    // Drop the saved order before eviction in case the following FETCH fails.
+    indexes.delete(client);
+    if (matches.length <= INDEX_LIMIT) {
+      const keep = new Set(matches);
+      dates.forEach((_, uid) => {
+        if (keep.has(uid)) return;
+        dates.delete(uid);
+        attachments.delete(uid);
+      });
+    }
+  }
+  // A larger date window on a later page can promote imported mail onto an
+  // earlier page. Rank all matches before slicing, including very old UIDs.
+  await fetchIndexMetadata(client, index, missing, { withAttachments: filter !== undefined });
+  const incomplete = missing.some(needsMetadata);
+  // IMAP SEARCH has no portable attachment criterion. Check BODYSTRUCTURE before paging.
+  const ordered = matches.filter((uid) => filter === undefined || attachments.get(uid) === filter);
+  const time = (uid: number) => dates.get(uid) ?? -Infinity;
+  ordered.sort((a, b) => time(b) - time(a) || b - a);
+  if (!incomplete && index.uidValidity && dates.size <= INDEX_LIMIT) {
+    indexes.set(client, { ...index, last: { matches, filter, ordered } });
+  }
+  return { ordered, incomplete };
 }
 
 function messageToEmailMeta(msg: Record<string, unknown>, preview?: string): EmailMeta {
@@ -835,6 +905,36 @@ async function fetchPage(client: ImapFlow, pageUids: number[]): Promise<EmailMet
     const raw = row as unknown as Record<string, unknown>;
     return messageToEmailMeta(raw, previews.get(row.uid));
   });
+}
+
+async function pageMatches(
+  client: ImapFlow,
+  mailbox: string,
+  search: Record<string, unknown>,
+  {
+    page = 1,
+    pageSize = 20,
+    hasAttachment,
+  }: { page?: number; pageSize?: number; hasAttachment?: boolean },
+): Promise<PaginatedResult<EmailMeta>> {
+  const { uids, truncated } = await searchUids(client, search);
+  const index = mailIndex(client, mailbox);
+  const { ordered, incomplete } = await indexMatches(client, index, uids, hasAttachment);
+  const start = (page - 1) * pageSize;
+  const ids = ordered.slice(start, start + pageSize);
+  const items = ids.length ? await fetchPage(client, ids) : [];
+  // UID FETCH can return rows in mailbox order. Preserve the tie-break and
+  // undated positions even when rendering supplies a fallback date.
+  const positions = new Map(ids.map((uid, rank) => [String(uid), rank]));
+  items.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity));
+  return {
+    items,
+    total: ordered.length,
+    page,
+    pageSize,
+    hasMore: start + pageSize < ordered.length,
+    truncated: truncated || incomplete || items.length !== ids.length,
+  };
 }
 
 async function messageToEmail(
@@ -939,9 +1039,34 @@ export function emlFilename(internalDate: Date | string | undefined, uid: string
   return sanitizeAttachmentFilename(`${day}_${uid}.eml`);
 }
 
-/** UID set for a bulk action. Each id must be one canonical UID, as for single-message tools. */
-function bulkUidSet(ids: number[]): string {
-  return ids.map((id) => parseMessageUid(String(id))).join(',');
+// UID commands may succeed even if some of the requested messages never
+// existed. Check membership under the mailbox lock and use COPYUID when sent.
+async function applyBulk(
+  client: ImapFlow,
+  ids: number[],
+  rejection: string,
+  write: (range: string) => Promise<boolean | { uidMap?: Map<number, number> | undefined }>,
+): Promise<BulkResult> {
+  const total = ids.length;
+  const errors: string[] = [];
+  let succeeded = 0;
+  try {
+    const present = await fetchPresentUids(client, ids);
+    const missing = ids.filter((id) => !present.has(id));
+    if (missing.length) errors.push(`UIDs missing before write: ${missing.join(',')}`);
+    const targets = ids.filter((id) => present.has(id));
+    if (targets.length) {
+      const result = await write(targets.join(','));
+      if (!result) throw new Error(rejection);
+      const mapped = typeof result === 'object' ? result.uidMap : undefined;
+      const unconfirmed = mapped ? targets.filter((id) => !mapped.has(id)) : [];
+      if (unconfirmed.length) errors.push(`Move unconfirmed for UIDs: ${unconfirmed.join(',')}`);
+      succeeded = targets.length - unconfirmed.length;
+    }
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+  }
+  return { total, succeeded, failed: total - succeeded, ...(errors.length ? { errors } : {}) };
 }
 
 function exportTooLarge(uid: string, size: number, maxSizeBytes: number): Error {
@@ -1005,6 +1130,11 @@ export default class ImapService {
   // Mailboxes
   // -------------------------------------------------------------------------
 
+  async listMailboxPaths(accountName: string): Promise<string[]> {
+    const client = await this.connections.getImapClient(accountName);
+    return (await client.list()).map((box) => box.path);
+  }
+
   async listMailboxes(accountName: string): Promise<Mailbox[]> {
     const client = await this.connections.getImapClient(accountName);
     const mailboxes = await client.list();
@@ -1064,8 +1194,6 @@ export default class ImapService {
   ): Promise<PaginatedResult<EmailMeta>> {
     const client = await this.connections.getImapClient(accountName);
     const mailbox = sanitizeMailboxName(options.mailbox ?? 'INBOX');
-    const page = options.page ?? 1;
-    const pageSize = options.pageSize ?? 20;
 
     const lock = await lockMailbox(client, mailbox);
     try {
@@ -1079,72 +1207,7 @@ export default class ImapService {
       if (options.flagged !== undefined) search.flagged = options.flagged;
       if (options.answered !== undefined) search.answered = options.answered;
 
-      // Search for matching UIDs
-      const { uids: foundUids, truncated } = await searchUids(client, search);
-      let uids = foundUids;
-
-      // Post-filter for hasAttachment (IMAP has no native attachment search)
-      if (options.hasAttachment !== undefined && uids.length > 0) {
-        const filteredUids: number[] = [];
-        // eslint-disable-next-line no-restricted-syntax
-        for await (const msg of client.fetch(
-          uids.join(','),
-          { uid: true, bodyStructure: true },
-          { uid: true },
-        )) {
-          const raw = msg as unknown as Record<string, unknown>;
-          if (options.hasAttachment === hasAttachments(raw.bodyStructure)) {
-            filteredUids.push(raw.uid as number);
-          }
-        }
-        uids = filteredUids;
-      }
-
-      if (uids.length === 0) {
-        return {
-          items: [],
-          total: 0,
-          page,
-          pageSize,
-          hasMore: false,
-          truncated,
-        };
-      }
-
-      // Sort by date (newest first), then paginate — UID order is not date order
-      uids = await orderUidsByDate(
-        client,
-        uids,
-        Math.max(page * pageSize * 3, DEFAULT_DATE_SORT_WINDOW),
-      );
-      const total = uids.length;
-      const start = (page - 1) * pageSize;
-      const pageUids = uids.slice(start, start + pageSize);
-
-      if (pageUids.length === 0) {
-        return {
-          items: [],
-          total,
-          page,
-          pageSize,
-          hasMore: false,
-          truncated,
-        };
-      }
-
-      const items = await fetchPage(client, pageUids);
-
-      // Sort by date descending
-      items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-      return {
-        items,
-        total,
-        page,
-        pageSize,
-        hasMore: start + pageSize < total,
-        truncated,
-      };
+      return await pageMatches(client, mailbox, search, options);
     } finally {
       lock.release();
     }
@@ -1299,8 +1362,6 @@ export default class ImapService {
   ): Promise<PaginatedResult<EmailMeta>> {
     const client = await this.connections.getImapClient(accountName);
     const mailbox = sanitizeMailboxName(options.mailbox ?? 'INBOX');
-    const page = options.page ?? 1;
-    const pageSize = options.pageSize ?? 20;
     const sanitizedQuery = query ? sanitizeSearchQuery(query) : '';
 
     const lock = await lockMailbox(client, mailbox);
@@ -1338,73 +1399,7 @@ export default class ImapService {
       const searchCriteria =
         andConditions.length === 1 ? baseCriteria : Object.assign({}, ...andConditions);
 
-      const { uids: foundUids, truncated } = await searchUids(client, searchCriteria);
-      let uids = foundUids;
-
-      // Post-filter for has_attachment if requested (IMAP doesn't have native support)
-      if (options.hasAttachment !== undefined && uids.length > 0) {
-        const filteredUids: number[] = [];
-        const checkRange = uids.join(',');
-
-        // eslint-disable-next-line no-restricted-syntax
-        for await (const msg of client.fetch(
-          checkRange,
-          { uid: true, bodyStructure: true },
-          { uid: true },
-        )) {
-          const raw = msg as unknown as Record<string, unknown>;
-          const msgHasAtt = hasAttachments(raw.bodyStructure);
-          if (options.hasAttachment === msgHasAtt) {
-            filteredUids.push(raw.uid as number);
-          }
-        }
-
-        uids = filteredUids;
-      }
-
-      if (uids.length === 0) {
-        return {
-          items: [],
-          total: 0,
-          page,
-          pageSize,
-          hasMore: false,
-          truncated,
-        };
-      }
-
-      uids = await orderUidsByDate(
-        client,
-        uids,
-        Math.max(page * pageSize * 3, DEFAULT_DATE_SORT_WINDOW),
-      );
-      const total = uids.length;
-      const start = (page - 1) * pageSize;
-      const pageUids = uids.slice(start, start + pageSize);
-
-      if (pageUids.length === 0) {
-        return {
-          items: [],
-          total,
-          page,
-          pageSize,
-          hasMore: false,
-          truncated,
-        };
-      }
-
-      const items = await fetchPage(client, pageUids);
-
-      items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-      return {
-        items,
-        total,
-        page,
-        pageSize,
-        hasMore: start + pageSize < total,
-        truncated,
-      };
+      return await pageMatches(client, mailbox, searchCriteria, options);
     } finally {
       lock.release();
     }
@@ -1425,13 +1420,14 @@ export default class ImapService {
     emailId: string,
     mailbox: string,
     label: string,
+    expectedUidValidity?: string,
   ): Promise<void> {
     const uidText = parseMessageUid(emailId);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const cleanLabel = validateLabelName(label);
     const strategy = await this.getLabelStrategy(accountName);
     const client = await this.connections.getImapClient(accountName);
-    await strategy.addLabel(client, uidText, safeMailbox, cleanLabel);
+    await strategy.addLabel(client, uidText, safeMailbox, cleanLabel, expectedUidValidity);
   }
 
   async removeLabel(
@@ -1567,6 +1563,7 @@ export default class ImapService {
     emailId: string,
     sourceMailbox: string,
     destinationMailbox: string,
+    expectedUidValidity?: string,
   ): Promise<void> {
     const uidText = parseMessageUid(emailId);
     const safeSource = sanitizeMailboxName(sourceMailbox);
@@ -1575,6 +1572,9 @@ export default class ImapService {
     await ImapService.assertRealMailbox(client, safeSource);
     const lock = await lockMailbox(client, safeSource);
     try {
+      checkUidValidity(client, expectedUidValidity);
+      requireSelectiveRemoval(client, 'move');
+      await requireMessage(client, uidText, safeSource);
       const ok = await client.messageMove(uidText, safeDest, { uid: true });
       if (!ok) {
         throw new Error(`IMAP server rejected the move from "${safeSource}" to "${safeDest}".`);
@@ -1597,6 +1597,8 @@ export default class ImapService {
     if (permanent) {
       const lock = await lockMailbox(client, safeMailbox);
       try {
+        requireSelectiveRemoval(client, 'delete');
+        await requireMessage(client, uidText, safeMailbox);
         const ok = await client.messageDelete(uidText, { uid: true });
         if (!ok) {
           throw new Error('IMAP server rejected the delete operation.');
@@ -1612,6 +1614,8 @@ export default class ImapService {
 
       const lock = await lockMailbox(client, safeMailbox);
       try {
+        requireSelectiveRemoval(client, 'move');
+        await requireMessage(client, uidText, safeMailbox);
         const ok = await client.messageMove(uidText, trashPath, { uid: true });
         if (!ok) {
           throw new Error('IMAP server rejected the move to Trash.');
@@ -1631,6 +1635,7 @@ export default class ImapService {
     emailId: string,
     mailbox: string,
     action: FlagAction,
+    expectedUidValidity?: string,
   ): Promise<void> {
     const uidText = parseMessageUid(emailId);
     const safeMailbox = sanitizeMailboxName(mailbox);
@@ -1638,6 +1643,8 @@ export default class ImapService {
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
+      checkUidValidity(client, expectedUidValidity);
+      await requireMessage(client, uidText, safeMailbox);
       let ok: boolean;
       if (add) {
         ok = await client.messageFlagsAdd(uidText, flags, { uid: true });
@@ -1662,44 +1669,30 @@ export default class ImapService {
     mailbox: string,
     action: 'mark_read' | 'mark_unread' | 'flag' | 'unflag',
   ): Promise<BulkResult> {
-    const range = bulkUidSet(ids);
+    const targets = bulkUidSet(ids);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
-    const result: BulkResult = {
-      total: ids.length,
-      succeeded: 0,
-      failed: 0,
-      errors: [],
-    };
     try {
-      const flagMap: Record<string, { flags: string[]; add: boolean }> = {
-        mark_read: { flags: ['\\Seen'], add: true },
-        mark_unread: { flags: ['\\Seen'], add: false },
-        flag: { flags: ['\\Flagged'], add: true },
-        unflag: { flags: ['\\Flagged'], add: false },
-      };
-      const { flags, add } = flagMap[action];
-      let ok: boolean;
-      if (add) {
-        ok = await client.messageFlagsAdd(range, flags, { uid: true });
-      } else {
-        ok = await client.messageFlagsRemove(range, flags, { uid: true });
-      }
-      if (ok) {
-        result.succeeded = ids.length;
-      } else {
-        result.failed = ids.length;
-        result.errors = ['IMAP server rejected the flag operation.'];
-      }
-    } catch (err) {
-      result.failed = ids.length;
-      result.errors = [err instanceof Error ? err.message : String(err)];
+      const key = {
+        mark_read: 'read',
+        mark_unread: 'unread',
+        flag: 'flag',
+        unflag: 'unflag',
+      } as const;
+      const { flags, add } = flagChange[key[action]];
+      return await applyBulk(
+        client,
+        targets,
+        'IMAP server rejected the flag operation.',
+        async (range) => {
+          if (add) return client.messageFlagsAdd(range, flags, { uid: true });
+          return client.messageFlagsRemove(range, flags, { uid: true });
+        },
+      );
     } finally {
       lock.release();
     }
-    if (result.errors?.length === 0) delete result.errors;
-    return result;
   }
 
   async bulkMove(
@@ -1708,34 +1701,23 @@ export default class ImapService {
     mailbox: string,
     destination: string,
   ): Promise<BulkResult> {
-    const range = bulkUidSet(ids);
+    const targets = bulkUidSet(ids);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const safeDest = sanitizeMailboxName(destination);
     const client = await this.connections.getImapClient(accountName);
     await ImapService.assertRealMailbox(client, safeMailbox);
     const lock = await lockMailbox(client, safeMailbox);
-    const result: BulkResult = {
-      total: ids.length,
-      succeeded: 0,
-      failed: 0,
-      errors: [],
-    };
     try {
-      const ok = await client.messageMove(range, safeDest, { uid: true });
-      if (ok) {
-        result.succeeded = ids.length;
-      } else {
-        result.failed = ids.length;
-        result.errors = ['IMAP server rejected the move operation.'];
-      }
-    } catch (err) {
-      result.failed = ids.length;
-      result.errors = [err instanceof Error ? err.message : String(err)];
+      requireSelectiveRemoval(client, 'move');
+      return await applyBulk(
+        client,
+        targets,
+        'IMAP server rejected the move operation.',
+        async (range) => client.messageMove(range, safeDest, { uid: true }),
+      );
     } finally {
       lock.release();
     }
-    if (result.errors?.length === 0) delete result.errors;
-    return result;
   }
 
   async bulkDelete(
@@ -1744,57 +1726,39 @@ export default class ImapService {
     mailbox: string,
     permanent = false,
   ): Promise<BulkResult> {
-    const range = bulkUidSet(ids);
+    const targets = bulkUidSet(ids);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
-    const result: BulkResult = {
-      total: ids.length,
-      succeeded: 0,
-      failed: 0,
-      errors: [],
-    };
-
     if (permanent) {
       const lock = await lockMailbox(client, safeMailbox);
       try {
-        const ok = await client.messageDelete(range, { uid: true });
-        if (ok) {
-          result.succeeded = ids.length;
-        } else {
-          result.failed = ids.length;
-          result.errors = ['IMAP server rejected the delete operation.'];
-        }
-      } catch (err) {
-        result.failed = ids.length;
-        result.errors = [err instanceof Error ? err.message : String(err)];
-      } finally {
-        lock.release();
-      }
-    } else {
-      await ImapService.assertRealMailbox(client, safeMailbox);
-      const mailboxes = await client.list();
-      const trash = mailboxes.find((mb) => mb.specialUse === '\\Trash');
-      const trashPath = trash?.path ?? 'Trash';
-
-      const lock = await lockMailbox(client, safeMailbox);
-      try {
-        const ok = await client.messageMove(range, trashPath, { uid: true });
-        if (ok) {
-          result.succeeded = ids.length;
-        } else {
-          result.failed = ids.length;
-          result.errors = ['IMAP server rejected the move to Trash.'];
-        }
-      } catch (err) {
-        result.failed = ids.length;
-        result.errors = [err instanceof Error ? err.message : String(err)];
+        requireSelectiveRemoval(client, 'delete');
+        return await applyBulk(
+          client,
+          targets,
+          'IMAP server rejected the delete operation.',
+          async (range) => client.messageDelete(range, { uid: true }),
+        );
       } finally {
         lock.release();
       }
     }
 
-    if (result.errors?.length === 0) delete result.errors;
-    return result;
+    await ImapService.assertRealMailbox(client, safeMailbox);
+    const mailboxes = await client.list();
+    const trash = mailboxes.find((mb) => mb.specialUse === '\\Trash')?.path ?? 'Trash';
+    const lock = await lockMailbox(client, safeMailbox);
+    try {
+      requireSelectiveRemoval(client, 'move');
+      return await applyBulk(
+        client,
+        targets,
+        'IMAP server rejected the move to Trash.',
+        async (range) => client.messageMove(range, trash, { uid: true }),
+      );
+    } finally {
+      lock.release();
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1888,48 +1852,46 @@ export default class ImapService {
     }
   }
 
-  /**
-   * Headers-safe body peek for classification. Uses a readOnly lock and never
-   * fetches `source: true` (which can set \\Seen).
-   */
-  async peekText(accountName: string, emailId: string, mailbox = 'INBOX'): Promise<string> {
-    const uidText = parseMessageUid(emailId);
-    const uid = Number(uidText);
-    const safeMailbox = sanitizeMailboxName(mailbox);
-    const client = await this.connections.getImapClient(accountName);
-    const lock = await lockMailbox(client, safeMailbox, { readOnly: true });
-    try {
-      const msg = await client.fetchOne(uidText, { uid: true, bodyStructure: true }, { uid: true });
-      if (!msg) return '';
-      const raw = msg as unknown as Record<string, unknown>;
-      const parts = findTextMimeLeaves(raw.bodyStructure);
-      let bodyText: string | undefined;
-      let bodyHtml: string | undefined;
-      if (parts.plain) bodyText = await downloadMimePart(client, uid, parts.plain);
-      if (parts.html) bodyHtml = await downloadMimePart(client, uid, parts.html);
-      return preferRicherPlain(bodyText, bodyHtml);
-    } finally {
-      lock.release();
-    }
-  }
-
-  async peekAttachments(
+  // The classifier needs both authentication headers and MIME structure. Keep the
+  // same read-only selection through the optional body download.
+  async getArrivalData(
     accountName: string,
     emailId: string,
-    mailbox = 'INBOX',
-  ): Promise<{ filename: string; mime: string }[]> {
-    const uidText = parseMessageUid(emailId);
+    mailbox: string,
+    { includeBody, expectedUidValidity }: { includeBody: boolean; expectedUidValidity?: string },
+  ): Promise<{
+    security: ReturnType<typeof parseSenderAuth>;
+    bodyText: string;
+    attachmentNames: { filename: string; mime: string }[];
+  }> {
+    const uid = parseMessageUid(emailId);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox, { readOnly: true });
     try {
-      const msg = await client.fetchOne(uidText, { uid: true, bodyStructure: true }, { uid: true });
-      if (!msg) return [];
-      const raw = msg as unknown as Record<string, unknown>;
-      return extractAttachments(raw.bodyStructure).map((a) => ({
-        filename: a.filename,
-        mime: a.mimeType,
-      }));
+      checkUidValidity(client, expectedUidValidity);
+      const msg = await client.fetchOne(
+        uid,
+        { uid: true, headers: true, bodyStructure: true },
+        { uid: true },
+      );
+      if (!msg) throw new Error(`Email ${emailId} not found in ${mailbox}`);
+      const security = parseSenderAuth(String(msg.headers ?? ''));
+      const attachmentNames = extractAttachments(msg.bodyStructure).map(
+        ({ filename, mimeType }) => ({
+          filename,
+          mime: mimeType,
+        }),
+      );
+      let bodyText = '';
+      if (includeBody) {
+        const { plain, html } = findTextMimeLeaves(msg.bodyStructure);
+        bodyText = preferRicherPlain(
+          plain ? await downloadMimePart(client, Number(uid), plain) : undefined,
+          html ? await downloadMimePart(client, Number(uid), html) : undefined,
+        );
+      }
+      return { security, attachmentNames, bodyText };
     } finally {
       lock.release();
     }
@@ -1970,7 +1932,11 @@ export default class ImapService {
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      await client.messageDelete(uidText, { uid: true });
+      requireSelectiveRemoval(client, 'delete');
+      await requireMessage(client, uidText, safeMailbox);
+      if (!(await client.messageDelete(uidText, { uid: true }))) {
+        throw new Error('IMAP draft deletion was not confirmed.');
+      }
     } finally {
       lock.release();
     }
@@ -2162,6 +2128,9 @@ export default class ImapService {
   /**
    * Download and save all non-ICS attachments from an email to a local directory.
    * Returns metadata including the saved file paths and file:// URLs.
+   *
+   * Callers must prepare a trusted, owner-only parent for destDir. Only the
+   * destination itself belongs to this operation, so a custom parent keeps its mode.
    *
    * Attachments with no valid reported size, an encoded size over maxSizeBytes, or more
    * downloaded bytes than maxSizeBytes are skipped.

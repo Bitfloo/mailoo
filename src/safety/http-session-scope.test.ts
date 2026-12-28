@@ -27,7 +27,7 @@ vi.mock('imapflow', () => {
   class MockImapFlow {
     usable = true;
 
-    mailbox = { uidNext: 5 };
+    mailbox = { uidNext: 5, uidValidity: 7n };
 
     handlers: Record<string, (data: { path: string; count: number; prevCount: number }) => void> =
       {};
@@ -35,6 +35,8 @@ vi.mock('imapflow', () => {
     connect = vi.fn(async () => undefined);
 
     logout = vi.fn(async () => undefined);
+
+    mailboxOpen = async () => this.mailbox;
 
     getMailboxLock = vi.fn(async () => ({ release: () => undefined }));
 
@@ -399,8 +401,34 @@ describe('HTTP session account state', () => {
     if (!exists) throw new Error('watcher did not register IDLE');
     exists({ path: 'INBOX', count: 2, prevCount: 1 });
     await vi.waitFor(() => {
-      expect(imap.addLabel).toHaveBeenCalledTimes(1);
+      expect(imap.addLabel.mock.calls).toEqual([['personal', '5', 'INBOX', 'in', '7']]);
     });
+  });
+
+  it('should probe filing folders only for accounts assigned to hooks', async () => {
+    const imap = mockImap();
+    const probes: string[] = [];
+    imap.listMailboxPaths = async (name) => {
+      probes.push(name);
+      return ['INBOX'];
+    };
+    const config = testConfig({
+      readOnly: false,
+      onNewEmail: 'notify',
+      accounts: [account(), { ...account(), name: 'work' }],
+    });
+    config.settings.hooks.accounts = ['work'];
+    config.settings.systemOne.enabled = true;
+    const previousKey = process.env.TYPESAFE_API_KEY;
+    vi.stubEnv('TYPESAFE_API_KEY', 'test-placeholder');
+    try {
+      const session = await startHost(config, imap);
+      await openSession(session, 1, false);
+      await session.host.ready;
+      expect(probes).toEqual(['work']);
+    } finally {
+      vi.stubEnv('TYPESAFE_API_KEY', previousKey);
+    }
   });
 
   it('should sample on the latest live sampling session and keep static rules after it closes', async () => {
@@ -453,10 +481,11 @@ describe('HTTP session account state', () => {
     scopeB.events.emit('email:new', {
       account: 'personal',
       mailbox: 'INBOX',
+      uidValidity: '7',
       emails: [meta({ id: '2', subject: 'ruled' }), meta({ id: '3', subject: 'needs-ai' })],
     });
     await vi.waitFor(() => {
-      expect(imap.addLabel).toHaveBeenCalledWith('personal', '2', 'INBOX', 'kept');
+      expect(imap.addLabel).toHaveBeenCalledWith('personal', '2', 'INBOX', 'kept', '7');
     });
     expect(callsToA()).toBe(beforeDispose);
     expect(sampled.filter((server) => server === scopeA.server)).toHaveLength(1);

@@ -50,7 +50,7 @@ describe('ImapService', () => {
     { label: 'an empty parameter list', dispositionParameters: {} },
   ];
 
-  describe('peekAttachments', () => {
+  describe('getArrivalData', () => {
     it.each(dispositionsWithoutFilename)(
       'should name an attachment by its Content-Type name when the disposition has $label',
       async ({ dispositionParameters }) => {
@@ -61,7 +61,12 @@ describe('ImapService', () => {
           ),
         });
 
-        const attachments = await service.peekAttachments('test', '9', 'INBOX');
+        const { attachmentNames: attachments } = await service.getArrivalData(
+          'test',
+          '9',
+          'INBOX',
+          { includeBody: false },
+        );
 
         expect(attachments).toEqual([{ filename: 'a.pdf', mime: 'application/pdf' }]);
       },
@@ -79,7 +84,9 @@ describe('ImapService', () => {
         ),
       });
 
-      const attachments = await service.peekAttachments('test', '9', 'INBOX');
+      const { attachmentNames: attachments } = await service.getArrivalData('test', '9', 'INBOX', {
+        includeBody: false,
+      });
 
       expect(attachments).toEqual([{ filename: 'report.pdf', mime: 'application/pdf' }]);
     });
@@ -96,7 +103,9 @@ describe('ImapService', () => {
         ),
       });
 
-      const attachments = await service.peekAttachments('test', '9', 'INBOX');
+      const { attachmentNames: attachments } = await service.getArrivalData('test', '9', 'INBOX', {
+        includeBody: false,
+      });
 
       expect(attachments).toEqual([{ filename: 'unnamed', mime: 'application/pdf' }]);
     });

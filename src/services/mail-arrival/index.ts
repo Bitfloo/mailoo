@@ -6,8 +6,8 @@ import type { EntryType, Questions } from '@typesafe-ai/sdk';
 import { mcpLog } from '../../logging.js';
 import audit from '../../safety/audit.js';
 import type { AccountConfig, SystemOneConfig } from '../../types/index.js';
-import type { SenderAuthSignals } from '../../utils/auth-headers.js';
 import type ImapService from '../imap.service.js';
+import { ImapWriteRefused } from '../imap-writes.js';
 import { buildFolderSpecs, probeAccountFolders } from './folders.js';
 import type { FolderSpec, MailAction, MailAnswers } from './policy.js';
 import { composeSpamRisk, decideMailAction } from './policy.js';
@@ -111,56 +111,68 @@ async function classify(
 export const SEEN_LIMIT = 5_000;
 
 // Per account: a message sent to two of the user's addresses is one arrival in each.
-function seenKey(email: ArrivalEmail): string {
-  if (email.meta.messageId) return `mid:${email.account}:${email.meta.messageId}`;
-  return `uid:${email.account}:${email.mailbox}:${email.meta.id}`;
+function seenKey({ account, mailbox, uidValidity, meta }: ArrivalEmail): string {
+  return JSON.stringify(
+    meta.messageId ? [account, meta.messageId] : [account, mailbox, uidValidity, meta.id],
+  );
+}
+
+type Step = 'ok' | 'refused' | 'unknown' | 'skipped';
+interface IncompleteFiling {
+  kind: 'incomplete';
+  steps: { flag: Step; move: Step };
+}
+
+async function writeStep(write: () => Promise<void>): Promise<Step> {
+  try {
+    await write();
+    return 'ok';
+  } catch (error) {
+    // A lost response can mean a successful copy with the source still present.
+    return error instanceof ImapWriteRefused ? 'refused' : 'unknown';
+  }
 }
 
 async function applyMailAction(
   imap: ImapService,
-  email: ArrivalEmail,
+  { account, mailbox, uidValidity, meta: { id: uid } }: ArrivalEmail,
   action: MailAction,
-): Promise<void> {
-  if (action.kind === 'noop') return;
-  if (action.flag) {
-    try {
-      await imap.setFlags(email.account, email.meta.id, email.mailbox, 'flag');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      await mcpLog('warning', 'mail-arrival', `Could not flag email ${email.meta.id}: ${msg}`);
-    }
-  }
-  if (action.destinationMailbox) {
-    try {
-      await imap.moveEmail(email.account, email.meta.id, email.mailbox, action.destinationMailbox);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      await mcpLog(
-        'warning',
-        'mail-arrival',
-        `Could not move email ${email.meta.id} to ${action.destinationMailbox}: ${msg}`,
-      );
-    }
-  }
+): Promise<MailAction | IncompleteFiling> {
+  if (action.kind === 'noop') return action;
+  const { flag, destinationMailbox: destination } = action;
+  // MOVE can change the UID. Both writes use the original UID, in this order.
+  const steps: IncompleteFiling['steps'] = {
+    flag: flag
+      ? await writeStep(async () => imap.setFlags(account, uid, mailbox, 'flag', uidValidity))
+      : 'skipped',
+    move: destination
+      ? await writeStep(async () => imap.moveEmail(account, uid, mailbox, destination, uidValidity))
+      : 'skipped',
+  };
+  const complete = Object.values(steps).every((step) => step === 'ok' || step === 'skipped');
   try {
     await audit.log(
       'mail_arrival',
-      email.account,
-      {
-        uid: email.meta.id,
-        mailbox: email.mailbox,
-        destination: action.destinationMailbox,
-        flag: action.flag,
-      },
-      'ok',
+      account,
+      { uid, mailbox, uidValidity, destination, flag, steps },
+      complete ? 'ok' : 'error',
     );
   } catch {
     // Audit must not block filing.
   }
+  if (complete) return action;
+  await mcpLog(
+    'warning',
+    'mail-arrival',
+    `Filing incomplete account=${account} mailbox=${mailbox} uid=${uid} flag=${steps.flag} move=${steps.move}`,
+  );
+  return { kind: 'incomplete', steps };
 }
 
 export class MailArrival {
-  private readonly seen = new Set<string>();
+  // A repeat may refer to a different UID after a MOVE. Surface the partial result
+  // until eviction, without replaying a write whose effect we cannot disprove.
+  private readonly seen = new Map<string, IncompleteFiling | null>();
 
   private constructor(
     private readonly client: SystemOneClient,
@@ -201,66 +213,46 @@ export class MailArrival {
     return new MailArrival(client, imap, config, foldersByAccount);
   }
 
-  async handle(email: ArrivalEmail): Promise<MailAction> {
+  async handle(email: ArrivalEmail): Promise<MailAction | IncompleteFiling> {
     const key = seenKey(email);
-    if (this.seen.has(key)) {
-      return { kind: 'noop', reason: 'already_seen' };
-    }
+    const previous = this.seen.get(key);
+    if (previous !== undefined) return previous ?? { kind: 'noop', reason: 'already_seen' };
 
     if (!this.config.sourceFolders.includes(email.mailbox)) {
       return { kind: 'noop', reason: 'not_in_source' };
     }
 
     // Claimed before the slow calls so a repeat notice in flight is not classified twice.
-    this.seen.add(key);
+    this.seen.set(key, null);
     if (this.seen.size > SEEN_LIMIT) {
-      const [oldest] = this.seen;
+      const [oldest] = this.seen.keys();
       this.seen.delete(oldest);
     }
 
     const action = await this.classifyAndApply(email);
+    if (action.kind === 'incomplete') this.seen.set(key, action);
     // A failed read or classification must not cost the message its next chance.
     if (action.kind === 'noop' && action.reason === 'api_error') this.seen.delete(key);
     return action;
   }
 
-  private async classifyAndApply(email: ArrivalEmail): Promise<MailAction> {
+  private async classifyAndApply(email: ArrivalEmail): Promise<MailAction | IncompleteFiling> {
     const folders = this.foldersByAccount.get(email.account) ?? [];
-    let security: SenderAuthSignals;
+    let data: Awaited<ReturnType<ImapService['getArrivalData']>>;
     try {
-      security = await this.imap.getEmailSecurity(email.account, email.meta.id, email.mailbox);
+      data = await this.imap.getArrivalData(email.account, email.meta.id, email.mailbox, {
+        includeBody: this.config.includeBody,
+        expectedUidValidity: email.uidValidity,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await mcpLog('warning', 'mail-arrival', `getEmailSecurity failed: ${msg}`);
+      await mcpLog('warning', 'mail-arrival', `getArrivalData failed: ${msg}`);
       return { kind: 'noop', reason: 'api_error' };
-    }
-
-    let bodyText = '';
-    if (this.config.includeBody) {
-      try {
-        bodyText = await this.imap.peekText(email.account, email.meta.id, email.mailbox);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        await mcpLog('warning', 'mail-arrival', `peekText failed: ${msg}`);
-      }
-    }
-
-    let attachmentNames: readonly { filename: string; mime: string }[] = [];
-    try {
-      attachmentNames = await this.imap.peekAttachments(
-        email.account,
-        email.meta.id,
-        email.mailbox,
-      );
-    } catch {
-      attachmentNames = [];
     }
 
     const state = buildMailState({
       email,
-      security,
-      bodyText,
-      attachmentNames,
+      ...data,
       includeBody: this.config.includeBody,
       bodyMaxChars: this.config.bodyMaxChars,
     });
@@ -280,22 +272,8 @@ export class MailArrival {
       );
     }
 
-    const { thresholds } = this.config;
-    const action = decideMailAction(mapped, {
-      folders,
-      autoMove: this.config.autoMove,
-      autoFlag: this.config.autoFlag,
-      thresholds: {
-        folderFitMin: thresholds.folderFitMin,
-        spamUncertainLow: thresholds.spamUncertainLow,
-        spamUncertainHigh: thresholds.spamUncertainHigh,
-        injectionHigh: thresholds.injectionHigh,
-        importanceFlagMin: thresholds.importanceFlagMin,
-        importanceMinConfidence: thresholds.importanceMinConfidence,
-        isCriticalMin: thresholds.isCriticalMin,
-      },
-    });
-    await applyMailAction(this.imap, email, action);
-    return action;
+    const { autoMove, autoFlag, thresholds } = this.config;
+    const action = decideMailAction(mapped, { folders, autoMove, autoFlag, thresholds });
+    return applyMailAction(this.imap, email, action);
   }
 }

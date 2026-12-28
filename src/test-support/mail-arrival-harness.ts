@@ -76,31 +76,18 @@ export function systemOneConfig(overrides: Partial<SystemOneConfig> = {}): Syste
   };
 }
 
-type ImapStubMethod =
-  | 'listMailboxes'
-  | 'getEmailSecurity'
-  | 'getEmail'
-  | 'peekText'
-  | 'peekAttachments'
-  | 'setFlags'
-  | 'moveEmail';
+type ImapStubMethod = 'listMailboxPaths' | 'getArrivalData' | 'setFlags' | 'moveEmail';
 
 export type ImapStub = Record<ImapStubMethod, MockFn>;
 
 export function mockImap(): ImapStub {
   return {
-    listMailboxes: vi.fn().mockResolvedValue([
-      { name: 'INBOX', path: 'INBOX', totalMessages: 0, unseenMessages: 0 },
-      { name: 'Receipts', path: 'Receipts', totalMessages: 0, unseenMessages: 0 },
-    ]),
-    getEmailSecurity: vi.fn().mockResolvedValue({
-      dkim: [],
-      hasListUnsubscribe: false,
-      hasListUnsubscribePost: false,
+    listMailboxPaths: vi.fn().mockResolvedValue(['INBOX', 'Receipts']),
+    getArrivalData: vi.fn().mockResolvedValue({
+      security: { dkim: [], hasListUnsubscribe: false, hasListUnsubscribePost: false },
+      bodyText: '',
+      attachmentNames: [],
     }),
-    getEmail: vi.fn(),
-    peekText: vi.fn().mockResolvedValue(''),
-    peekAttachments: vi.fn().mockResolvedValue([]),
     setFlags: vi.fn().mockResolvedValue(undefined),
     moveEmail: vi.fn().mockResolvedValue(undefined),
   };

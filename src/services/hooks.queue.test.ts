@@ -1,5 +1,11 @@
 import { mcpLog } from '../logging.js';
-import { flushHooks, hooksConfig, meta, mockImap } from '../test-support/hooks-harness.js';
+import {
+  flushHooks,
+  hooksConfig,
+  meta,
+  mockImap,
+  recorder,
+} from '../test-support/hooks-harness.js';
 import type { EmailMeta } from '../types/index.js';
 import eventBus from './event-bus.js';
 import HooksService from './hooks.service.js';
@@ -94,7 +100,7 @@ describe('HooksService batch queue', () => {
     );
   });
 
-  it('should keep processing later batches after one flush fails', async () => {
+  it('should keep handling the same batch and the next after one alert fails', async () => {
     const handled: string[] = [];
     vi.spyOn(NotifierService.prototype, 'alert')
       .mockRejectedValueOnce(new Error('alert down'))
@@ -109,10 +115,10 @@ describe('HooksService batch queue', () => {
     });
     hooks.start({} as never, { sampling: false });
 
-    await flushHooks([meta({ id: '1' })]);
-    await flushHooks([meta({ id: '2' })]);
+    await flushHooks([meta({ id: '1' }), meta({ id: '2' })]);
+    await flushHooks([meta({ id: '3' })]);
 
-    expect(handled).toEqual(['1', '2']);
+    expect(handled).toEqual(['1', '2', '3']);
   });
 
   it('should count a second burst against the 500 already queued', async () => {
@@ -227,16 +233,22 @@ describe('HooksService batch queue', () => {
     expect(handled).toEqual(['2']);
   });
 
-  function recorder(handled: string[]): { mailArrival: MailArrival } {
-    return {
-      mailArrival: {
-        handle: async (email: { meta: EmailMeta }) => {
-          handled.push(email.meta.id);
-          return { kind: 'noop' };
-        },
-      } as unknown as MailArrival,
-    };
-  }
+  it('should interleave accounts when classifying a burst sequentially', async () => {
+    const handled: string[] = [];
+    hooks = new HooksService(
+      hooksConfig(),
+      mockImap() as unknown as ImapService,
+      recorder(handled),
+    );
+    hooks.start({} as never, {});
+    eventBus.emit('email:new', {
+      account: 'work',
+      mailbox: 'INBOX',
+      emails: ['1', '2', '3'].map((id) => meta({ id })),
+    });
+    await flushHooks([meta({ id: '4' }), meta({ id: '5' })]);
+    expect(handled).toEqual(['1', '4', '2', '5', '3']);
+  });
 
   it('should flush a batch once batch_delay has passed and not a millisecond before', async () => {
     const handled: string[] = [];

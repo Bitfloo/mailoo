@@ -13,6 +13,14 @@ import {
 import type { ScheduledEmail } from '../types/index.js';
 
 describe('retried and delivered sends', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2028-01-15T00:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('should send every attempt of one schedule with the same Message-ID', async () => {
     await withDueQueue(async ({ queueDir, id }) => {
       const { service, smtp } = createService(queueDir);
@@ -44,12 +52,35 @@ describe('retried and delivered sends', () => {
     });
   });
 
-  it('should mark a record failed without sending when it already used three attempts', async () => {
+  it('should hold an interrupted SMTP attempt even after its claim expires', async () => {
     await withDueQueue(async ({ queueDir, id, pendingPath }) => {
-      // A process that died during its third send leaves this record and a stale claim.
-      const crashed = {
+      const record = {
         ...pendingRecord(id, '2020-01-01T00:00:00Z'),
         status: 'sending',
+        attempts: 1,
+      };
+      await fs.writeFile(pendingPath, JSON.stringify(record));
+      const lockPath = path.join(queueDir, `${id}${SCHEDULE_CLAIM_SUFFIX}`);
+      await fs.writeFile(lockPath, 'abandoned', { flag: 'wx' });
+      const stale = new Date(Date.now() - STALE_LOCK_MS - 1000);
+      await fs.utimes(lockPath, stale, stale);
+      const { service, smtp } = createService(queueDir);
+      await service.checkAndSend();
+      const [held] = await service.list({ status: 'failed' });
+      expect([smtp.sendEmail.mock.calls, held?.lastError, held?.attempts]).toEqual([
+        [],
+        expect.stringMatching(/delivery unknown/i),
+        1,
+      ]);
+    });
+  });
+
+  it('should mark a record failed without sending when it already used three attempts', async () => {
+    await withDueQueue(async ({ queueDir, id, pendingPath }) => {
+      // An exhausted pending record must stay unsent even after its holder dies.
+      const crashed = {
+        ...pendingRecord(id, '2020-01-01T00:00:00Z'),
+        status: 'pending',
         attempts: 3,
       };
       await fs.writeFile(pendingPath, JSON.stringify(crashed));

@@ -455,30 +455,144 @@ describe('ImapService', () => {
     );
   });
 
-  describe('listEmails date-sort window', () => {
-    it('caps envelope date-sorting window to newest UIDs when matches exceed 250', async () => {
-      const uids = Array.from({ length: 500 }, (_, i) => i + 1);
-      client.search.mockResolvedValue(uids);
-      let firstFetchRange = '';
-      client.fetch.mockImplementation((range: string) => {
-        if (!firstFetchRange) firstFetchRange = range;
-        async function* fetchMock() {
-          yield {
-            uid: 500,
-            envelope: { date: new Date('2026-03-01'), subject: 'latest', from: [], to: [] },
-            flags: new Set(),
-          };
-        }
-        return fetchMock();
-      });
+  describe('paging a mailbox with imported mail', () => {
+    const ids = Array.from({ length: 300 }, (_, i) => i + 1);
+    // The first 50 UIDs carry the newest mail, outside a window of 250.
+    const rows = ids.map((uid) =>
+      listedMessage(
+        uid,
+        new Date(Date.UTC(2026, 0, 1, 0, 0, uid + (uid <= 50 ? 1000 : 0))).toISOString(),
+      ),
+    );
 
-      const result = await service.listEmails('test', { page: 1, pageSize: 10 });
-      const fetchedUids = firstFetchRange.split(',');
-      expect(fetchedUids).toHaveLength(250);
-      expect(fetchedUids[0]).toBe('251');
-      expect(fetchedUids[249]).toBe('500');
-      expect(result.total).toBe(500);
+    beforeEach(() => {
+      Object.assign(client, { mailbox: { uidValidity: 8n, path: 'INBOX' } });
+      client.search.mockResolvedValue(ids);
+      fetchServesRows(client, rows);
     });
+
+    it.each(listers)(
+      'should return every message exactly once in global date order from %s',
+      async (_name, list) => {
+        const actual: number[] = [];
+        for (let page = 1; page <= 15; page += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          const { items } = await list(service, { page, pageSize: 20 });
+          actual.push(...items.map((item) => Number(item.id)));
+        }
+        expect(actual).toEqual([...ids.slice(0, 50).reverse(), ...ids.slice(50).reverse()]);
+      },
+    );
+
+    it('should fetch dates only once across pages and a narrower search', async () => {
+      await service.listEmails('test');
+      await service.listEmails('test', { page: 5 });
+      client.search.mockResolvedValue([3, 10, 298]);
+      const result = await service.searchEmails('test', 'Message');
+      const fetched = client.fetch.mock.calls
+        .filter(([, spec]) => spec.envelope && !spec.flags)
+        .flatMap(([range]) => String(range).split(',').map(Number));
+      expect({ fetched, ids: result.items.map((item) => item.id) }).toEqual({
+        fetched: ids,
+        ids: ['10', '3', '298'],
+      });
+    });
+
+    it.each(['folder', 'uidValidity', 'no epoch'])(
+      'should discard old dates on a change of %s',
+      async (change) => {
+        await service.listEmails('test');
+        const mailbox = change === 'folder' ? 'Other' : 'INBOX';
+        Object.assign(client, {
+          mailbox: { path: mailbox, uidValidity: { folder: 8n, uidValidity: 9n }[change] },
+        });
+        client.search.mockResolvedValue([1, 300]);
+        fetchServesRows(client, [listedMessage(1, '2026-01-01'), listedMessage(300, '2026-02-01')]);
+        const result = await service.listEmails('test', { mailbox, pageSize: 1 });
+        expect(result.items.map((item) => item.id)).toEqual(['300']);
+      },
+    );
+
+    it.each(listers)(
+      'should resolve date ties by descending UID and put undated mail last in %s',
+      async (_name, list) => {
+        client.search.mockResolvedValue([1, 2, 3, 4]);
+        fetchServesRows(client, [
+          listedMessage(1, '1968-01-01'),
+          listedMessage(2),
+          listedMessage(3, '1968-01-01'),
+          listedMessage(4),
+        ]);
+        const result = await list(service, {});
+        expect(result.items.map((item) => item.id)).toEqual(['3', '1', '4', '2']);
+      },
+    );
+
+    it.each(listers)(
+      'should flag %s even if the missing metadata is outside the returned page',
+      async (_name, list) => {
+        client.search.mockResolvedValue([1, 3]);
+        fetchServesRows(client, [rows[0]]);
+        const first = await list(service, { pageSize: 1 });
+        fetchServesRows(client, rows);
+        const next = await list(service, {});
+        expect([first.truncated, next.truncated, next.items.map((item) => item.id)]).toEqual([
+          true,
+          false,
+          ['3', '1'],
+        ]);
+      },
+    );
+
+    it.each(listers)(
+      'should flag a missing page row in %s after the index is complete',
+      async (_name, list) => {
+        client.search.mockResolvedValue([1, 3]);
+        await list(service, {});
+        fetchServesRows(client, [rows[0]]);
+        const result = await list(service, {});
+        expect([result.truncated, result.items.map((item) => item.id)]).toEqual([true, ['1']]);
+      },
+    );
+
+    it('should apply a changed attachment filter to the same set of cached UIDs', async () => {
+      client.search.mockResolvedValue([1, 2]);
+      fetchServesRows(client, [
+        rows[0],
+        { ...rows[1], bodyStructure: mixedStructure(attachmentNode('2', 'a.pdf')) },
+      ]);
+      await service.listEmails('test');
+      const withFile = await service.listEmails('test', { hasAttachment: true });
+      const without = await service.listEmails('test', { hasAttachment: false });
+      expect([withFile, without].map((page) => page.items.map((item) => item.id))).toEqual([
+        ['2'],
+        ['1'],
+      ]);
+    });
+
+    it.each(listers)(
+      'should bound the UID lists and keep a late attachment in %s',
+      async (_name, list) => {
+        const many = Array.from({ length: 1200 }, (_, i) => 4_000_000_000 + i);
+        client.search.mockResolvedValue(many);
+        fetchServesRows(
+          client,
+          many.map((uid) =>
+            listedMessage(uid, '2026-01-01', {
+              bodyStructure:
+                uid === many.at(-1)
+                  ? mixedStructure(attachmentNode('2', 'a.pdf'))
+                  : { type: 'text/plain' },
+            }),
+          ),
+        );
+        const result = await list(service, { hasAttachment: true });
+        expect({
+          ids: result.items.map((item) => item.id),
+          bounded: client.fetch.mock.calls.every(([range]) => String(range).length <= 8192),
+        }).toEqual({ ids: [String(many.at(-1))], bounded: true });
+      },
+    );
   });
 
   describe('preview', () => {

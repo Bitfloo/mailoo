@@ -2,6 +2,7 @@
 
 import { Readable } from 'node:stream';
 
+import type { ImapFlow } from 'imapflow';
 import type { Mock } from 'vitest';
 
 import type { IConnectionManager } from '../connections/types.js';
@@ -27,6 +28,7 @@ type ImapCommand =
 
 // Written out because tsc cannot name the inferred vi.fn() type in a declaration.
 export type MockImapClient = Record<ImapCommand, Mock> & {
+  capabilities: Map<string, boolean>;
   usable: boolean;
   namespace: { prefix: string; delimiter: string } | undefined;
   _releaseFn: Mock;
@@ -37,6 +39,7 @@ export type MockConnectionManager = Record<keyof IConnectionManager, Mock>;
 export function createMockImapClient(): MockImapClient {
   const releaseFn = vi.fn();
   return {
+    capabilities: new Map([['UIDPLUS', true]]),
     usable: true,
     getMailboxLock: vi.fn().mockResolvedValue({ release: releaseFn }),
     list: vi.fn().mockResolvedValue([]),
@@ -101,6 +104,15 @@ export function requireUidRange(command: string, range: string, options?: { uid?
   if (options?.uid !== true) {
     throw new Error(`${command}(${range}) sent a sequence number, not a UID`);
   }
+}
+
+export function fetchUidRows(...uids: number[]): ImapFlow['fetchAll'] {
+  const rows = uids.map((uid, index) => ({ seq: index + 1, uid }));
+  return async (range, _query, options) => {
+    requireUidRange('fetchAll', String(range), options);
+    const requested = new Set(String(range).split(',').map(Number));
+    return rows.filter(({ uid }) => requested.has(uid));
+  };
 }
 
 /**

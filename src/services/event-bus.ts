@@ -15,6 +15,9 @@ import type { EmailMeta } from '../types/index.js';
 export interface NewEmailEvent {
   account: string;
   mailbox: string;
+  uidValidity?: string;
+  /** A recreated folder can assign an old UID to a different message before hooks run. */
+  signal?: AbortSignal;
   emails: EmailMeta[];
 }
 
@@ -30,6 +33,7 @@ export interface ExpungeEvent {
 
 interface EmailEventMap {
   'email:new': [NewEmailEvent];
+  'hooks:drain': [];
   'email:expunge': [ExpungeEvent];
 }
 
@@ -37,7 +41,10 @@ interface EmailEventMap {
 // Typed EventBus
 // ---------------------------------------------------------------------------
 
-export class EmailEventBus extends EventEmitter<EmailEventMap> {}
+export class EmailEventBus extends EventEmitter<EmailEventMap> {
+  /** Watchers consult this immediately before emitting, after any awaited IMAP work. */
+  hookSlots?: (account: string) => number;
+}
 
 /** Singleton event bus shared across the application. */
 const eventBus = new EmailEventBus();

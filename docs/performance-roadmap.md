@@ -21,8 +21,8 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 |-----------|--------|-------|
 | ENVELOPE fetching for listings | ✅ Done | `imap.service.ts` — uses `{ envelope: true }` |
 | BODYSTRUCTURE for attachment detection | ✅ Done | `imap.service.ts` — uses `{ bodyStructure: true }` |
-| Selective MIME part fetching | ✅ Done | `imap.service.ts` — `getEmail()`, `getEmails()`, `getThread()`, and `peekText()` walk `bodyStructure` (`findTextMimeParts`) and download leaf `text/plain` / `text/html` parts instead of full `source: true` (with a 64 KiB `source` fallback only when no text MIME parts exist) |
-| Bounded UID date-sorting window | ✅ Done | `imap.service.ts` — `orderUidsByDate()` in `listEmails()` and `searchEmails()` fetches `ENVELOPE` only for the newest UID window (`Math.max(page * pageSize * 3, 250)`) for mailboxes with >250 matching messages |
+| Selective MIME part fetching | ✅ Done | Message reads and arrival classification share MIME part selection in `imap.service.ts` (P2.1). |
+| Date order across pages | ✅ Done | List and search share an index of message dates and attachment presence. See [paging](#paging-and-metadata) below. |
 | Bounded preview part fetch | ✅ Done | `imap.service.ts` — after the page FETCH, `listEmails()` and `searchEmails()` fetch the first `PREVIEW_PART_MAX_BYTES` of each message's text part, one partial FETCH per text section on the page, decode its transfer encoding and charset (`decodePartPrefix`), and cap the preview at `PREVIEW_MAX_CHARS` |
 | Body truncation & quote/signature stripping | ✅ Done | `email-body.ts`, `emails.tool.ts`, `thread.tool.ts` — default `format="text"` converts HTML to plain text; `format="stripped"` also cuts the signature and drops `>` quote lines (`stripReplyChain`); a default 20,000-character cap applies when `maxLength` is omitted (`applyBodyFormatWithDefaultCap`) |
 | Real-time IMAP IDLE watcher | ✅ Done | `watcher.service.ts` (`WatcherService`) — dedicated IDLE connections per monitored folder with exponential backoff reconnect (`1s` → `60s`) |
@@ -44,8 +44,8 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 | Gap | Current Behavior | Impact |
 |-----|-----------------|--------|
 | Conservative SMTP pool defaults | Pooling defaults to `max_connections=1`, `max_messages=100` | Low — tune for high-throughput workloads |
-| No ENVELOPE/BODYSTRUCTURE cache | Fresh SEARCH + FETCH every request | High — repeat listings pay full IMAP cost |
-| Unbounded initial UID list on `SEARCH` | `SEARCH` returns all matching UIDs before `orderUidsByDate()` bounds `ENVELOPE` fetches to the newest ≥250 UIDs | Medium — very large mailboxes still transfer the full UID list on search |
+| Cold mailbox index | The first page may need all matching dates | High for large cold queries |
+| Full UID list on `SEARCH` | Each page checks current membership | Large queries still transfer many UIDs |
 | No IMAP command pipelining control | Relies on ImapFlow auto-pipelining (good) but fetches extra data | Low — ImapFlow handles this well already |
 | No connection keepalive (NOOP) on tool connections | On-demand IMAP connections in `ConnectionManager` may time out during long idle periods | Low-Medium — ImapFlow reconnects on next tool call |
 | `has_attachment` filter is client-side | Post-filter after SEARCH (IMAP limitation) | Low — unavoidable IMAP protocol limitation |
@@ -77,44 +77,21 @@ const transport = nodemailer.createTransport({
 
 **Current state**: Transport pooling is enabled by default (`pool.enabled = true`, `max_connections = 1`, `max_messages = 100`) and can be tuned per account via `config.toml` or `MCP_EMAIL_SMTP_POOL_*`.
 
-#### P1.2 — Bounded UID Sorting & Server-Side Pagination (Partially Implemented)
+#### Paging and metadata
 
-**Impact**: High | **Effort**: Low
+List and search order the full match set by date and UID. Mailoo fetches missing
+metadata in batches and retains dates and attachment presence for the most recent
+folder per connection. See `INDEX_BATCH` and `INDEX_LIMIT` in
+[`imap.service.ts`](../src/services/imap.service.ts) for the batch and retention limits.
+A folder or UIDVALIDITY change drops the index. With no valid UIDVALIDITY or above the limit, a
+request can still sort the full result without retaining that index.
 
-**Current behavior**: `listEmails()` and `searchEmails()` pass matching UIDs to `orderUidsByDate()`, which sorts UIDs ascending and fetches `ENVELOPE` headers only for a bounded window of the newest UIDs (`Math.max(page * pageSize * 3, 250)`) rather than fetching envelopes for every message in mailboxes with >250 messages. Older UIDs outside the window are appended in descending UID order before slicing `uids.slice(start, start + pageSize)`.
-
-**Remaining target**: Avoid fetching the full UID array from `SEARCH` on huge mailboxes when no search filters are active by using `STATUS` (`messages`, `uidNext`) and UID-range constraints:
-```typescript
-// For "page 1, size 20" of an unfiltered mailbox with 10000 messages:
-// 1. Use SEARCH / STATUS to get total count
-// 2. Compute UID range for the desired window
-// 3. FETCH only those UIDs
-```
-
-#### P1.3 — ENVELOPE/BODYSTRUCTURE In-Memory Cache
-
-**Impact**: High | **Effort**: Medium
-
-**Current behavior**: Every `listEmails()` call does a fresh SEARCH + FETCH, even for the same mailbox/page. Navigating back and forth repeats full IMAP round-trips.
-
-**Target behavior**: Cache ENVELOPE and BODYSTRUCTURE per `account:mailbox:UID`, invalidated when `UIDVALIDITY` changes.
-
-```typescript
-interface CacheEntry {
-  envelope: MessageEnvelope;
-  bodyStructure: MessageStructure;
-  flags: string[];
-  cachedAt: number;
-}
-
-// Key: `${account}:${mailbox}:${uid}`
-// Invalidate: when UIDVALIDITY changes or cache exceeds max entries
-// Max entries: configurable, default 1000 per account
-// TTL: none (UIDs are immutable per UIDVALIDITY)
-// Flags: always re-fetch (flags change frequently)
-```
-
-**What it does**: Repeat listings and email metadata lookups are near-instant (<10ms vs 200-500ms). Thread reconstruction benefits most — currently does N FETCHes for N messages in thread.
+Each request repeats SEARCH and fetches the displayed rows, including flags.
+A matching UID list and attachment filter reuse the previous order. A different
+query can reuse immutable metadata for overlapping UIDs. A cold query still has
+to read dates before returning the first page. Server-side ordering could reduce
+that cost if it preserves the same order for equal, missing and malformed dates.
+A UID range alone can miss recent messages imported with low UIDs.
 
 ---
 
@@ -126,11 +103,10 @@ These improvements reduce AI context window consumption — the true bottleneck.
 
 **Impact**: High | **Effort**: Medium
 
-**Current behavior**: Implemented in `src/services/imap.service.ts` (`messageToEmail` and `peekText`):
-1. `getEmail()`, `getEmails()`, and `getThread()` fetch `{ uid: true, envelope: true, flags: true, bodyStructure: true, headers: ['references', 'in-reply-to', 'content-type'] }` instead of `source: true`.
-2. `findTextMimeParts(bodyStructure)` walks the MIME tree (skipping attachments and `message/rfc822` subtrees) to locate the leaf `text/plain` and `text/html` part numbers.
-3. `downloadMimePart()` streams only those text parts via `client.download(uid, part, { uid: true })`.
-4. Only when neither `text/plain` nor `text/html` is found in `bodyStructure` does `messageToEmail()` fall back to a bounded 64 KiB `source` fetch (`FALLBACK_SOURCE_MAX_BYTES = 65_536`).
+In `src/services/imap.service.ts`, `findTextMimeLeaves()` selects the message's own plain text and HTML. If both are missing, it looks for the first embedded message with text. It skips attachments.
+
+- `messageToEmail()` downloads the selected parts. If neither exists and no source is available, it requests a prefix of the message source bounded by `FALLBACK_SOURCE_MAX_BYTES`.
+- `getArrivalData()` reads headers and MIME structure in one read-only FETCH. It downloads text parts only when `includeBody` is enabled and never falls back to the full source.
 
 **Savings**: Avoids downloading multi-megabyte attachments when reading email bodies.
 
@@ -251,7 +227,7 @@ class ImapConnectionPool {
 
 | ❌ Anti-Pattern | Why It's Bad | ✅ Instead |
 |----------------|--------------|------------|
-| Fetch ALL UIDs then slice client-side | O(N) for large mailboxes; wastes memory | UID-range server-side pagination |
+| Page by UID before sorting by date | Imported messages can be skipped or repeated | [Rank the full result by date and UID](#paging-and-metadata) |
 | Download full message source for body | Transfers attachments+HTML when only text needed | Selective MIME part fetch via BODYSTRUCTURE |
 | Return entire thread as full bodies | Blows AI context window (40K+ tokens) | Structured snippets, load on demand |
 | No SMTP connection pooling | TLS+AUTH overhead on every send | `pool: true` in Nodemailer |
@@ -298,4 +274,4 @@ class ImapConnectionPool {
 | Response shaper | Truncation, signature strip, structured summaries |
 | Smart MIME fetcher | Walk BODYSTRUCTURE tree, fetch text/plain only |
 | Reconnect handler | Exponential backoff with jitter |
-| Pagination engine | UID-range server-side pagination |
+| Pagination engine | [Preserve date and UID order](#paging-and-metadata) when moving sorting to the server |

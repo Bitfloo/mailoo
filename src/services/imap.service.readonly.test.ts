@@ -18,98 +18,98 @@ describe('ImapService', () => {
     service = new ImapService(connections);
   });
 
-  describe('peekText', () => {
-    it('uses a readOnly lock and does not fetch source', async () => {
-      client.fetchOne.mockResolvedValue({
-        uid: 10,
-        bodyStructure: { type: 'text/plain', part: '1' },
-      });
-      async function* chunksOf(text: string) {
-        yield Buffer.from(text);
-      }
-      client.download.mockResolvedValue({ content: chunksOf('hello') });
+  describe('getArrivalData', () => {
+    const message = {
+      uid: 10,
+      headers: Buffer.from('From: Billing <sender@example.org>\r\n\r\n'),
+      bodyStructure: {
+        type: 'multipart/mixed',
+        childNodes: [
+          { type: 'text/plain', part: '1' },
+          {
+            part: '2',
+            type: 'application/pdf',
+            disposition: 'attachment',
+            dispositionParameters: { filename: 'inv.pdf' },
+          },
+        ],
+      },
+    };
 
-      const text = await service.peekText('test', '10', 'INBOX');
-
-      expect(text).toBe('hello');
-      expect(client.getMailboxLock).toHaveBeenCalledWith('INBOX', {
-        readOnly: true,
-        acquireTimeout: MAILBOX_LOCK_TIMEOUT_MS,
+    it('should get sender signals and filenames in one read-only fetch without downloading body text', async () => {
+      fetchOneByUid(client, message);
+      const data = await service.getArrivalData('test', '10', 'INBOX', { includeBody: false });
+      expect({
+        from: data.security.fromDomain,
+        body: data.bodyText,
+        attachments: data.attachmentNames,
+        queries: client.fetchOne.mock.calls,
+        parts: client.download.mock.calls,
+      }).toEqual({
+        from: 'example.org',
+        body: '',
+        attachments: [{ filename: 'inv.pdf', mime: 'application/pdf' }],
+        queries: [['10', { uid: true, headers: true, bodyStructure: true }, { uid: true }]],
+        parts: [],
       });
-      expect(client.fetchOne).toHaveBeenCalledWith(
-        '10',
-        { uid: true, bodyStructure: true },
-        { uid: true },
-      );
-      const query = client.fetchOne.mock.calls[0][1];
-      expect(query).not.toHaveProperty('source');
     });
 
-    it('should return the text of a message that has only an HTML body', async () => {
+    it('should read only the HTML text when there is no plain alternative', async () => {
       fetchOneByUid(client, { uid: 10, bodyStructure: { type: 'text/html' } });
-      async function* chunksOf(text: string) {
-        yield Buffer.from(text);
+      async function* chunks() {
+        yield Buffer.from('<p>Hello <b>there</b></p>');
       }
-      client.download.mockResolvedValue({ content: chunksOf('<p>Hello <b>there</b></p>') });
-
-      await expect(service.peekText('test', '10', 'INBOX')).resolves.toBe('Hello there');
+      client.download.mockResolvedValue({ content: chunks() });
+      expect(
+        (await service.getArrivalData('test', '10', 'INBOX', { includeBody: true })).bodyText,
+      ).toBe('Hello there');
     });
 
-    it('should return an empty text when the mailbox has no message with the UID', async () => {
-      fetchOneByUid(client, { uid: 10, bodyStructure: { type: 'text/plain' } });
-
-      await expect(service.peekText('test', '11', 'INBOX')).resolves.toBe('');
-    });
-  });
-
-  describe('peekAttachments', () => {
-    it('should return no attachments when the mailbox has no message with the UID', async () => {
-      fetchOneByUid(client, { uid: 10, bodyStructure: { type: 'text/plain' } });
-
-      await expect(service.peekAttachments('test', '11', 'INBOX')).resolves.toEqual([]);
+    it('should retain the attachment names if the requested text cannot be downloaded', async () => {
+      fetchOneByUid(client, message);
+      client.download.mockRejectedValue(new Error('part unavailable'));
+      const data = await service.getArrivalData('test', '10', 'INBOX', { includeBody: true });
+      expect([data.bodyText, data.attachmentNames]).toEqual([
+        '',
+        [{ filename: 'inv.pdf', mime: 'application/pdf' }],
+      ]);
     });
 
-    it('uses a readOnly lock and does not fetch source', async () => {
-      client.fetchOne.mockResolvedValue({
-        uid: 10,
-        bodyStructure: { type: 'text/plain', part: '1' },
-      });
-
-      await service.peekAttachments('test', '10', 'INBOX');
-
-      expect(client.getMailboxLock).toHaveBeenCalledWith('INBOX', {
-        readOnly: true,
-        acquireTimeout: MAILBOX_LOCK_TIMEOUT_MS,
-      });
-      expect(client.fetchOne).toHaveBeenCalledWith(
-        '10',
-        { uid: true, bodyStructure: true },
-        { uid: true },
-      );
-      const query = client.fetchOne.mock.calls[0][1];
-      expect(query).not.toHaveProperty('source');
+    it('should stop classification if the UID has disappeared', async () => {
+      fetchOneByUid(client, message);
+      await expect(
+        service.getArrivalData('test', '11', 'INBOX', { includeBody: false }),
+      ).rejects.toThrow('Email 11 not found');
     });
 
-    it('should return attachment filename and mime from bodyStructure', async () => {
-      client.fetchOne.mockResolvedValue({
-        uid: 10,
-        bodyStructure: {
-          type: 'multipart/mixed',
-          childNodes: [
-            { type: 'text/plain', part: '1' },
-            {
-              part: '2',
-              type: 'application/pdf',
-              disposition: 'attachment',
-              dispositionParameters: { filename: 'inv.pdf' },
-            },
-          ],
-        },
-      });
+    it.each<[string, () => Promise<unknown>]>([
+      ['label', async () => service.addLabel('test', '10', 'INBOX', 'Work', '11')],
+      ['flag', async () => service.setFlags('test', '10', 'INBOX', 'flag', '11')],
+      ['move', async () => service.moveEmail('test', '10', 'INBOX', 'Archive', '11')],
+      [
+        'classify',
+        async () =>
+          service.getArrivalData('test', '10', 'INBOX', {
+            includeBody: true,
+            expectedUidValidity: '11',
+          }),
+      ],
+    ])('should reject a stale mailbox generation before %s', async (_step, act) => {
+      Object.assign(client, { mailbox: { uidValidity: 12n } });
+      fetchOneByUid(client, message);
+      await expect(act()).rejects.toThrow(/UIDVALIDITY/);
+      expect(client.fetchAll.mock.calls).toEqual([]);
+      expect([
+        client.messageFlagsAdd.mock.calls,
+        client.messageMove.mock.calls,
+        client.fetchOne.mock.calls,
+      ]).toEqual([[], [], []]);
+    });
 
-      const attachments = await service.peekAttachments('test', '10', 'INBOX');
-
-      expect(attachments).toEqual([{ filename: 'inv.pdf', mime: 'application/pdf' }]);
+    it('should list candidate folders without fetching message counts', async () => {
+      client.list.mockResolvedValue([{ path: 'INBOX' }, { path: 'Archive' }]);
+      const paths = await service.listMailboxPaths('test');
+      expect([paths, client.status.mock.calls]).toEqual([['INBOX', 'Archive'], []]);
     });
   });
 

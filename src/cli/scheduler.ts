@@ -48,17 +48,22 @@ async function withScheduler<T>(
   }
 }
 
-type CheckResult = Awaited<ReturnType<SchedulerService['checkAndSend']>>;
+type CheckResult = Awaited<ReturnType<SchedulerService['checkAndSend']>> & { readOnly?: true };
 
 export async function checkScheduledEmails(
   config: AppConfig,
   queueDir?: string,
 ): Promise<CheckResult> {
+  // cron and launchd run outside the server's read-only startup guard.
+  if (config.settings.readOnly) {
+    return { sent: 0, failed: 0, deferred: 0, errors: [], readOnly: true };
+  }
   return withScheduler(config, async (scheduler) => scheduler.checkAndSend(), queueDir);
 }
 
 /** What `mailoo scheduler check` prints for one check. */
 export function formatCheckResult(result: CheckResult): string[] {
+  if (result.readOnly) return ['Read-only mode. Scheduled emails remain queued.'];
   const lines: string[] = [];
   if (result.sent > 0) {
     lines.push(`✅ Sent ${result.sent} scheduled email(s)`);

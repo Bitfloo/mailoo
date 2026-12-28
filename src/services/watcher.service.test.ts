@@ -164,6 +164,38 @@ describe('WatcherService arrival folder', () => {
 });
 
 describe('WatcherService failed fetch', () => {
+  it('should retry a refused FETCH with backoff even without a new EXISTS', async () => {
+    fake.fetchErrors.push(new Error('Busy'), new Error('Still busy'));
+    const { watcher, arrivals } = watch();
+    await watcher.start();
+    await advance(AUTO_IDLE_DELAY_MS);
+    deliver('INBOX', 'Waiting');
+    await settle();
+    await advance(999);
+    expect(fake.clients[0].fetchCount).toBe(1);
+    await advance(1);
+    expect(fake.clients[0].fetchCount).toBe(2);
+    await advance(1_999);
+    expect(arrivedSubjects(arrivals)).toEqual([]);
+    await advance(1);
+    expect(arrivedSubjects(arrivals)).toEqual(['Waiting']);
+  });
+
+  it('should cancel a pending FETCH retry on stop', async () => {
+    fake.fetchErrors.push(new Error('Busy'));
+    const { watcher, arrivals } = watch();
+    await watcher.start();
+    await advance(AUTO_IDLE_DELAY_MS);
+    deliver('INBOX', 'Waiting');
+    await settle();
+    await watcher.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(60_000);
+    expect({ attempts: fake.clients.length, arrivals }).toEqual({ attempts: 1, arrivals: [] });
+  });
+});
+
+describe('WatcherService delivery after a failed fetch', () => {
   it('should report the next message after a fetch failed', async () => {
     fake.fetchErrors.push(new Error('Command failed'));
     const { watcher, arrivals } = watch();
@@ -171,9 +203,8 @@ describe('WatcherService failed fetch', () => {
     await advance(AUTO_IDLE_DELAY_MS);
     deliver('INBOX', 'Lost');
     await settle();
-    await advance(AUTO_IDLE_DELAY_MS);
     deliver('INBOX', 'Next');
-    await settle();
+    await advance(AUTO_IDLE_DELAY_MS);
     expect(arrivedSubjects(arrivals)).toEqual(['Lost', 'Next']);
   });
 

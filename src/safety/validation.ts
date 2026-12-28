@@ -46,17 +46,27 @@ export function sanitizeMailboxName(name: string): string {
  * A sequence-set (`1:*`, `1,2`) or a non-integer prefix addresses a different
  * message than the single id the caller passed.
  * @param emailId - Caller-supplied message id.
+ * @param label - Identifies the malformed entry in a batch.
  * @returns The same string when it is a single UID.
  */
-export function parseMessageUid(emailId: string): string {
+export function parseMessageUid(emailId: string, label = 'Email ID'): string {
   if (!/^[1-9][0-9]{0,9}$/.test(emailId)) {
-    throw new Error('Email ID must be a positive integer UID');
+    throw new Error(`${label} must be a positive integer UID`);
   }
   const uid = Number(emailId);
   if (!Number.isSafeInteger(uid) || uid > MAX_MESSAGE_UID) {
     throw new Error('Email ID must be a positive integer UID');
   }
   return emailId;
+}
+
+/** Validate before converting to numbers, so "1e2" cannot target UID 100. */
+export function bulkUidSet(ids: readonly (string | number)[]): number[] {
+  const uids = ids.map((id) => {
+    const uid = parseMessageUid(String(id).trim(), `Invalid email ID "${id}":`);
+    return Number(uid);
+  });
+  return [...new Set(uids)];
 }
 
 /**

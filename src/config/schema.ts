@@ -142,6 +142,7 @@ export const AlertsConfigSchema = z.object({
 });
 
 export const HooksConfigSchema = z.object({
+  accounts: z.array(z.string().min(1)).optional(),
   on_new_email: z.enum(['triage', 'notify', 'none']).default('notify'),
   preset: z
     .enum(['inbox-zero', 'gtd', 'priority-focus', 'notification-only', 'custom'])

@@ -144,10 +144,12 @@ describe('HooksService alerts', () => {
     });
   });
 
-  it('should log a failed flush with its reason', async () => {
+  it('should log a failed alert with its reason', async () => {
     alert.mockRejectedValue(new Error('alert down'));
     start({}, { handle: vi.fn().mockResolvedValue({ kind: 'noop' }) });
     await deliver();
-    expect(logged('flushBatch')).toEqual([['warning', 'hooks', 'flushBatch failed: alert down']]);
+    expect(logged('Notification failed')).toEqual([
+      ['warning', 'hooks', 'Notification failed: alert down'],
+    ]);
   });
 });

@@ -320,6 +320,18 @@ describe('Config Loader', () => {
       await expect(loadRawConfig(configPath)).rejects.toThrow(`Config file ${configPath}`);
     });
 
+    it.each([{ accounts: [] }, { accounts: ['test'] }])(
+      'should preserve hook scope $accounts',
+      async ({ accounts }) => {
+        const file = path.join(sandbox.dir, 'config.toml');
+        await writeOwnerOnly(
+          file,
+          `${MINIMAL_TOML}\n[settings.hooks]\naccounts = ${JSON.stringify(accounts)}\n`,
+        );
+        expect((await loadConfig(file)).settings.hooks.accounts).toEqual(accounts);
+      },
+    );
+
     describe('defaults for optional fields', () => {
       let config: AppConfig;
 

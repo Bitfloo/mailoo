@@ -6,6 +6,7 @@
  */
 
 import crypto from 'node:crypto';
+import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -16,7 +17,7 @@ import { recipientEmail, validateInputLength } from '../safety/validation.js';
 import type { ScheduledEmail, SendResult } from '../types/index.js';
 import writeFileAtomic from '../utils/atomic-write.js';
 import { acquireClaim, errnoCode, releaseClaim, startClaimRenewal } from '../utils/file-claim.js';
-import ensurePrivateDir, { assertOwnDirectory } from '../utils/private-dir.js';
+import ensurePrivateDir, { assertOwnDirectory, tightenPrivateDir } from '../utils/private-dir.js';
 import type ImapService from './imap.service.js';
 import type SmtpService from './smtp.service.js';
 
@@ -103,10 +104,21 @@ async function claimSchedule(
   return acquireClaim(lockFile(dir, id), STALE_LOCK_MS, now);
 }
 
-async function readScheduled(filePath: string): Promise<ScheduledEmail | undefined> {
+async function readQueueRecord(filePath: string): Promise<ScheduledEmail> {
+  const info = await fs.lstat(filePath);
+  const uid = process.getuid?.();
+  if (!info.isFile() || (uid !== undefined && info.uid !== uid)) {
+    throw new Error('The scheduled queue file is not a regular file owned by this user');
+  }
+  // Refuse a link swapped in after lstat, even in a queue that used to be writable by others.
+  // eslint-disable-next-line no-bitwise -- open flags are a bitmask
+  const flag = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
+  return JSON.parse(await fs.readFile(filePath, { encoding: 'utf8', flag })) as ScheduledEmail;
+}
+
+async function readQueueRecordIfPresent(filePath: string): Promise<ScheduledEmail | undefined> {
   try {
-    const content = await fs.readFile(filePath, 'utf-8');
-    return JSON.parse(content) as ScheduledEmail;
+    return await readQueueRecord(filePath);
   } catch (err) {
     if (errnoCode(err) === 'ENOENT') return undefined;
     throw err;
@@ -201,8 +213,7 @@ async function countLiveSchedules(dir: string): Promise<number> {
       const id = scheduleIdFromFilename(name);
       if (!id) return undefined;
       try {
-        const content = await fs.readFile(queueFile(dir, id), 'utf-8');
-        const scheduled = JSON.parse(content) as ScheduledEmail;
+        const scheduled = await readQueueRecord(queueFile(dir, id));
         return scheduled.status;
       } catch {
         return undefined;
@@ -338,8 +349,8 @@ export default class SchedulerService {
     });
     const sendAtDate = parseSendAt(options.sendAt);
 
-    await this.ensureDirs();
     return this.enqueueSchedule(async () => {
+      await this.prepareQueue('create');
       const pendingCount = await countLiveSchedules(this.pendingDir);
       if (pendingCount >= MAX_PENDING_SCHEDULES) {
         throw new Error(`Too many scheduled emails (maximum ${MAX_PENDING_SCHEDULES})`);
@@ -391,6 +402,7 @@ export default class SchedulerService {
   ): Promise<ScheduledEmail[]> {
     const status = options.status ?? 'pending';
     const emails: ScheduledEmail[] = [];
+    await this.prepareQueue('existing');
 
     // Read pending/sending/failed from main dir
     if (status !== 'sent') {
@@ -420,10 +432,10 @@ export default class SchedulerService {
     const filePath = queueFile(this.pendingDir, scheduleId);
     let draftDeleted = false;
     let claimToken: string | undefined;
+    await this.prepareQueue('existing');
 
     try {
-      const content = await fs.readFile(filePath, 'utf-8');
-      const scheduled = JSON.parse(content) as ScheduledEmail;
+      const scheduled = await readQueueRecord(filePath);
       assertCancellable(scheduled);
 
       claimToken = await claimSchedule(this.pendingDir, scheduleId);
@@ -431,7 +443,7 @@ export default class SchedulerService {
         throw new Error(CANCEL_ALREADY_BEING_SENT);
       }
 
-      const current = await readScheduled(filePath);
+      const current = await readQueueRecordIfPresent(filePath);
       if (!current) {
         throw new Error(scheduledEmailNotFound(scheduleId));
       }
@@ -475,7 +487,7 @@ export default class SchedulerService {
     errors: string[];
   }> {
     const result = { sent: 0, failed: 0, deferred: 0, errors: [] as string[] };
-    await this.ensureDirs();
+    await this.prepareQueue('create');
 
     let files: string[];
     try {
@@ -514,19 +526,19 @@ export default class SchedulerService {
     return run;
   }
 
-  private async ensureDirs(): Promise<void> {
-    // A separate cron process reaches the queue without a server start, so the state root is
-    // tightened here, before the queue is looked at: group members then cannot swap the queue
-    // directory. A queue directory that is not this user's own is refused, not read.
+  private async prepareQueue(mode: 'existing' | 'create'): Promise<void> {
+    // CLI processes skip server startup. Restrict each parent before inspecting the child
+    // so group members cannot swap directories. Listing must not create a missing queue.
     await restrictStateDir();
+    const prepare = mode === 'create' ? ensurePrivateDir : tightenPrivateDir;
     await assertOwnDirectory(this.pendingDir, 'scheduled queue directory');
+    await prepare(this.pendingDir);
     await assertOwnDirectory(this.sentDir, 'scheduled queue directory');
-    await ensurePrivateDir(this.pendingDir);
-    await ensurePrivateDir(this.sentDir);
+    await prepare(this.sentDir);
   }
 
   private async writeScheduledFile(scheduled: ScheduledEmail): Promise<void> {
-    await this.ensureDirs();
+    await this.prepareQueue('create');
     const filePath = queueFile(this.pendingDir, scheduled.id);
     await writeFileAtomic(filePath, JSON.stringify(scheduled, null, 2));
   }
@@ -538,8 +550,7 @@ export default class SchedulerService {
     let claimToken: string | undefined;
 
     try {
-      const content = await fs.readFile(filePath, 'utf-8');
-      const scheduled = JSON.parse(content) as ScheduledEmail;
+      const scheduled = await readQueueRecord(filePath);
       const delivered = isDelivered(scheduled, id);
       if (!delivered && !isDue(scheduled, id, now)) return { outcome: 'skipped' };
 
@@ -549,7 +560,6 @@ export default class SchedulerService {
       return await this.sendIfStillDue(filePath, id, now);
     } catch (err) {
       const errorMsg = errorMessage(err);
-      await this.writeSendFailure(id, errorMsg);
       return { outcome: 'failed', error: errorMsg };
     } finally {
       if (claimToken) await releaseClaim(lockFile(this.pendingDir, id), claimToken);
@@ -562,10 +572,17 @@ export default class SchedulerService {
     return { outcome: 'skipped' };
   }
 
-  /** Under the claim: read the record again, then fail it if it is out of attempts or send it. */
   private async sendIfStillDue(filePath: string, id: string, now: number): Promise<Delivery> {
-    const fresh = await readScheduled(filePath);
+    const fresh = await readQueueRecordIfPresent(filePath);
     if (!fresh || !isDue(fresh, id, now)) return { outcome: 'skipped' };
+    // A previous worker may have died after SMTP accepted DATA. A stale claim
+    // permits inspecting that record but cannot establish that a resend is safe.
+    if (fresh.status === 'sending') {
+      const error =
+        'Delivery unknown after interruption. Check Sent and the recipient before rescheduling.';
+      await this.writeScheduledFile({ ...fresh, status: 'failed', lastError: error });
+      return { outcome: 'failed', error };
+    }
     if (fresh.attempts >= MAX_ATTEMPTS) {
       fresh.status = 'failed';
       fresh.lastError = 'Max retry attempts exceeded';
@@ -599,7 +616,11 @@ export default class SchedulerService {
           references: sending.references,
         });
       } catch (err) {
-        if (!(err instanceof RateLimitError)) throw err;
+        if (!(err instanceof RateLimitError)) {
+          const error = errorMessage(err);
+          await this.writeSendFailure(id, error);
+          return { outcome: 'failed', error };
+        }
         // Nothing reached SMTP, so this check is not an attempt. Restore the record as it was queued.
         await this.writeScheduledFile({ ...queued, lastError: err.message });
         return { outcome: 'deferred' };
@@ -667,8 +688,7 @@ export default class SchedulerService {
   private async writeSendFailure(id: string, errorMsg: string): Promise<void> {
     const filePath = queueFile(this.pendingDir, id);
     try {
-      const content = await fs.readFile(filePath, 'utf-8');
-      const scheduled = JSON.parse(content) as ScheduledEmail;
+      const scheduled = await readQueueRecord(filePath);
       scheduled.status = scheduled.attempts >= MAX_ATTEMPTS ? 'failed' : 'pending';
       scheduled.lastError = errorMsg;
       await writeFileAtomic(filePath, JSON.stringify(scheduled, null, 2));
@@ -686,8 +706,7 @@ export default class SchedulerService {
         const id = scheduleIdFromFilename(file);
         if (!id) continue; // eslint-disable-line no-continue
         try {
-          const content = await fs.readFile(queueFile(dirPath, id), 'utf-8'); // eslint-disable-line no-await-in-loop
-          const scheduled = JSON.parse(content) as ScheduledEmail;
+          const scheduled = await readQueueRecord(queueFile(dirPath, id)); // eslint-disable-line no-await-in-loop
           if (scheduled.id !== id) continue; // eslint-disable-line no-continue
           emails.push(scheduled);
         } catch {

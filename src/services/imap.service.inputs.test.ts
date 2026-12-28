@@ -32,8 +32,10 @@ describe('ImapService', () => {
       ['downloadAttachment', async (svc) => svc.downloadAttachment('test', '01', 'INBOX', 'a.txt')],
       ['exportEmail', async (svc) => svc.exportEmail('test', '1:*', 'INBOX', 1024)],
       ['getEmailSecurity', async (svc) => svc.getEmailSecurity('test', '1e2', 'INBOX')],
-      ['peekText', async (svc) => svc.peekText('test', ' 4', 'INBOX')],
-      ['peekAttachments', async (svc) => svc.peekAttachments('test', '$', 'INBOX')],
+      [
+        'getArrivalData',
+        async (svc) => svc.getArrivalData('test', ' 4', 'INBOX', { includeBody: true }),
+      ],
       [
         'saveEmailAttachments',
         async (svc) => svc.saveEmailAttachments('test', '1:*', 'INBOX', '/tmp/x'),
@@ -65,8 +67,10 @@ describe('ImapService', () => {
       ],
       ['exportEmail', async (svc) => svc.exportEmail('test', '8', 'INBOX\r\nSent', 1024)],
       ['getEmailSecurity', async (svc) => svc.getEmailSecurity('test', '8', 'INBOX\r\nSent')],
-      ['peekText', async (svc) => svc.peekText('test', '8', 'INBOX\nSent')],
-      ['peekAttachments', async (svc) => svc.peekAttachments('test', '8', 'INBOX\r\nSent')],
+      [
+        'getArrivalData',
+        async (svc) => svc.getArrivalData('test', '8', 'INBOX\nSent', { includeBody: false }),
+      ],
       [
         'saveEmailAttachments',
         async (svc) => svc.saveEmailAttachments('test', '8', 'INBOX\nSent', '/tmp/x'),

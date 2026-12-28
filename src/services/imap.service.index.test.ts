@@ -1,0 +1,65 @@
+import type { FetchMessageObject, FetchQueryObject } from 'imapflow';
+
+import {
+  createMockConnectionManager,
+  createMockImapClient,
+  requireUidRange,
+} from '../test-support/imap-client-fake.js';
+import ImapService from './imap.service.js';
+
+it('should reuse dates and attachment data when three of 100,000 unread messages change', async () => {
+  const client = createMockImapClient();
+  Object.assign(client, { mailbox: { uidValidity: 8n, path: 'INBOX' } });
+  const service = new ImapService(createMockConnectionManager(client));
+  // The measured regression occurs at 100,000 matches. Gaps distinguish UIDs from sequence numbers.
+  const ids = Array.from({ length: 100_000 }, (_, i) => (i + 1) * 2);
+  client.search.mockResolvedValue(ids);
+  client.fetch.mockImplementation(async function* fetchRows(
+    range: string,
+    query: FetchQueryObject,
+    options,
+  ) {
+    requireUidRange('fetch', range, options);
+    yield* range
+      .split(',')
+      .map(Number)
+      .map(
+        (uid): FetchMessageObject => ({
+          seq: uid / 2,
+          uid,
+          ...(query.envelope
+            ? { envelope: { date: new Date(uid * 1000), subject: uid === 2 ? 'Message' : 'Other' } }
+            : {}),
+          ...(query.flags ? { flags: new Set(uid <= 6 ? ['\\Seen'] : []) } : {}),
+          ...(query.bodyStructure ? { bodyStructure: { type: 'text/plain' } } : {}),
+        }),
+      );
+  });
+  const indexReads = () =>
+    client.fetch.mock.calls
+      .filter(([, query]) => query.envelope && !query.flags)
+      .map(([range]) => range);
+
+  const filter = { seen: false, hasAttachment: false, pageSize: 2 };
+  await service.listEmails('test', filter);
+  client.fetch.mockClear();
+  client.search.mockResolvedValue([...ids.slice(3), 200_002, 200_004, 200_006]);
+  const first = await service.listEmails('test', filter);
+  const second = await service.listEmails('test', { ...filter, page: 2 });
+  const newEntries = indexReads();
+
+  // Read mail can still match a subject search. Restoring a date cannot restore its MIME data.
+  client.fetch.mockClear();
+  client.search.mockResolvedValue([2]);
+  await service.searchEmails('test', 'Message');
+  await service.searchEmails('test', 'Message', { hasAttachment: false });
+  expect({
+    order: [...first.items, ...second.items].map(({ id }) => id),
+    newEntries,
+    restored: indexReads(),
+  }).toEqual({
+    order: ['200006', '200004', '200002', '200000'],
+    newEntries: ['200002,200004,200006'],
+    restored: ['2', '2'],
+  });
+});

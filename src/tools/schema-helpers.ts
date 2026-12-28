@@ -112,17 +112,6 @@ export function normalizeStringIds(ids: (string | number)[]): string[] {
   return ids.map((id) => String(id).trim());
 }
 
-/** Normalize an array of string/number IDs to positive integer UIDs. */
-export function normalizeNumericIds(ids: (string | number)[]): number[] {
-  return ids.map((id) => {
-    const num = typeof id === 'number' ? id : Number(String(id).trim());
-    if (!Number.isInteger(num) || num <= 0) {
-      throw new Error(`Invalid email ID "${id}": must be a positive integer UID`);
-    }
-    return num;
-  });
-}
-
 /**
  * Attachment filter fields supporting both camelCase `hasAttachment` and
  * snake_case `has_attachment`.
@@ -194,14 +183,12 @@ export function structuredToolResult(
 }
 
 /**
- * Warning for a result built from a SEARCH answer imapflow could not keep in full.
- *
- * Why: the flag also fires when the library drops entries it cannot read, not only at the 2^24
- * UID cap, so the text names the library rather than a threshold. When the cap is the cause, the
- * UIDs kept are the lowest ones, which leaves the newest messages out.
+ * A list can be partial when imapflow discards SEARCH entries or FETCH omits
+ * requested messages. At the SEARCH cap imapflow keeps the lowest UIDs, so
+ * the newest messages may be missing.
  */
 export const PARTIAL_LIST_NOTICE =
-  '⚠️ imapflow could not keep the whole SEARCH answer; the list is partial and may miss the newest messages.';
+  '⚠️ Incomplete IMAP search or fetch. The list is partial and may miss the newest messages.';
 
 export const PARTIAL_SCAN_NOTICE =
   '⚠️ imapflow could not keep the whole SEARCH answer; the scan is partial and may miss the newest messages.';

@@ -94,6 +94,7 @@ host = "smtp.example.com"
       MCP_EMAIL_WATCHER_ENABLED: 'true',
       MCP_EMAIL_WATCHER_FOLDERS: 'INBOX, Work',
       MCP_EMAIL_WATCHER_IDLE_TIMEOUT: '600',
+      MCP_EMAIL_HOOK_ACCOUNTS: 'work, other',
       MCP_EMAIL_HOOK_ON_NEW_EMAIL: 'triage',
       MCP_EMAIL_HOOK_PRESET: 'gtd',
       MCP_EMAIL_HOOK_AUTO_LABEL: 'true',
@@ -144,6 +145,7 @@ host = "smtp.example.com"
         watcher: { enabled: true, folders: ['INBOX', 'Work'], idleTimeout: 600 },
         systemOne: { enabled: true },
         hooks: {
+          accounts: ['work', 'other'],
           onNewEmail: 'triage',
           preset: 'gtd',
           autoLabel: true,
