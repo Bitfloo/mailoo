@@ -126,6 +126,12 @@ merge it with a merge commit, so the commit the tag names stays in
 `develop`'s history. Then push the tag with `git push origin v<version>`; the
 tag starts the publish.
 
+The `npm` and `aliases` jobs use the same pnpm version as the image build.
+The lock in `docker/pnpm-cli` pins the executable for the GitHub runner.
+[Trusted publishing](https://pnpm.io/cli/publish#--provenance) uses GitHub OIDC
+and requires the repository name `Bitfloo/mailoo` and workflow `release.yml`
+in the npm trust settings for each package.
+
 npm aliases: the names in `scripts/npm-aliases.txt` are static shims that start
 `@bitfloo/mailoo` (`scripts/build-npm-alias.sh`). The release workflow republishes
 each one at the release version, after the main package, with an exact dependency

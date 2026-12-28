@@ -345,8 +345,7 @@ config.toml
 .config/mailoo/
 .config/email-mcp/
 package-lock.json
-# npm bootstraps need their own locks; the server stays pnpm-only.
-!tools/npm-cli/package-lock.json
+# The image and release bootstrap share this npm lock.
 !docker/pnpm-cli/package-lock.json
 .tmp-mailoo-att-*
 .tmp*

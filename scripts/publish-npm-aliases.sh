@@ -25,14 +25,23 @@ case $# in
 esac
 
 if [[ -z ${GITHUB_ACTIONS:-} ]]; then
+  cli=npm
   flags+=(--auth-type=web)
+else
+  # Publishing changes directories, so a relative path could select another client.
+  cli=${RELEASE_PNPM:-}
+  if [[ $cli != /* || ! -x $cli ]]; then
+    echo "RELEASE_PNPM must point to the locked pnpm executable by absolute path" >&2
+    exit 1
+  fi
+  flags+=(--provenance --ignore-scripts)
 fi
 # An alias depends on exactly this version of the main package, so one published before that
 # version exists would not install. Right after the npm job the check is skipped: the registry can
 # answer 404 for a version that was published a moment ago. When that job was skipped nothing
 # published the version in this run, so it is checked there too.
 if [[ -z ${GITHUB_ACTIONS:-} || ${NPM_JOB_RESULT:-} == skipped ]]; then
-  npm view "$main@$version" version >/dev/null 2>&1 || {
+  "$cli" view "$main@$version" version >/dev/null 2>&1 || {
     echo "$main@$version is not on npm: run this at a released version" >&2
     exit 1
   }
@@ -45,14 +54,17 @@ trap 'rm -rf "$scratch"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Sets `listed` to the repository.url of a package that is on npm. Returns 1 for a package that is
-# not (E404) and 2 for any other failure: an outage is not a reason to publish, nor to skip.
+# A missing version permits the ownership check. An outage or denied lookup
+# must never turn into permission to publish, even if the next request works.
 lookup() {
-  local outcome=0
-  listed=$(npm view "$1" repository.url 2>"$scratch/errors") || {
-    if grep -q E404 "$scratch/errors"; then outcome=1; else cat "$scratch/errors" >&2; outcome=2; fi
-  }
-  return "$outcome"
+  if listed=$(NO_COLOR=1 "$cli" view "$1" "$2" 2>"$scratch/errors"); then return 0; fi
+  if grep -Exq 'npm error code E404|Error: ERR_PNPM_FETCH_404' "$scratch/errors" ||
+    { [[ $2 == version ]] && grep -Fxq 'Error: ERR_PNPM_PACKAGE_NOT_FOUND' "$scratch/errors"; }; then
+    return 1
+  fi
+  cat "$scratch/errors" >&2
+  echo "could not look up $1 on npm" >&2
+  return 2
 }
 
 status=0
@@ -60,14 +72,16 @@ status=0
 # reading the list there would hand it the list instead of the terminal.
 while IFS= read -r name <&3 || [[ -n $name ]]; do
   [[ -z $name || $name == \#* ]] && continue
-  if npm view "$name@$version" version >/dev/null 2>&1; then
+  if lookup "$name@$version" version; then
     echo "skip $name@$version: already published"
+    continue
+  elif (( $? == 2 )); then
+    status=1
     continue
   fi
   found=0
-  lookup "$name" || found=$?
+  lookup "$name" repository.url || found=$?
   if ((found == 2)); then
-    echo "could not look up $name on npm" >&2
     status=1
     continue
   fi
@@ -85,7 +99,7 @@ while IFS= read -r name <&3 || [[ -n $name ]]; do
   echo "publish $name@$version"
   if ! {
     bash "$root/scripts/build-npm-alias.sh" "$name" "$dir" &&
-      (cd "$dir" && npm publish --access public ${flags[@]+"${flags[@]}"})
+      (cd "$dir" && "$cli" publish --access public "${flags[@]}")
   }; then
     status=1
   fi

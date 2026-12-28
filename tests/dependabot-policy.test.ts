@@ -9,8 +9,7 @@ import { lockPeerRange, nextMajor, peerCeiling } from './held-majors.js';
 
 interface Update {
   'package-ecosystem': string;
-  directory?: string;
-  directories?: string[];
+  directory: string;
   schedule?: Record<string, string>;
   'open-pull-requests-limit'?: number;
   groups?: Record<
@@ -54,10 +53,10 @@ describe('dependabot groups', () => {
 
   const dockerfiles = ['Dockerfile', 'Dockerfile.*', '**/Dockerfile', '**/Dockerfile.*'];
 
-  function covered(ecosystem: string): (string | undefined)[] {
+  function covered(ecosystem: string): string[] {
     return updates
       .filter((update) => update['package-ecosystem'] === ecosystem)
-      .flatMap((update) => update.directories ?? [update.directory]);
+      .map((update) => update.directory);
   }
 
   /** The major after the one every tracked Dockerfile's node base image runs. */
@@ -88,18 +87,6 @@ describe('dependabot groups', () => {
       throw new Error(`expected one node major across the Dockerfiles, got ${[...majors]}`);
     }
     return `${Number([...majors][0]) + 1}.0.0`;
-  }
-
-  /** The major after the one the release npm CLI in tools/npm-cli pins. */
-  function nextNpmCliMajor(): string {
-    const manifest = JSON.parse(
-      readFileSync(join(repoRoot, 'tools/npm-cli/package.json'), 'utf8'),
-    ) as { dependencies: Record<string, string> };
-    const major = manifest.dependencies.npm?.match(/^(\d+)\./)?.[1];
-    if (!major) {
-      throw new Error('tools/npm-cli/package.json has no versioned npm');
-    }
-    return `${Number(major) + 1}.0.0`;
   }
 
   /** An ignore entry that names a dependency and nothing else, so it drops every update to it. */
@@ -146,7 +133,7 @@ describe('dependabot groups', () => {
   });
 
   it('should update every npm manifest the repository tracks', () => {
-    // With only / listed, the release npm CLI and the image pnpm CLI never got an update.
+    // A root update skips the nested lock shared by the publishers and Docker.
     const npm = covered('npm');
     expect(
       trackedDirs(['package.json', '**/package.json']).filter((dir) => !npm.includes(dir)),
@@ -164,8 +151,7 @@ describe('dependabot groups', () => {
 
   it('should hold each blocked major at the first version its holder rules out', () => {
     // A missing hold lets Dependabot open a major that breaks lint or the build. A hold at the
-    // manifest's own major blocks that major's patches too. Every update is read: the tooling
-    // CLI update holds the npm major, derived from its own manifest.
+    // manifest's own major blocks that major's patches too.
     // Dependabot applies every entry, so a duplicate with a lower floor or an extra key such as
     // update-types changes what is held. Each entry is read whole and kept, not merged by name.
     const eslintCeiling = peerCeiling(lockPeerRange('eslint-config-airbnb-extended', 'eslint'));
@@ -177,7 +163,6 @@ describe('dependabot groups', () => {
         vite: nextMajor('vite'),
         '@types/node': nextMajor('@types/node'),
         node: nextImageMajor(),
-        npm: nextNpmCliMajor(),
       }).sort(byName),
     );
   });
@@ -185,20 +170,13 @@ describe('dependabot groups', () => {
   it('should ignore only pnpm, and only in the tooling CLI update', () => {
     // Dependabot bumps docker/pnpm-cli alone, but packageManager and the corepack hash pins have
     // to move in the same commit (tests/ci-policy.test.ts), so its pnpm pull request always fails.
-    // Any other whole ignore would stop that dependency's updates for good, and a wider entry in
-    // the tooling update would also hold back the npm CLI it shares with pnpm.
     expect(
       updates.flatMap((update) =>
         (update.ignore ?? [])
           .filter(isWholeIgnore)
-          .map((entry) => [update.directories ?? [update.directory], entry['dependency-name']]),
+          .map((entry) => [update.directory, entry['dependency-name']]),
       ),
-    ).toEqual([[['/tools/npm-cli', '/docker/pnpm-cli'], 'pnpm']]);
-    const tooling = updates.find((update) => update.directories?.includes('/docker/pnpm-cli'));
-    expect(tooling?.ignore).toEqual([
-      { 'dependency-name': 'pnpm' },
-      { 'dependency-name': 'npm', versions: [`>=${nextNpmCliMajor()}`] },
-    ]);
+    ).toEqual([['/docker/pnpm-cli', 'pnpm']]);
   });
 
   it.each(['~9.0.0', '9.0.0'])('should refuse %j as a peer range with no ceiling', (range) => {
@@ -218,15 +196,15 @@ describe('dependabot groups', () => {
     expect(
       updates.map((update) => [
         update['package-ecosystem'],
-        update.directories ?? [update.directory],
+        update.directory,
         update.schedule,
         update['open-pull-requests-limit'],
       ]),
     ).toEqual([
-      ['npm', ['/'], weekly, 10],
-      ['npm', ['/tools/npm-cli', '/docker/pnpm-cli'], weekly, 2],
-      ['github-actions', ['/'], weekly, 5],
-      ['docker', ['/'], weekly, 2],
+      ['npm', '/', weekly, 10],
+      ['npm', '/docker/pnpm-cli', weekly, 2],
+      ['github-actions', '/', weekly, 5],
+      ['docker', '/', weekly, 2],
     ]);
   });
 
@@ -274,7 +252,7 @@ describe('dependabot groups', () => {
       {
         keys: [
           'cooldown',
-          'directories',
+          'directory',
           'ignore',
           'open-pull-requests-limit',
           'package-ecosystem',

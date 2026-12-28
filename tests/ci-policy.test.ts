@@ -20,8 +20,6 @@ import { unpinnedUses } from './workflow-scan.js';
 import {
   jobSections,
   onBlock,
-  releaseSteps,
-  releaseYml,
   requireTools,
   stepEnv,
   triggers,
@@ -192,18 +190,6 @@ describe('CI spend policy', () => {
   });
 });
 
-function exactVersion(version: string): [number, number, number] | null {
-  const match = version.match(/^(\d+)\.(\d+)\.(\d+)$/);
-  if (!match) {
-    return null;
-  }
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-const npmCli = JSON.parse(readFileSync(join(repoRoot, 'tools/npm-cli/package.json'), 'utf8')) as {
-  dependencies: { npm: string };
-  packageManager?: string;
-};
 const pnpmCli = JSON.parse(
   readFileSync(join(repoRoot, 'docker/pnpm-cli/package.json'), 'utf8'),
 ) as {
@@ -215,41 +201,17 @@ const pnpmLock = JSON.parse(
 ) as { packages: Record<string, { version?: string; integrity?: string }> };
 
 describe('release supply chain', () => {
-  it('should not install the release npm CLI from a moving tag or a global install', () => {
-    expect(releaseSteps(releaseYml)).not.toContain('npm@latest');
-    expect(releaseSteps(releaseYml)).not.toMatch(/npm install -g npm@/);
+  it('should keep the shared CLI bootstrap independent of the parent pnpm package manager', () => {
+    expect(pnpmCli.packageManager).toEqual(expect.stringMatching(/^npm@\d+\.\d+\.\d+$/));
   });
 
-  it('should pin the release npm CLI to an exact version at or above 11.5.1', () => {
-    const pinned = exactVersion(npmCli.dependencies.npm);
-    expect(pinned).not.toBeNull();
-    if (!pinned) {
-      return;
-    }
-    const [major, minor, patch] = pinned;
-    const atOrAbove =
-      major > 11 || (major === 11 && minor > 5) || (major === 11 && minor === 5 && patch >= 1);
-    expect(atOrAbove).toBe(true);
-  });
-
-  it.each([
-    { name: 'release npm', manifest: npmCli },
-    { name: 'image pnpm', manifest: pnpmCli },
-  ])(
-    'should keep the $name project independent of the parent pnpm package manager',
-    ({ manifest }) => {
-      expect(manifest.packageManager).toEqual(expect.stringMatching(/^npm@\d+\.\d+\.\d+$/));
-    },
-  );
-
-  it('should track CLI package locks while ignoring unrelated npm lockfiles', () => {
+  it('should track the CLI package lock while ignoring unrelated npm lockfiles', () => {
     const ignored = spawnSync('git', ['check-ignore', '--no-index', '--stdin'], {
       cwd: repoRoot,
       encoding: 'utf8',
       input: [
         'package-lock.json',
         'docs/package-lock.json',
-        'tools/npm-cli/package-lock.json',
         'docker/pnpm-cli/package-lock.json',
       ].join('\n'),
     });
@@ -259,12 +221,13 @@ describe('release supply chain', () => {
     });
   });
 
-  it('should lock the pinned npm CLI version with an sha512 hash in its package lock', () => {
-    const lock = JSON.parse(
-      readFileSync(join(repoRoot, 'tools/npm-cli/package-lock.json'), 'utf8'),
-    ) as { packages: Record<string, { version?: string; integrity?: string }> };
-    expect(lock.packages['node_modules/npm']?.version).toBe(npmCli.dependencies.npm);
-    expect(lock.packages['node_modules/npm']?.integrity).toMatch(/^sha512-/);
+  it('should keep the shared lock limited to pnpm and its native executables', () => {
+    // A second npm CLI brought its own bundled minimatch outside the server lock.
+    expect(
+      Object.keys(pnpmLock.packages).filter(
+        (path) => path && !/^node_modules\/(pnpm|@pnpm\/exe\.[^/]+)$/.test(path),
+      ),
+    ).toEqual([]);
   });
 
   it('should install the image pnpm CLI with npm ci and not a global install', () => {
@@ -273,16 +236,20 @@ describe('release supply chain', () => {
     expect(dockerfile).not.toContain('npm install -g pnpm@');
   });
 
-  it('should pin the image pnpm CLI to the packageManager version', () => {
+  it('should pin the shared pnpm CLI to the packageManager version', () => {
+    expect(pnpmCli.dependencies.pnpm).toMatch(/^\d+\.\d+\.\d+$/);
     expect(`pnpm@${pnpmCli.dependencies.pnpm}`).toBe(pkg.packageManager);
   });
 
-  it('should lock the image pnpm CLI version with an sha512 hash in its package lock', () => {
-    expect(pnpmLock.packages['node_modules/pnpm']).toMatchObject({
-      version: pnpmCli.dependencies.pnpm,
-      integrity: expect.stringMatching(/^sha512-/),
-    });
-  });
+  it.each(['pnpm', '@pnpm/exe.linux-x64'])(
+    'should lock %s at the pinned version with a SHA-512 hash',
+    (name) => {
+      expect(pnpmLock.packages[`node_modules/${name}`]).toMatchObject({
+        version: pnpmCli.dependencies.pnpm,
+        integrity: expect.stringMatching(/^sha512-[A-Za-z0-9+/]{86}==$/),
+      });
+    },
+  );
 
   it('should prepare the packageManager pnpm by its tarball hash in the alpine image and the Cursor install', () => {
     // Corepack checks the download against a +sha512.<hex> suffix. The hash is the
