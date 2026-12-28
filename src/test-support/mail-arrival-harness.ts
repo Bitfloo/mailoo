@@ -158,13 +158,24 @@ export function arrivalEmail(id: string, accountName = 'personal'): ArrivalEmail
 export async function createArrival(
   imap: ImapStub,
   overrides: Partial<SystemOneConfig> = {},
+  accounts = [account],
 ): Promise<MailArrival> {
   const arrival = await MailArrival.tryCreate({
     config: systemOneConfig(overrides),
     imap: imap as unknown as ImapService,
     apiKey: 'test-key',
-    accounts: [account],
+    accounts,
   });
   if (!arrival) throw new Error('expected MailArrival instance');
   return arrival;
+}
+
+export async function twoAccountArrival(imap = mockImap()): Promise<MailArrival> {
+  const work = {
+    ...account,
+    name: 'work',
+    email: 'work@example.com',
+    username: 'work@example.com',
+  };
+  return createArrival(imap, { sourceFolders: ['INBOX', 'Support'] }, [account, work]);
 }

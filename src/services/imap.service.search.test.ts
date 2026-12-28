@@ -149,13 +149,15 @@ describe('ImapService', () => {
     );
   });
 
-  it.each([{ largerThan: Number.MAX_VALUE }, { smallerThan: Number.MAX_VALUE }])(
-    'should refuse an unrepresentable size before SEARCH for %j',
-    async (filter) => {
-      await expect(service.searchEmails('test', 'Message', filter)).rejects.toThrow(/size/i);
-      expect(client.search.mock.calls).toEqual([]);
-    },
-  );
+  it.each([
+    { largerThan: Number.MAX_VALUE },
+    { smallerThan: Number.MAX_VALUE },
+    { largerThan: 2 ** 43 },
+    { smallerThan: 2 ** 43 },
+  ])('should refuse an unrepresentable size before SEARCH for %j', async (filter) => {
+    await expect(service.searchEmails('test', 'Message', filter)).rejects.toThrow(/size/i);
+    expect(client.search.mock.calls).toEqual([]);
+  });
 
   describe('listEmails date criteria', () => {
     it('passes since and before to IMAP as Date values, not strings', async () => {
@@ -343,6 +345,7 @@ describe('ImapService', () => {
       [{ largerThan: -1 }, { ...anyField, larger: 0 }],
       [{ smallerThan: 1.3 }, { ...anyField, smaller: 1332 }],
       [{ largerThan: 1.2 }, { ...anyField, larger: 1228 }],
+      [{ since: '2024-02-29T13:00:00' }, { ...anyField, since: new Date('2024-02-29T13:00:00') }],
       [
         { before: '2024-02-29T13:00:00+02:00' },
         { ...anyField, before: new Date('2024-02-29T11:00:00Z') },

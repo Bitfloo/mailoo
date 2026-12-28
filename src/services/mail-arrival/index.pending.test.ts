@@ -10,6 +10,7 @@ import {
   mockImap,
   sdkAnswers,
   systemOneMock,
+  twoAccountArrival,
 } from '../../test-support/mail-arrival-harness.js';
 import { ImapWriteRefused } from '../imap-writes.js';
 
@@ -120,14 +121,33 @@ it('should clear the record after definitive refusal of every requested write', 
   });
 });
 
-it('should leave a held record alone while allowing the same UID in a new generation', async () => {
+it.each([
+  ['account', arrivalEmail('10', 'work')],
+  ['folder', { ...arrivalEmail('10'), mailbox: 'Support' }],
+  ['generation', { ...arrivalEmail('10'), uidValidity: '72' }],
+  ['UID', arrivalEmail('11')],
+] as const)('should keep a pending record while allowing a different %s', async (_, other) => {
+  const imap = mockImap();
+  imap.moveEmail.mockRejectedValueOnce(new Error('disconnected'));
+  await (await twoAccountArrival(imap)).handle(arrivalEmail('10'));
+  const records = await fs.readdir(pending());
+  const result = await (await twoAccountArrival(imap)).handle(other);
+  expect([result.kind, await fs.readdir(pending())]).toEqual(['apply', records]);
+});
+
+it('should hold the original UID even when only a flag is now requested', async () => {
   const imap = mockImap();
   imap.moveEmail.mockRejectedValueOnce(new Error('disconnected'));
   const notice = arrivalEmail('10');
   await (await createArrival(imap)).handle(notice);
-  const records = await fs.readdir(pending());
-  const result = await (await createArrival(imap)).handle({ ...notice, uidValidity: '72' });
-  expect([result.kind, await fs.readdir(pending())]).toEqual(['apply', records]);
+  const flagsOnly = await createArrival(imap, { autoMove: false });
+  expect({
+    result: await flagsOnly.handle(notice),
+    flags: imap.setFlags.mock.calls.length,
+  }).toEqual({
+    result: { kind: 'incomplete', steps: { flag: 'held', move: 'skipped' } },
+    flags: 1,
+  });
 });
 
 it('should block both writes when the private state directory is unusable', async () => {

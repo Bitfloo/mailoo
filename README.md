@@ -878,9 +878,9 @@ Only new mail in `source_folders` (default `INBOX`) that no static rule handled 
 
 Not sent: To, Cc, and Bcc addresses, `Message-ID`, other raw headers, attachment contents, and the body while `include_body` is false.
 
-While running, Mailoo remembers the last 5000 messages it classified. It handles
-each account separately. A failed classification or header read leaves the
-message eligible for another attempt on the next notice.
+While running, Mailoo remembers the last 5000 messages it classified.
+A message that reaches two of your accounts is classified once in each.
+A failed classification or header read leaves the message eligible for another attempt on the next notice.
 
 #### Interrupted filing
 

@@ -1,16 +1,13 @@
 import type { SdkReply } from '../../test-support/mail-arrival-harness.js';
 import {
-  account,
   arrivalEmail,
   createArrival,
   mockImap,
   sdkAnswers,
-  systemOneConfig,
   systemOneMock,
+  twoAccountArrival,
 } from '../../test-support/mail-arrival-harness.js';
-import type ImapService from '../imap.service.js';
-import type { ArrivalEmail } from './index.js';
-import { MailArrival } from './index.js';
+import type { ArrivalEmail, MailArrival } from './index.js';
 
 vi.mock(
   '@typesafe-ai/sdk',
@@ -47,19 +44,6 @@ const filedAsReceipt = { kind: 'apply', destinationMailbox: 'Receipts', flag: tr
 /** Mail from some automated senders carries no Message-ID header. */
 function withoutMessageId(email: ArrivalEmail): ArrivalEmail {
   return { ...email, meta: { ...email.meta, messageId: undefined } };
-}
-
-const work = { ...account, name: 'work', email: 'work@example.com', username: 'work@example.com' };
-
-async function twoAccountArrival(): Promise<MailArrival> {
-  const arrival = await MailArrival.tryCreate({
-    config: systemOneConfig({ sourceFolders: ['INBOX', 'Support'] }),
-    imap: mockImap() as unknown as ImapService,
-    apiKey: 'test-key',
-    accounts: [account, work],
-  });
-  if (!arrival) throw new Error('expected MailArrival instance');
-  return arrival;
 }
 
 describe('MailArrival.handle repeat notices', () => {
