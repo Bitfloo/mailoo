@@ -155,6 +155,7 @@ describe('ImapService', () => {
   describe('deleteDraft', () => {
     // Without UID mode the server reads 9 as a sequence number, which names another message.
     it('should expunge the draft by UID', async () => {
+      client.fetchAll.mockResolvedValue([{ seq: 1, uid: 9 }]);
       await service.deleteDraft('test', 9, 'Drafts');
 
       expect(client.messageDelete).toHaveBeenCalledWith('9', { uid: true });

@@ -9,7 +9,7 @@
 
 import type { ImapFlow } from 'imapflow';
 import type { LabelInfo, LabelStrategyType } from '../types/index.js';
-import { checkUidValidity, requireSelectiveRemoval } from './imap-writes.js';
+import { checkUidValidity, requireMessage, requireSelectiveRemoval } from './imap-writes.js';
 import lockMailbox from './mailbox-lock.js';
 import assertMailboxRemovable from './protected-mailboxes.js';
 
@@ -60,6 +60,7 @@ function createProtonMailStrategy(): LabelStrategy {
       const lock = await lockMailbox(client, mailbox);
       try {
         checkUidValidity(client, expectedUidValidity);
+        await requireMessage(client, emailId, mailbox);
         const result = await client.messageCopy(emailId, targetPath, { uid: true });
         if (!result) {
           throw new Error(
@@ -165,6 +166,7 @@ function createGmailStrategy(): LabelStrategy {
       const lock = await lockMailbox(client, mailbox);
       try {
         checkUidValidity(client, expectedUidValidity);
+        await requireMessage(client, emailId, mailbox);
         const result = await client.messageFlagsAdd(emailId, [label], {
           uid: true,
           useLabels: true,
@@ -181,6 +183,7 @@ function createGmailStrategy(): LabelStrategy {
       assertGmailLabel(label);
       const lock = await lockMailbox(client, mailbox);
       try {
+        await requireMessage(client, emailId, mailbox);
         const result = await client.messageFlagsRemove(emailId, [label], {
           uid: true,
           useLabels: true,
@@ -256,6 +259,7 @@ function createKeywordStrategy(): LabelStrategy {
       const lock = await lockMailbox(client, mailbox);
       try {
         checkUidValidity(client, expectedUidValidity);
+        await requireMessage(client, emailId, mailbox);
         const result = await client.messageFlagsAdd(emailId, [label], { uid: true });
         if (!result) {
           throw new Error(`Server rejected adding keyword "${label}".`);
@@ -269,6 +273,7 @@ function createKeywordStrategy(): LabelStrategy {
       assertKeywordLabel(label);
       const lock = await lockMailbox(client, mailbox);
       try {
+        await requireMessage(client, emailId, mailbox);
         const result = await client.messageFlagsRemove(emailId, [label], { uid: true });
         if (!result) {
           throw new Error(`Server rejected removing keyword "${label}".`);

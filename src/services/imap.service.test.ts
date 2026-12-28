@@ -62,6 +62,7 @@ describe('ImapService', () => {
       async (method, command) => {
         await service.listLabels('test'); // detects the keyword strategy, which reads INBOX
         client.getMailboxLock.mockClear();
+        client.fetchAll.mockResolvedValue([{ seq: 1, uid: 5 }]);
 
         await service[method]('test', '5', 'Archive', '  Work  ');
 

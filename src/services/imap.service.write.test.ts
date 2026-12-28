@@ -1,6 +1,7 @@
 import {
   createMockConnectionManager,
   createMockImapClient,
+  fetchUidRows,
   gmailMailboxes,
 } from '../test-support/imap-client-fake.js';
 import ImapService from './imap.service.js';
@@ -13,7 +14,7 @@ describe('ImapService', () => {
 
   beforeEach(() => {
     client = createMockImapClient();
-    client.fetchAll.mockResolvedValue([{ uid: 3 }, { uid: 5 }]);
+    client.fetchAll.mockImplementation(fetchUidRows(1, 3, 5, 42, 99));
     connections = createMockConnectionManager(client);
     service = new ImapService(connections);
   });
@@ -36,9 +37,52 @@ describe('ImapService', () => {
         bulkDelete: async () => service.bulkDelete('test', [3, 5], 'INBOX', true),
       };
       await expect(writes[action]()).rejects.toThrow(/UIDPLUS/);
+      expect(client.fetchAll.mock.calls).toEqual([]);
       expect([client.messageMove.mock.calls, client.messageDelete.mock.calls]).toEqual([[], []]);
     },
   );
+
+  it.each<[string, () => Promise<void>]>([
+    ['move', async () => service.moveEmail('test', '42', 'Archive', 'Receipts')],
+    ['trash', async () => service.deleteEmail('test', '42', 'Archive')],
+    ['expunge', async () => service.deleteEmail('test', '42', 'Archive', true)],
+    ['draft cleanup', async () => service.deleteDraft('test', 42, 'Archive')],
+    ['flag', async () => service.setFlags('test', '42', 'Archive', 'flag')],
+    ['unflag', async () => service.setFlags('test', '42', 'Archive', 'unflag')],
+  ])('should refuse %s without writing when the requested UID is missing', async (_, write) => {
+    // An unsolicited FETCH for sequence 42 can describe a different UID.
+    client.fetchAll.mockResolvedValue([{ seq: 42, uid: 43 }]);
+
+    await expect(write()).rejects.toThrow('Email 42 not found in Archive');
+    expect([
+      ...client.messageMove.mock.calls,
+      ...client.messageDelete.mock.calls,
+      ...client.messageFlagsAdd.mock.calls,
+      ...client.messageFlagsRemove.mock.calls,
+    ]).toEqual([]);
+    expect(client._releaseFn).toHaveBeenCalledOnce();
+  });
+
+  it('should leave the message untouched and release the lock if UID FETCH fails', async () => {
+    client.fetchAll.mockRejectedValue(new Error('Command failed: NO [UNAVAILABLE]'));
+
+    await expect(service.deleteEmail('test', '42', 'Archive', true)).rejects.toThrow('UNAVAILABLE');
+    expect(client.messageDelete.mock.calls).toEqual([]);
+    expect(client._releaseFn).toHaveBeenCalledOnce();
+  });
+
+  it('should check the UID under the same lock and never repeat an unconfirmed move', async () => {
+    client.messageMove.mockRejectedValue(new Error('Lost response'));
+
+    await expect(service.moveEmail('test', '42', 'Archive', 'Receipts')).rejects.toThrow(
+      'Lost response',
+    );
+    expect(client.fetchAll.mock.calls).toEqual([['42', { uid: true }, { uid: true }]]);
+    expect(client.getMailboxLock).toHaveBeenCalledBefore(client.fetchAll);
+    expect(client.fetchAll).toHaveBeenCalledBefore(client.messageMove);
+    expect(client.messageMove.mock.calls).toEqual([['42', 'Receipts', { uid: true }]]);
+    expect(client.messageMove).toHaveBeenCalledBefore(client._releaseFn);
+  });
 
   it('should allow a native MOVE without UIDPLUS but still refuse a permanent delete', async () => {
     client.capabilities = new Map([['MOVE', true]]);

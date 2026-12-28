@@ -98,6 +98,7 @@ describe('ImapService', () => {
       Object.assign(client, { mailbox: { uidValidity: 12n } });
       fetchOneByUid(client, message);
       await expect(act()).rejects.toThrow(/UIDVALIDITY/);
+      expect(client.fetchAll.mock.calls).toEqual([]);
       expect([
         client.messageFlagsAdd.mock.calls,
         client.messageMove.mock.calls,

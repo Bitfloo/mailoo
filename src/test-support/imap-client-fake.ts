@@ -2,6 +2,7 @@
 
 import { Readable } from 'node:stream';
 
+import type { ImapFlow } from 'imapflow';
 import type { Mock } from 'vitest';
 
 import type { IConnectionManager } from '../connections/types.js';
@@ -103,6 +104,15 @@ export function requireUidRange(command: string, range: string, options?: { uid?
   if (options?.uid !== true) {
     throw new Error(`${command}(${range}) sent a sequence number, not a UID`);
   }
+}
+
+export function fetchUidRows(...uids: number[]): ImapFlow['fetchAll'] {
+  const rows = uids.map((uid, index) => ({ seq: index + 1, uid }));
+  return async (range, _query, options) => {
+    requireUidRange('fetchAll', String(range), options);
+    const requested = new Set(String(range).split(',').map(Number));
+    return rows.filter(({ uid }) => requested.has(uid));
+  };
 }
 
 /**

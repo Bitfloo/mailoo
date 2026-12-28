@@ -47,7 +47,12 @@ import toIsoDate from '../utils/iso-date.js';
 import compileRfc822 from '../utils/mail-compose.js';
 import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import ensurePrivateDir, { assertOwnDirectory, writePrivateFile } from '../utils/private-dir.js';
-import { checkUidValidity, requireSelectiveRemoval } from './imap-writes.js';
+import {
+  checkUidValidity,
+  fetchPresentUids,
+  requireMessage,
+  requireSelectiveRemoval,
+} from './imap-writes.js';
 import type { LabelStrategy } from './label-strategy.js';
 import { detectLabelStrategy } from './label-strategy.js';
 import type { SavedAttachment } from './local-calendar.service.js';
@@ -1033,8 +1038,7 @@ async function applyBulk(
   const errors: string[] = [];
   let succeeded = 0;
   try {
-    const rows = await client.fetchAll(ids.join(','), { uid: true }, { uid: true });
-    const present = new Set(rows.map((row) => row.uid));
+    const present = await fetchPresentUids(client, ids);
     const missing = ids.filter((id) => !present.has(id));
     if (missing.length) errors.push(`UIDs missing before write: ${missing.join(',')}`);
     const targets = ids.filter((id) => present.has(id));
@@ -1557,6 +1561,7 @@ export default class ImapService {
     try {
       checkUidValidity(client, expectedUidValidity);
       requireSelectiveRemoval(client, 'move');
+      await requireMessage(client, uidText, safeSource);
       const ok = await client.messageMove(uidText, safeDest, { uid: true });
       if (!ok) {
         throw new Error(`IMAP server rejected the move from "${safeSource}" to "${safeDest}".`);
@@ -1580,6 +1585,7 @@ export default class ImapService {
       const lock = await lockMailbox(client, safeMailbox);
       try {
         requireSelectiveRemoval(client, 'delete');
+        await requireMessage(client, uidText, safeMailbox);
         const ok = await client.messageDelete(uidText, { uid: true });
         if (!ok) {
           throw new Error('IMAP server rejected the delete operation.');
@@ -1596,6 +1602,7 @@ export default class ImapService {
       const lock = await lockMailbox(client, safeMailbox);
       try {
         requireSelectiveRemoval(client, 'move');
+        await requireMessage(client, uidText, safeMailbox);
         const ok = await client.messageMove(uidText, trashPath, { uid: true });
         if (!ok) {
           throw new Error('IMAP server rejected the move to Trash.');
@@ -1624,6 +1631,7 @@ export default class ImapService {
     const lock = await lockMailbox(client, safeMailbox);
     try {
       checkUidValidity(client, expectedUidValidity);
+      await requireMessage(client, uidText, safeMailbox);
       let ok: boolean;
       if (add) {
         ok = await client.messageFlagsAdd(uidText, flags, { uid: true });
@@ -1912,6 +1920,7 @@ export default class ImapService {
     const lock = await lockMailbox(client, safeMailbox);
     try {
       requireSelectiveRemoval(client, 'delete');
+      await requireMessage(client, uidText, safeMailbox);
       if (!(await client.messageDelete(uidText, { uid: true }))) {
         throw new Error('IMAP draft deletion was not confirmed.');
       }

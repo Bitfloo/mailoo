@@ -39,6 +39,24 @@ describe('label mailbox selection', () => {
     },
   );
 
+  it.each([
+    ['keyword', 'addLabel', keywordStrategy],
+    ['keyword', 'removeLabel', keywordStrategy],
+    ['Gmail', 'addLabel', gmailStrategy],
+    ['Gmail', 'removeLabel', gmailStrategy],
+    ['ProtonMail', 'addLabel', protonStrategy],
+  ] as const)('should refuse %s %s when the source UID is missing', async (_, method, setup) => {
+    const { client, strategy } = await setup();
+    await expect(
+      strategy[method](client as unknown as ImapFlow, '42', 'Archive', 'Work'),
+    ).rejects.toThrow('Email 42 not found in Archive');
+    expect([
+      ...client.messageFlagsAdd.mock.calls,
+      ...client.messageFlagsRemove.mock.calls,
+      ...client.messageCopy.mock.calls,
+    ]).toEqual([]);
+  });
+
   it.each([keywordStrategy, gmailStrategy, protonStrategy])(
     'should refuse to label a reused UID after the mailbox changed with %s',
     async (setup) => {
@@ -47,6 +65,7 @@ describe('label mailbox selection', () => {
       await expect(
         strategy.addLabel(client as unknown as ImapFlow, '5', 'Archive', 'Work', '11'),
       ).rejects.toThrow(/UIDVALIDITY/);
+      expect(client.fetchAll.mock.calls).toEqual([]);
       expect([client.messageFlagsAdd.mock.calls, client.messageCopy.mock.calls]).toEqual([[], []]);
     },
   );

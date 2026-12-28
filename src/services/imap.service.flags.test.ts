@@ -2,6 +2,7 @@ import {
   createMockConnectionManager,
   createMockImapClient,
   fetchOneByUid,
+  fetchUidRows,
 } from '../test-support/imap-client-fake.js';
 import ImapService from './imap.service.js';
 
@@ -12,7 +13,7 @@ describe('ImapService', () => {
 
   beforeEach(() => {
     client = createMockImapClient();
-    client.fetchAll.mockResolvedValue([{ uid: 3 }, { uid: 5 }]);
+    client.fetchAll.mockImplementation(fetchUidRows(3, 5, 10));
     connections = createMockConnectionManager(client);
     service = new ImapService(connections);
   });

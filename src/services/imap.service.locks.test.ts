@@ -7,6 +7,7 @@ import {
   createMockImapClient,
   downloadReturnsPartName,
   fetchOneByUid,
+  fetchUidRows,
 } from '../test-support/imap-client-fake.js';
 import lockCallsByOwner from '../test-support/lock-sites.js';
 import ImapService from './imap.service.js';
@@ -203,7 +204,7 @@ describe('ImapService', () => {
 
   beforeEach(() => {
     client = createMockImapClient();
-    client.fetchAll.mockResolvedValue([{ uid: 3 }, { uid: 5 }]);
+    client.fetchAll.mockImplementation(fetchUidRows(3, 5, 9, 42));
     connections = createMockConnectionManager(client);
     service = new ImapService(connections);
   });

@@ -4,6 +4,7 @@ import type { ImapFlow } from 'imapflow';
 import type { Mock } from 'vitest';
 
 import { detectLabelStrategy } from '../services/label-strategy.js';
+import { fetchUidRows } from './imap-client-fake.js';
 
 type LabelCommand =
   | 'list'
@@ -11,6 +12,7 @@ type LabelCommand =
   | 'messageFlagsAdd'
   | 'messageFlagsRemove'
   | 'messageCopy'
+  | 'fetchAll'
   | 'fetchOne'
   | 'search'
   | 'messageDelete'
@@ -34,6 +36,7 @@ export function mockClient(gmail: boolean): LabelClient {
     messageFlagsAdd: vi.fn().mockResolvedValue(true),
     messageFlagsRemove: vi.fn().mockResolvedValue(true),
     messageCopy: vi.fn().mockResolvedValue({ path: 'INBOX', destination: 'Labels/Work' }),
+    fetchAll: vi.fn(fetchUidRows(4, 5)),
     fetchOne: vi.fn().mockResolvedValue(false),
     search: vi.fn().mockResolvedValue([]),
     messageDelete: vi.fn().mockResolvedValue(true),
