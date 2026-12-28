@@ -3,6 +3,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import http from 'node:http';
 import { INSTALL_COUNT_TIMEOUT_MS } from './services/install-count.js';
+import freeLoopbackPort from './test-support/free-loopback-port.js';
 import {
   COLLECTOR_WAIT_MS,
   markerPath,
@@ -102,18 +103,6 @@ async function occupyLoopbackPort(): Promise<number> {
   });
   const address = blocker.address();
   return typeof address === 'object' && address ? address.port : 0;
-}
-
-async function freeLoopbackPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = http.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      probe.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
 }
 
 async function packageVersion(): Promise<string> {

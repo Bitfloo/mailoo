@@ -6,6 +6,8 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+import { parse } from 'smol-toml';
+import { SystemOneConfigSchema } from './config/schema.js';
 import HooksService from './services/hooks.service.js';
 import { DUPLICATE_START_WINDOW_MS } from './services/local-calendar.macos.js';
 import {
@@ -35,6 +37,11 @@ function stated(text: string, pattern: RegExp): string {
 }
 
 describe('documented limits', () => {
+  it('should show the default filing thresholds in the README example', () => {
+    const block = stated(readme, /\[settings\.system_one\.thresholds\]([^[]+)\[\[/);
+    expect(parse(block)).toEqual(SystemOneConfigSchema.parse({}).thresholds);
+  });
+
   it('should state the HTML conversion cap in docs/tools.md as MAX_HTML_INPUT_CHARS', () => {
     expect(stated(toolsDoc, /from\s+its\s+first\s+([\d,]+)\s+characters/)).toBe(
       MAX_HTML_INPUT_CHARS.toLocaleString('en-US'),

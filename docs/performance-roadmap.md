@@ -181,7 +181,7 @@ class ImapConnectionPool {
 
 **Impact**: Low-Medium | **Effort**: Low
 
-**Current behavior**: `WatcherService` configures `maxIdleTime` (`idle_timeout = 1740` seconds by default) on IDLE connections. A tool connection in `ConnectionManager` with an open mailbox enters IDLE after 15 seconds without a command, and ImapFlow sends a NOOP after 5 minutes of silence. A connection that never opened a mailbox gets neither and reconnects on the next call.
+**Current behavior**: `WatcherService` configures `maxIdleTime` from the [watcher timeout](../README.md#environment-variables) on IDLE connections. A tool connection in `ConnectionManager` with an open mailbox enters IDLE after 15 seconds without a command, and ImapFlow sends a NOOP after 5 minutes of silence. A connection that never opened a mailbox gets neither and reconnects on the next call.
 
 ---
 

@@ -125,6 +125,11 @@ describe('SchedulerService queue files', () => {
     }
   });
 
+  it('should document the pending queue limit in the scheduling guide', async () => {
+    const guide = await fs.readFile(new URL('../../docs/tools.md', import.meta.url), 'utf8');
+    expect(guide).toContain(`At most ${MAX_PENDING_SCHEDULES} emails can be waiting.`);
+  });
+
   it(`rejects a schedule when the queue already holds ${MAX_PENDING_SCHEDULES} messages`, async () => {
     const queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-pending-'));
     try {

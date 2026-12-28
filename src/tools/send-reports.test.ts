@@ -32,7 +32,6 @@ const REFUSED = ['gone@example.com'];
 const PARTIAL_TO = [...TO, ...REFUSED];
 const TEMPLATE = { template: 'greeting', variables: { name: 'Ada' } };
 
-/** Calls one tool on a server whose services answer `outcome`: a send result, or a failure. */
 async function call(
   name: string,
   args: Record<string, unknown>,

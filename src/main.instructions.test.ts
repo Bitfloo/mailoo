@@ -3,11 +3,9 @@
  * read-only setting. One that forgets it tells the model it can send.
  */
 
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
-
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import freeLoopbackPort from './test-support/free-loopback-port.js';
 
 import { SPAWN_TEST_MS, startMailoo, withinMs } from './test-support/install-count-child.js';
 
@@ -56,18 +54,6 @@ async function overStdio(): Promise<string | undefined> {
   );
   const line = await withinMs(answer, START_WAIT_MS, 'the initialize answer');
   return (JSON.parse(line) as { result: { instructions?: string } }).result.instructions;
-}
-
-async function freeLoopbackPort(): Promise<number> {
-  const probe = http.createServer();
-  await new Promise<void>((resolve) => {
-    probe.listen(0, '127.0.0.1', resolve);
-  });
-  const { port } = probe.address() as AddressInfo;
-  await new Promise((resolve) => {
-    probe.close(resolve);
-  });
-  return port;
 }
 
 async function overHttp(): Promise<string | undefined> {

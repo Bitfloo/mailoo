@@ -9,7 +9,6 @@ import {
 } from '../test-support/scheduler-fixtures.js';
 import type { AuditEntry } from '../types/index.js';
 
-/** The entries one check adds, without their time. */
 async function auditedBy(check: () => Promise<unknown>): Promise<Omit<AuditEntry, 'ts'>[]> {
   const home = { dir: stateHome, restore: async () => undefined };
   const before = (await readAuditEntries(home)).length;

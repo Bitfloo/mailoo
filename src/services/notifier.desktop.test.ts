@@ -18,6 +18,16 @@ vi.mock('node:child_process', () => ({
   execFile: execFileMock,
 }));
 
+function desktopNotifier() {
+  return new NotifierService({
+    desktop: true,
+    sound: false,
+    urgencyThreshold: 'low',
+    webhookUrl: '',
+    webhookEvents: [],
+  });
+}
+
 describe('desktop notification commands', () => {
   it.each(['darwin', 'win32'] as const)(
     'keeps notification text out of the %s command script',
@@ -201,13 +211,7 @@ describe('desktop notification commands', () => {
     const subject = 'zażółć ’quote’';
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
     execFileMock.mockClear();
-    const notifier = new NotifierService({
-      desktop: true,
-      sound: false,
-      urgencyThreshold: 'low',
-      webhookUrl: '',
-      webhookEvents: [],
-    });
+    const notifier = desktopNotifier();
     try {
       await notifier.alert({
         account: 'work',
@@ -235,13 +239,7 @@ describe('desktop notification commands', () => {
 
   it('does not place the message subject inside the desktop command script', async () => {
     execFileMock.mockClear();
-    const notifier = new NotifierService({
-      desktop: true,
-      sound: false,
-      urgencyThreshold: 'low',
-      webhookUrl: '',
-      webhookEvents: [],
-    });
+    const notifier = desktopNotifier();
     await notifier.alert({
       account: 'work',
       sender: { address: 'ada@example.com' },
@@ -272,13 +270,7 @@ describe('sendTestNotification', () => {
   beforeEach(() => {
     execFileMock.mockClear();
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
-    notifier = new NotifierService({
-      desktop: true,
-      sound: false,
-      urgencyThreshold: 'low',
-      webhookUrl: '',
-      webhookEvents: [],
-    });
+    notifier = desktopNotifier();
   });
 
   afterEach(() => {
@@ -314,11 +306,10 @@ describe('sendTestNotification', () => {
   });
 
   it('should report a failure when the notification limit of the minute is used up', async () => {
-    await Promise.all(Array.from({ length: 5 }, alertOnce));
+    await Promise.all(Array.from({ length: NotifierService.MAX_DESKTOP_PER_MIN }, alertOnce));
     expect(await notifier.sendTestNotification()).toEqual({
       success: false,
-      message:
-        'Notification failed: the limit of 5 desktop notifications a minute is reached. Check platform setup instructions.',
+      message: `Notification failed: the limit of ${NotifierService.MAX_DESKTOP_PER_MIN} desktop notifications a minute is reached. Check platform setup instructions.`,
     });
   });
 

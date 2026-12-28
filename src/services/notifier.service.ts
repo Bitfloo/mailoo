@@ -321,7 +321,7 @@ export default class NotifierService {
 
   private desktopResetTimer: ReturnType<typeof setInterval> | null = null;
 
-  private static readonly MAX_DESKTOP_PER_MIN = 5;
+  static readonly MAX_DESKTOP_PER_MIN = 5;
 
   constructor(config: AlertsConfig) {
     this.config = config;

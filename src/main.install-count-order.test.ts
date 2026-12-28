@@ -7,6 +7,7 @@
 
 import type { ChildProcess } from 'node:child_process';
 import http from 'node:http';
+import freeLoopbackPort from './test-support/free-loopback-port.js';
 import {
   COLLECTOR_WAIT_MS,
   SPAWN_TEST_MS,
@@ -88,18 +89,6 @@ async function startHeldCollector(): Promise<HeldCollector> {
     holding: () => waiting !== undefined,
     release: () => waiting?.writeHead(204).end(),
   };
-}
-
-async function freeLoopbackPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = http.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      probe.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
 }
 
 /** Resolves with holding() when the child's `stream` first contains `text`; false if it exits first. */

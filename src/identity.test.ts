@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { ZodError } from 'zod';
 
 import { loadConfig } from './config/loader.js';
-import { OAuth2ConfigSchema } from './config/schema.js';
+import { AlertsConfigSchema, OAuth2ConfigSchema, WatcherConfigSchema } from './config/schema.js';
 import OAuthService from './services/oauth.service.js';
 import { fakeTokenEndpoint } from './test-support/token-endpoint.js';
 
@@ -227,6 +227,23 @@ describe('published identity', () => {
       expect(block).toContain(`description: "${item.description}"`);
     });
   });
+
+  it.each([
+    ['MCP_EMAIL_ALERT_URGENCY_THRESHOLD', AlertsConfigSchema.parse({}).urgency_threshold],
+    ['MCP_EMAIL_WATCHER_IDLE_TIMEOUT', WatcherConfigSchema.parse({}).idle_timeout],
+  ] as const)(
+    'should publish the configured default for %s in both guides',
+    async (name, value) => {
+      const readme = await readFile(join(root, 'README.md'), 'utf8');
+      const declared = server.packages?.[0]?.environmentVariables?.find(
+        (item) => item.name === name,
+      );
+      expect({ registry: declared?.description, readme }).toMatchObject({
+        registry: expect.stringContaining(`Defaults to ${value}.`),
+        readme: expect.stringContaining(`| \`${name}\` | \`${value}\` |`),
+      });
+    },
+  );
 
   // The variables carry no token_url or auth_url, so a custom provider set there cannot get a token.
   it('should send a custom MCP_EMAIL_OAUTH2_PROVIDER to the config file, as the README provider row does', async () => {

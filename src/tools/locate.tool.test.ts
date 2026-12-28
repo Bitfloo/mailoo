@@ -17,7 +17,6 @@ import registerLocateTools from './locate.tool.js';
 
 const NEWSLETTER = '<newsletter@example.com>';
 
-/** A Gmail account: the newsletter is 500 in All Mail and 12 in INBOX, where 500 is a contract. */
 const MAILBOXES: Record<string, Record<string, string>> = {
   '[Gmail]/All Mail': { 500: NEWSLETTER },
   INBOX: { 12: NEWSLETTER, 500: '<contract@example.com>' },
