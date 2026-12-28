@@ -12,12 +12,12 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { mcpLog } from '../logging.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
-import type { EmailMeta, HookRule, HooksConfig } from '../types/index.js';
+import type { HookRule, HooksConfig } from '../types/index.js';
 import type { EmailEventBus, NewEmailEvent } from './event-bus.js';
 import eventBus from './event-bus.js';
 import type ImapService from './imap.service.js';
 import LocalCalendarService, { isSettledAddStatus } from './local-calendar.service.js';
-import type { MailArrival } from './mail-arrival/index.js';
+import type { ArrivalEmail, MailArrival } from './mail-arrival/index.js';
 import type { AlertPayload, UrgencyLevel } from './notifier.service.js';
 import NotifierService from './notifier.service.js';
 
@@ -35,10 +35,8 @@ interface TriageResult {
   addToCalendar?: boolean;
 }
 
-interface BatchEmail {
-  account: string;
-  mailbox: string;
-  meta: EmailMeta;
+interface BatchEmail extends ArrivalEmail {
+  signal?: AbortSignal;
 }
 
 interface RuleMatchResult {
@@ -117,9 +115,8 @@ export default class HooksService {
   private static readonly MAX_SAMPLING_PER_MIN = 10;
 
   /**
-   * A resync after a long disconnect can report thousands of UIDs at once. Hooks act on
-   * fresh mail; past this a single flush would hold the queue for minutes. Skipped mail
-   * stays in the mailbox unchanged.
+   * A resync can report thousands of UIDs. Keep only one batch waiting in memory
+   * and let the watcher resume from the last accepted UID once the batch starts.
    */
   static readonly MAX_PENDING_EMAILS = 500;
 
@@ -184,6 +181,10 @@ export default class HooksService {
     }
 
     this.events.on('email:new', this.handleNewEmail);
+    this.events.hookSlots = (account) => {
+      if (!this.accepts(account)) return Infinity;
+      return this.freeSlots;
+    };
 
     // Rate limit reset every 60s
     this.rateResetTimer = setInterval(() => {
@@ -221,15 +222,24 @@ export default class HooksService {
     }
     this.notifier.stop();
     this.events.off('email:new', this.handleNewEmail);
+    this.events.hookSlots = undefined;
   }
 
   // -------------------------------------------------------------------------
   // Event handling + batching
   // -------------------------------------------------------------------------
 
+  private get freeSlots(): number {
+    return HooksService.MAX_PENDING_EMAILS - this.pendingEmails.length;
+  }
+
+  accepts(account: string): boolean {
+    return this.config.accounts?.includes(account) ?? true;
+  }
+
   private onNewEmail(event: NewEmailEvent): void {
-    const room = Math.max(0, HooksService.MAX_PENDING_EMAILS - this.pendingEmails.length);
-    const accepted = event.emails.slice(0, room);
+    if (!this.accepts(event.account)) return;
+    const accepted = event.emails.slice(0, this.freeSlots);
     const skipped = event.emails.length - accepted.length;
     if (skipped > 0) {
       mcpLog(
@@ -242,6 +252,8 @@ export default class HooksService {
     const items = accepted.map((meta) => ({
       account: event.account,
       mailbox: event.mailbox,
+      uidValidity: event.uidValidity,
+      signal: event.signal,
       meta,
     }));
     this.pendingEmails.push(...items);
@@ -258,62 +270,53 @@ export default class HooksService {
 
   private async flushBatch(): Promise<void> {
     this.batchTimer = null;
-    const batch = [...this.pendingEmails];
+    const batch = this.pendingEmails.filter((email) => !email.signal?.aborted);
     this.pendingEmails = [];
-    if (batch.length === 0) return;
+    this.events.emit('hooks:drain');
 
-    // Partition: static-rule-matched vs needs-AI-triage
-    const ruleMatched: { email: BatchEmail; rule: HookRule }[] = [];
+    const ruleOps: Promise<void>[] = [];
     const needsTriage: BatchEmail[] = [];
-
     batch.forEach((email) => {
       const outcome = HooksService.matchStaticRules(email, this.config.rules);
-      if (outcome.matched) {
-        ruleMatched.push({ email, rule: outcome.rule });
-      } else {
-        needsTriage.push(email);
-      }
+      if (outcome.matched) ruleOps.push(this.applyStaticRule(email, outcome.rule));
+      else needsTriage.push(email);
     });
+    await Promise.allSettled(ruleOps);
 
-    // Apply static rule actions
-    if (ruleMatched.length > 0) {
-      const ruleOps = ruleMatched.map(async ({ email, rule }) => this.applyStaticRule(email, rule));
-      await Promise.allSettled(ruleOps);
-    }
-
-    // AI triage / System One for remaining emails
-    if (needsTriage.length > 0) {
-      if (this.mailArrival) {
-        // Sequential: one systemOne per UID; fail-open per email.
-        // eslint-disable-next-line no-restricted-syntax
-        for (const email of needsTriage) {
-          try {
-            // eslint-disable-next-line no-await-in-loop
-            await this.mailArrival.handle(email);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            // eslint-disable-next-line no-await-in-loop
-            await mcpLog('warning', 'hooks', `MailArrival.handle failed: ${msg}`);
-          }
-          const payload: AlertPayload = {
-            account: email.account,
-            sender: email.meta.from,
-            subject: email.meta.subject,
-            uid: email.meta.id,
-            messageId: email.meta.messageId,
-            folder: email.mailbox,
-            hasAttachments: email.meta.hasAttachments,
-            priority: 'normal',
-          };
-          // eslint-disable-next-line no-await-in-loop
-          await this.notifier.alert(payload);
-        }
-      } else if (this.config.onNewEmail === 'triage' && this.samplingSupported) {
-        await this.triageBatch(needsTriage);
-      } else {
-        await this.notifyBatch(needsTriage);
+    const waiting = needsTriage.filter((email) => !email.signal?.aborted);
+    if (!waiting.length) return;
+    if (this.mailArrival) {
+      // System One runs sequentially. Take one UID per account each round so a
+      // second inbox never waits behind a whole import from the first.
+      const rounds: BatchEmail[][] = [];
+      const next = new Map<string, number>();
+      waiting.forEach((email) => {
+        const round = next.get(email.account) ?? 0;
+        rounds[round] ??= [];
+        rounds[round].push(email);
+        next.set(email.account, round + 1);
+      });
+      // eslint-disable-next-line no-restricted-syntax
+      for (const email of rounds.flat()) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.classifyArrival(this.mailArrival, email);
       }
+    } else if (this.config.onNewEmail === 'triage' && this.samplingSupported) {
+      await this.triageBatch(waiting);
+    } else {
+      await this.notifyBatch(waiting);
     }
+  }
+
+  private async classifyArrival(arrival: MailArrival, email: BatchEmail): Promise<void> {
+    if (email.signal?.aborted) return;
+    try {
+      await arrival.handle(email);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await mcpLog('warning', 'hooks', `MailArrival.handle failed: ${msg}`);
+    }
+    await this.notify(email);
   }
 
   // -------------------------------------------------------------------------
@@ -346,38 +349,46 @@ export default class HooksService {
     return [match.from, match.to, match.subject].some(Boolean);
   }
 
-  private async applyStaticRule(email: BatchEmail, rule: HookRule): Promise<void> {
-    const { actions } = rule;
-
-    // Apply labels
-    if (actions.labels?.length) {
-      const labelOps = actions.labels.map(async (label) => {
+  private async markEmail(email: BatchEmail, labels?: string[], flag?: boolean): Promise<void> {
+    const {
+      account,
+      mailbox,
+      uidValidity,
+      meta: { id },
+    } = email;
+    if (labels?.length) {
+      const writes = labels.map(async (label) => {
         try {
-          await this.imapService.addLabel(email.account, email.meta.id, email.mailbox, label);
+          await this.imapService.addLabel(account, id, mailbox, label, uidValidity);
         } catch {
-          await mcpLog(
-            'warning',
-            'hooks',
-            `Could not add label "${label}" to email ${email.meta.id}`,
-          );
+          await mcpLog('warning', 'hooks', `Could not add label "${label}" to email ${id}`);
         }
       });
-      await Promise.allSettled(labelOps);
+      await Promise.allSettled(writes);
     }
-
-    // Apply flag
-    if (actions.flag) {
+    if (flag) {
       try {
-        await this.imapService.setFlags(email.account, email.meta.id, email.mailbox, 'flag');
+        await this.imapService.setFlags(account, id, mailbox, 'flag', uidValidity);
       } catch {
-        await mcpLog('warning', 'hooks', `Could not flag email ${email.meta.id}`);
+        await mcpLog('warning', 'hooks', `Could not flag email ${id}`);
       }
     }
+  }
+
+  private async applyStaticRule(email: BatchEmail, rule: HookRule): Promise<void> {
+    const { actions } = rule;
+    await this.markEmail(email, actions.labels, actions.flag);
 
     // Mark read
     if (actions.markRead) {
       try {
-        await this.imapService.setFlags(email.account, email.meta.id, email.mailbox, 'read');
+        await this.imapService.setFlags(
+          email.account,
+          email.meta.id,
+          email.mailbox,
+          'read',
+          email.uidValidity,
+        );
       } catch {
         await mcpLog('warning', 'hooks', `Could not mark email ${email.meta.id} as read`);
       }
@@ -390,6 +401,7 @@ export default class HooksService {
           email.meta.id,
           email.mailbox,
           actions.moveTo,
+          email.uidValidity,
         );
       } catch {
         await mcpLog(
@@ -425,21 +437,28 @@ export default class HooksService {
   // Notify mode (alerts-aware fallback)
   // -------------------------------------------------------------------------
 
-  private async notifyBatch(emails: BatchEmail[]): Promise<void> {
-    const ops = emails.map(async (e) => {
-      const payload: AlertPayload = {
-        account: e.account,
-        sender: e.meta.from,
-        subject: e.meta.subject,
-        uid: e.meta.id,
-        messageId: e.meta.messageId,
-        folder: e.mailbox,
-        hasAttachments: e.meta.hasAttachments,
+  private async notify(email: BatchEmail): Promise<void> {
+    if (email.signal?.aborted) return;
+    try {
+      await this.notifier.alert({
+        account: email.account,
+        sender: email.meta.from,
+        subject: email.meta.subject,
+        uid: email.meta.id,
+        messageId: email.meta.messageId,
+        folder: email.mailbox,
+        hasAttachments: email.meta.hasAttachments,
         priority: 'normal',
-      };
-      return this.notifier.alert(payload);
-    });
-    await Promise.allSettled(ops);
+      });
+    } catch (err) {
+      // A broken notification must not interrupt classification of the remaining UIDs.
+      const msg = err instanceof Error ? err.message : String(err);
+      await mcpLog('warning', 'hooks', `Notification failed: ${msg}`);
+    }
+  }
+
+  private async notifyBatch(emails: BatchEmail[]): Promise<void> {
+    await Promise.allSettled(emails.map(async (email) => this.notify(email)));
   }
 
   // -------------------------------------------------------------------------
@@ -514,30 +533,12 @@ export default class HooksService {
   }
 
   private async applySingleTriage(email: BatchEmail, triage: TriageResult): Promise<void> {
-    // Auto-label
-    if (this.config.autoLabel && triage.labels?.length) {
-      const labelOps = triage.labels.map(async (label) => {
-        try {
-          await this.imapService.addLabel(email.account, email.meta.id, email.mailbox, label);
-        } catch {
-          await mcpLog(
-            'warning',
-            'hooks',
-            `Could not add label "${label}" to email ${email.meta.id}`,
-          );
-        }
-      });
-      await Promise.allSettled(labelOps);
-    }
-
-    // Auto-flag
-    if (this.config.autoFlag && triage.flag) {
-      try {
-        await this.imapService.setFlags(email.account, email.meta.id, email.mailbox, 'flag');
-      } catch {
-        await mcpLog('warning', 'hooks', `Could not flag email ${email.meta.id}`);
-      }
-    }
+    if (email.signal?.aborted) return;
+    await this.markEmail(
+      email,
+      this.config.autoLabel ? triage.labels : undefined,
+      this.config.autoFlag && triage.flag,
+    );
 
     // Route through notifier for urgency-based alerts
     const priority: UrgencyLevel = triage.priority ?? 'normal';

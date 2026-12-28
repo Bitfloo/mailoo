@@ -141,7 +141,11 @@ and the status is `no_display` with the reason.
 
 ## `list_emails` / `search_emails` dates
 
-Both accept ISO 8601 `since` and `before`.
+Both accept ISO 8601 `since` and `before`. Results use descending message date,
+then descending UID, with undated messages last. The order is stable across
+pages for a fixed set of matches. New arrivals, disappearing messages or flag
+changes can change the set between requests. A missing FETCH row triggers a
+partial-result warning.
 
 `search_emails` also accepts `start_date` / `end_date` as aliases
 (`since` / `before` win if both are set). `query` may be omitted for a
@@ -185,6 +189,16 @@ Every id must be a single UID (a positive integer up to 4294967295), the
 same rule as the single-message tools; any other id rejects the whole call
 before the server is contacted. `mailbox` and `destination` follow the
 mailbox-name rules of the other tools (no control characters or wildcards).
+
+Repeated UIDs count once. Before writing, Mailoo checks which UIDs are present.
+A missing UID or an incomplete server UID mapping counts as a failure. The tool
+returns the counts and errors, and marks a partial operation as an error in the
+response and audit log. Without a per-message mapping, a successful command
+acknowledges the batch. Another client can still modify messages during the write.
+
+Moves (including Trash) require native MOVE or selective removal via UIDPLUS.
+Permanent deletion, draft removal and deletion of label copies require selective
+removal. Mailoo refuses the operation if it could expunge unrelated messages.
 
 ## `add_label` / `remove_label`
 

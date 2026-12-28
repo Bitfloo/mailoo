@@ -12,6 +12,7 @@ import {
   seedFolder,
   settle,
 } from '../test-support/fake-imapflow.js';
+import { hooksConfig, mockImap } from '../test-support/hooks-harness.js';
 import {
   arrivedIds,
   arrivedSubjects,
@@ -21,7 +22,11 @@ import {
   testAccount,
   watch,
 } from '../test-support/watcher-harness.js';
-import { AUTO_IDLE_DELAY_MS } from './watcher.service.js';
+import { EmailEventBus } from './event-bus.js';
+import HooksService from './hooks.service.js';
+import type ImapService from './imap.service.js';
+import type { ArrivalEmail, MailArrival } from './mail-arrival/index.js';
+import WatcherService, { AUTO_IDLE_DELAY_MS } from './watcher.service.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -164,6 +169,36 @@ describe('WatcherService arrival folder', () => {
 });
 
 describe('WatcherService failed fetch', () => {
+  it('should retry a refused FETCH with backoff even without a new EXISTS', async () => {
+    fake.fetchErrors.push(new Error('Busy'), new Error('Still busy'));
+    const { watcher, arrivals } = watch();
+    await watcher.start();
+    await advance(AUTO_IDLE_DELAY_MS);
+    deliver('INBOX', 'Waiting');
+    await settle();
+    await advance(999);
+    expect(fake.clients[0].fetchCount).toBe(1);
+    await advance(1);
+    expect(fake.clients[0].fetchCount).toBe(2);
+    await advance(1_999);
+    expect(arrivedSubjects(arrivals)).toEqual([]);
+    await advance(1);
+    expect(arrivedSubjects(arrivals)).toEqual(['Waiting']);
+  });
+
+  it('should cancel a pending FETCH retry on stop', async () => {
+    fake.fetchErrors.push(new Error('Busy'));
+    const { watcher, arrivals } = watch();
+    await watcher.start();
+    await advance(AUTO_IDLE_DELAY_MS);
+    deliver('INBOX', 'Waiting');
+    await settle();
+    await watcher.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(60_000);
+    expect({ attempts: fake.clients.length, arrivals }).toEqual({ attempts: 1, arrivals: [] });
+  });
+
   it('should report the next message after a fetch failed', async () => {
     fake.fetchErrors.push(new Error('Command failed'));
     const { watcher, arrivals } = watch();
@@ -171,9 +206,8 @@ describe('WatcherService failed fetch', () => {
     await advance(AUTO_IDLE_DELAY_MS);
     deliver('INBOX', 'Lost');
     await settle();
-    await advance(AUTO_IDLE_DELAY_MS);
     deliver('INBOX', 'Next');
-    await settle();
+    await advance(AUTO_IDLE_DELAY_MS);
     expect(arrivedSubjects(arrivals)).toEqual(['Lost', 'Next']);
   });
 
@@ -285,5 +319,92 @@ describe('README watcher section', () => {
     // The README words the delay, so a new delay needs new wording there and here.
     const wording: Record<number, string> = { 1000: 'a second' };
     expect(readme).toContain(`IDLE resumes about ${wording[AUTO_IDLE_DELAY_MS]} after each fetch`);
+  });
+});
+
+describe('WatcherService with the hook queue', () => {
+  let events: EmailEventBus;
+  let hooks: HooksService;
+  let watcher: WatcherService;
+  let handled: string[];
+
+  beforeEach(async () => {
+    events = new EmailEventBus();
+    handled = [];
+    const mailArrival = {
+      async handle(email: ArrivalEmail) {
+        handled.push(`${email.uidValidity}/${email.meta.id}`);
+      },
+    } as unknown as MailArrival;
+    hooks = new HooksService(hooksConfig({ batchDelay: 3 }), mockImap() as unknown as ImapService, {
+      events,
+      mailArrival,
+    });
+    hooks.start({} as never, {});
+    watcher = new WatcherService(inboxOnly, [testAccount], events);
+    await watcher.start();
+    await advance(AUTO_IDLE_DELAY_MS);
+  });
+
+  afterEach(async () => {
+    hooks.stop();
+    await watcher.stop();
+  });
+
+  it('should hold the cursor at the last queued UID and resume without another EXISTS', async () => {
+    const ids = deliver('INBOX', ...Array.from({ length: 1_003 }, (_, i) => String(i)));
+    await settle();
+    const cursors = [watcher.getStatus()[0].lastSeenUid];
+    await advance(3_000);
+    cursors.push(watcher.getStatus()[0].lastSeenUid);
+    await advance(3_000);
+    cursors.push(watcher.getStatus()[0].lastSeenUid);
+    await advance(3_000);
+    expect(cursors).toEqual([ids[499], ids[999], ids[1002]]);
+    expect(handled).toEqual(ids.map((id) => `7/${id}`));
+  });
+
+  it('should retain only the last accepted UID across an outage with a partially full queue', async () => {
+    const first = deliver('INBOX', 'First');
+    await settle();
+    await advance(AUTO_IDLE_DELAY_MS);
+    const rest = deliver('INBOX', ...Array.from({ length: 501 }, (_, i) => String(i)));
+    await settle();
+    fake.clients[0].close();
+    await advance(5_000);
+    expect(handled).toEqual([...first, ...rest].map((id) => `7/${id}`));
+  });
+
+  it('should cancel pending work and remove the drain listener on stop', async () => {
+    deliver('INBOX', ...Array.from({ length: 501 }, (_, i) => String(i)));
+    await settle();
+    await watcher.stop();
+    await advance(6_000);
+    expect({ handled, listeners: events.listenerCount('hooks:drain') }).toEqual({
+      handled: [],
+      listeners: 0,
+    });
+  });
+
+  it('should pick up fresh UIDs behind a deferred burst even if a pending message was expunged', async () => {
+    const ids = deliver('INBOX', ...Array.from({ length: 502 }, (_, i) => String(i)));
+    await settle();
+    expunge('INBOX', [ids[500]]);
+    await advance(AUTO_IDLE_DELAY_MS);
+    const [fresh] = deliver('INBOX', 'Fresh');
+    await advance(5_000);
+    expect(handled).toEqual([...ids.slice(0, 500), ids[501], fresh].map((id) => `7/${id}`));
+  });
+
+  it('should discard queued and deferred UIDs from the old UIDVALIDITY after reconnect', async () => {
+    deliver('INBOX', ...Array.from({ length: 501 }, (_, i) => String(i)));
+    await settle();
+    fake.clients[0].close();
+    seedFolder('INBOX', [41], 8n);
+    await advance(1_000);
+    await advance(AUTO_IDLE_DELAY_MS);
+    deliver('INBOX', 'Reused UID');
+    await advance(6_000);
+    expect(handled).toEqual(['8/42']);
   });
 });

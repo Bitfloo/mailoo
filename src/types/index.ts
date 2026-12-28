@@ -131,6 +131,7 @@ export interface AlertsConfig {
 // ---------------------------------------------------------------------------
 
 export interface HooksConfig {
+  accounts?: string[];
   onNewEmail: 'triage' | 'notify' | 'none';
   preset: 'inbox-zero' | 'gtd' | 'priority-focus' | 'notification-only' | 'custom';
   autoLabel: boolean;

@@ -143,7 +143,7 @@ export async function createHttpMcpHost(options: HttpMcpHostOptions): Promise<Ht
         config: options.config.settings.systemOne,
         imap: options.imap,
         apiKey: process.env.TYPESAFE_API_KEY,
-        accounts: options.config.accounts,
+        accounts: options.config.accounts.filter((account) => hooks.accepts(account.name)),
         moveToPaths: options.config.settings.hooks.rules
           .map((rule) => rule.actions.moveTo)
           .filter((folder): folder is string => Boolean(folder)),

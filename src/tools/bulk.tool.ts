@@ -107,13 +107,16 @@ export default function registerBulkTools(server: McpServer, imapService: ImapSe
           {
             mailbox,
             action,
-            ids: numericIds.length,
+            ids: result.total,
+            succeeded: result.succeeded,
+            failed: result.failed,
             destination,
           },
-          'ok',
+          result.failed ? 'error' : 'ok',
         );
 
         return {
+          ...(result.failed ? { isError: true } : {}),
           content: [
             {
               type: 'text' as const,

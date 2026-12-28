@@ -12,6 +12,7 @@ describe('ImapService', () => {
 
   beforeEach(() => {
     client = createMockImapClient();
+    client.fetchAll.mockResolvedValue([{ uid: 3 }, { uid: 5 }]);
     connections = createMockConnectionManager(client);
     service = new ImapService(connections);
   });

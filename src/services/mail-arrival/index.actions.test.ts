@@ -9,6 +9,7 @@ import {
   systemOneConfig,
   systemOneMock,
 } from '../../test-support/mail-arrival-harness.js';
+import { ImapWriteRefused } from '../imap-writes.js';
 
 vi.mock(
   '@typesafe-ai/sdk',
@@ -56,10 +57,10 @@ describe('MailArrival.handle actions', () => {
   it('should flag a message before moving it', async () => {
     const imap = mockImap();
     const writes = recordWrites(imap);
-    await (await createArrival(imap)).handle(arrivalEmail('10'));
+    await (await createArrival(imap)).handle({ ...arrivalEmail('10'), uidValidity: '71' });
     expect(writes).toEqual([
-      ['setFlags', 'personal', '10', 'INBOX', 'flag'],
-      ['moveEmail', 'personal', '10', 'INBOX', 'Receipts'],
+      ['setFlags', 'personal', '10', 'INBOX', 'flag', '71'],
+      ['moveEmail', 'personal', '10', 'INBOX', 'Receipts', '71'],
     ]);
   });
 
@@ -68,7 +69,7 @@ describe('MailArrival.handle actions', () => {
     const imap = mockImap();
     const writes = recordWrites(imap);
     await (await createArrival(imap)).handle(arrivalEmail('10'));
-    expect(writes).toEqual([['moveEmail', 'personal', '10', 'INBOX', 'Receipts']]);
+    expect(writes).toEqual([['moveEmail', 'personal', '10', 'INBOX', 'Receipts', undefined]]);
   });
 
   it('should flag a message without moving it when the verdict only flags it', async () => {
@@ -76,7 +77,7 @@ describe('MailArrival.handle actions', () => {
     const imap = mockImap();
     const writes = recordWrites(imap);
     await (await createArrival(imap)).handle(arrivalEmail('10'));
-    expect(writes).toEqual([['setFlags', 'personal', '10', 'INBOX', 'flag']]);
+    expect(writes).toEqual([['setFlags', 'personal', '10', 'INBOX', 'flag', undefined]]);
   });
 
   it('should write no audit record when the verdict leaves the message alone', async () => {
@@ -95,30 +96,68 @@ describe('MailArrival.handle actions', () => {
     });
   });
 
-  it('should still move a message when flagging it failed', async () => {
+  it.each([
+    ['ok', 'ok', 'ok'],
+    ['unknown', 'ok', 'error'],
+    ['ok', 'unknown', 'error'],
+    ['unknown', 'unknown', 'error'],
+  ])('should audit flag=%s and move=%s as %s', async (flag, move, result) => {
     const imap = mockImap();
-    imap.setFlags.mockRejectedValue(new Error('STORE failed'));
-    await (await createArrival(imap)).handle(arrivalEmail('10'));
-    expect(imap.moveEmail.mock.calls).toEqual([['personal', '10', 'INBOX', 'Receipts']]);
-  });
-
-  it('should still flag a message when moving it failed', async () => {
-    const imap = mockImap();
-    imap.moveEmail.mockRejectedValue(new Error('MOVE failed'));
-    await (await createArrival(imap)).handle(arrivalEmail('10'));
-    expect(imap.setFlags.mock.calls).toEqual([['personal', '10', 'INBOX', 'flag']]);
-  });
-
-  it('should record the filing in the audit log', async () => {
-    await (await createArrival(mockImap())).handle(arrivalEmail('10'));
+    if (flag === 'unknown') imap.setFlags.mockRejectedValue(new Error('STORE disconnected'));
+    if (move === 'unknown') imap.moveEmail.mockRejectedValue(new Error('MOVE disconnected'));
+    await (await createArrival(imap)).handle({ ...arrivalEmail('10'), uidValidity: '71' });
     expect(vi.mocked(audit.log).mock.calls).toEqual([
       [
         'mail_arrival',
         'personal',
-        { uid: '10', mailbox: 'INBOX', destination: 'Receipts', flag: true },
-        'ok',
+        {
+          uid: '10',
+          mailbox: 'INBOX',
+          uidValidity: '71',
+          destination: 'Receipts',
+          flag: true,
+          steps: { flag, move },
+        },
+        result,
       ],
     ]);
+  });
+
+  it.each([
+    ['ok', 'unknown'],
+    ['unknown', 'ok'],
+    ['unknown', 'unknown'],
+  ])(
+    'should retain flag=%s and move=%s on repeat without replaying either write',
+    async (flag, move) => {
+      const imap = mockImap();
+      if (flag === 'unknown') imap.setFlags.mockRejectedValueOnce(new Error('STORE disconnected'));
+      if (move === 'unknown') {
+        imap.moveEmail.mockRejectedValueOnce(new Error('socket closed after COPY'));
+      }
+      const arrival = await createArrival(imap);
+      const first = await arrival.handle(arrivalEmail('10'));
+      const repeat = await arrival.handle(arrivalEmail('10'));
+      const failure = { kind: 'incomplete', steps: { flag, move } };
+      expect({
+        first,
+        repeat,
+        flags: imap.setFlags.mock.calls.length,
+        moves: imap.moveEmail.mock.calls.length,
+        classifications: systemOneMock.mock.calls.length,
+      }).toEqual({ first: failure, repeat: failure, flags: 1, moves: 1, classifications: 1 });
+    },
+  );
+
+  it('should distinguish an explicitly blocked move from a lost reply', async () => {
+    const imap = mockImap();
+    systemOneMock.mockResolvedValue(answersWith(UNIMPORTANT));
+    imap.moveEmail.mockRejectedValueOnce(new ImapWriteRefused('stale mailbox'));
+    const result = await (await createArrival(imap)).handle(arrivalEmail('10'));
+    expect({ result, audit: vi.mocked(audit.log).mock.calls[0]?.[3] }).toEqual({
+      result: { kind: 'incomplete', steps: { flag: 'skipped', move: 'refused' } },
+      audit: 'error',
+    });
   });
 });
 

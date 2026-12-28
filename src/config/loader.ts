@@ -115,6 +115,9 @@ function loadFromEnv(): EnvAppConfig | null {
         idle_timeout: intEnv(process.env.MCP_EMAIL_WATCHER_IDLE_TIMEOUT),
       },
       hooks: {
+        accounts: process.env.MCP_EMAIL_HOOK_ACCOUNTS?.split(',')
+          .map((name) => name.trim())
+          .filter(Boolean),
         on_new_email: process.env.MCP_EMAIL_HOOK_ON_NEW_EMAIL as
           | 'triage'
           | 'notify'
@@ -377,6 +380,7 @@ function normalizeConfig(raw: RawAppConfig): AppConfig {
       },
       systemOne: normalizeSystemOne(raw.settings.system_one),
       hooks: {
+        accounts: raw.settings.hooks.accounts,
         onNewEmail: raw.settings.hooks.on_new_email,
         preset: raw.settings.hooks.preset,
         autoLabel: raw.settings.hooks.auto_label,
@@ -555,6 +559,7 @@ save_to_sent = true  # IMAP APPEND to \\Sent after SMTP send (set false for Gmai
 # idle_timeout = 1740    # seconds (29 min, IMAP max is 30)
 
 # [settings.hooks]
+# accounts = ["work"]  # Omit for all accounts. An empty list turns off all arrival hooks.
 # on_new_email = "notify"  # "triage" (AI) | "notify" (log) | "none"
 # preset = "priority-focus" # "inbox-zero" | "gtd" | "priority-focus" | "notification-only" | "custom"
 # auto_label = false       # auto-apply AI-suggested labels

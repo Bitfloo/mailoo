@@ -9,6 +9,7 @@
 
 import type { ImapFlow } from 'imapflow';
 import type { LabelInfo, LabelStrategyType } from '../types/index.js';
+import { checkUidValidity, requireSelectiveRemoval } from './imap-writes.js';
 import lockMailbox from './mailbox-lock.js';
 import assertMailboxRemovable from './protected-mailboxes.js';
 
@@ -19,7 +20,13 @@ import assertMailboxRemovable from './protected-mailboxes.js';
 export interface LabelStrategy {
   readonly type: LabelStrategyType;
   listLabels: (client: ImapFlow) => Promise<LabelInfo[]>;
-  addLabel: (client: ImapFlow, emailId: string, mailbox: string, label: string) => Promise<void>;
+  addLabel: (
+    client: ImapFlow,
+    emailId: string,
+    mailbox: string,
+    label: string,
+    expectedUidValidity?: string,
+  ) => Promise<void>;
   removeLabel: (client: ImapFlow, emailId: string, mailbox: string, label: string) => Promise<void>;
   createLabel: (client: ImapFlow, name: string) => Promise<void>;
   deleteLabel: (client: ImapFlow, name: string) => Promise<void>;
@@ -48,10 +55,11 @@ function createProtonMailStrategy(): LabelStrategy {
         }));
     },
 
-    addLabel: async (client, emailId, mailbox, label) => {
+    addLabel: async (client, emailId, mailbox, label, expectedUidValidity) => {
       const targetPath = `${LABELS_PREFIX}${label}`;
       const lock = await lockMailbox(client, mailbox);
       try {
+        checkUidValidity(client, expectedUidValidity);
         const result = await client.messageCopy(emailId, targetPath, { uid: true });
         if (!result) {
           throw new Error(
@@ -90,6 +98,7 @@ function createProtonMailStrategy(): LabelStrategy {
         if (!results || !Array.isArray(results) || results.length === 0) {
           throw new Error(`Email not found in label "${label}".`);
         }
+        requireSelectiveRemoval(client, 'delete');
         const deleteOps = results.map(async (uid) => {
           const ok = await client.messageDelete(String(uid), { uid: true });
           if (!ok) {
@@ -151,10 +160,11 @@ function createGmailStrategy(): LabelStrategy {
         .map((mb) => ({ name: mb.name, path: mb.path, strategy: type }));
     },
 
-    addLabel: async (client, emailId, mailbox, label) => {
+    addLabel: async (client, emailId, mailbox, label, expectedUidValidity) => {
       assertGmailLabel(label);
       const lock = await lockMailbox(client, mailbox);
       try {
+        checkUidValidity(client, expectedUidValidity);
         const result = await client.messageFlagsAdd(emailId, [label], {
           uid: true,
           useLabels: true,
@@ -241,10 +251,11 @@ function createKeywordStrategy(): LabelStrategy {
       }
     },
 
-    addLabel: async (client, emailId, mailbox, label) => {
+    addLabel: async (client, emailId, mailbox, label, expectedUidValidity) => {
       assertKeywordLabel(label);
       const lock = await lockMailbox(client, mailbox);
       try {
+        checkUidValidity(client, expectedUidValidity);
         const result = await client.messageFlagsAdd(emailId, [label], { uid: true });
         if (!result) {
           throw new Error(`Server rejected adding keyword "${label}".`);

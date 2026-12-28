@@ -103,6 +103,9 @@ startCommand:
       MCP_EMAIL_WATCHER_IDLE_TIMEOUT:
         type: string
         description: "IMAP IDLE timeout in seconds. Defaults to 1740."
+      MCP_EMAIL_HOOK_ACCOUNTS:
+        type: string
+        description: "Comma-separated account names for arrival hooks. Omit for all accounts. An empty value disables hooks."
       MCP_EMAIL_HOOK_ON_NEW_EMAIL:
         type: string
         description: "What to do on arrival: triage, notify, or none."

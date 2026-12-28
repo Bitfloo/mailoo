@@ -3,6 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import createServer from '../server.js';
+import { readAuditEntries } from '../test-support/audit-home.js';
 import { applyBodyFormatWithDefaultCap, DEFAULT_BODY_MAX_LENGTH } from '../utils/email-body.js';
 import registerBulkTools from './bulk.tool.js';
 import registerDraftTools from './drafts.tool.js';
@@ -163,6 +164,24 @@ describe('context window protection (default 20,000 char cap)', () => {
     expect(res.isError).toBeUndefined();
     expect(mockSmtp.sendDraft).toHaveBeenCalledWith('', 42, undefined);
   });
+});
+
+it('should expose partial bulk results as errors to the MCP client and the audit log', async () => {
+  const server = createServer();
+  const partial = { total: 2, succeeded: 1, failed: 1, errors: ['UID 5 missing'] };
+  registerBulkTools(server, { bulkMove: vi.fn().mockResolvedValue(partial) } as never);
+  const response = await callTool(server, 'bulk_action', {
+    action: 'move',
+    account: 'work',
+    ids: [3, 5],
+    destination: 'Archive',
+  });
+  const entry = (await readAuditEntries(auditHome)).at(-1);
+  expect([response.isError, JSON.parse(response.content[0]?.text ?? '{}'), entry?.result]).toEqual([
+    true,
+    partial,
+    'error',
+  ]);
 });
 
 describe('dryRun mode for high-risk operations', () => {

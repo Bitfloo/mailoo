@@ -453,10 +453,11 @@ describe('HTTP session account state', () => {
     scopeB.events.emit('email:new', {
       account: 'personal',
       mailbox: 'INBOX',
+      uidValidity: '7',
       emails: [meta({ id: '2', subject: 'ruled' }), meta({ id: '3', subject: 'needs-ai' })],
     });
     await vi.waitFor(() => {
-      expect(imap.addLabel).toHaveBeenCalledWith('personal', '2', 'INBOX', 'kept');
+      expect(imap.addLabel).toHaveBeenCalledWith('personal', '2', 'INBOX', 'kept', '7');
     });
     expect(callsToA()).toBe(beforeDispose);
     expect(sampled.filter((server) => server === scopeA.server)).toHaveLength(1);

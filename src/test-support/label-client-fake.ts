@@ -28,7 +28,7 @@ export function mockClient(gmail: boolean): LabelClient {
   const releaseFn = vi.fn();
   return {
     list: vi.fn().mockResolvedValue([]),
-    capabilities: new Set(gmail ? ['X-GM-EXT-1'] : []),
+    capabilities: new Set(gmail ? ['UIDPLUS', 'X-GM-EXT-1'] : ['UIDPLUS']),
     getMailboxLock: vi.fn().mockResolvedValue({ release: releaseFn }),
     mailbox: { permanentFlags: new Set(['\\*']) },
     messageFlagsAdd: vi.fn().mockResolvedValue(true),

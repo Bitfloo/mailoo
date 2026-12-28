@@ -61,7 +61,7 @@ export function mockImap(): MockImap {
 }
 
 export async function flushHooks(emails: EmailMeta[]): Promise<void> {
-  eventBus.emit('email:new', { account: 'personal', mailbox: 'INBOX', emails });
+  eventBus.emit('email:new', { account: 'personal', mailbox: 'INBOX', uidValidity: '7', emails });
   await vi.advanceTimersByTimeAsync(1000);
 }
 

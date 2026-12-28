@@ -195,8 +195,10 @@ export class FakeImapFlow extends EventEmitter {
     const highest = numbered.at(-1)?.[field] ?? 0;
     // IMAP reads `N:*` as the span between N and the highest number, so it still matches the
     // newest message when N is past it.
-    const low = Math.min(Number(range.split(':')[0]), highest);
-    const matched = highest > 0 ? numbered.filter((message) => message[field] >= low) : [];
+    const [start, end] = range.split(':');
+    const high = end === '*' ? highest : Number(end);
+    const low = Math.min(Number(start), high);
+    const matched = numbered.filter((message) => message[field] >= low && message[field] <= high);
     // Like imapflow, only the fields the query names come back.
     yield* matched.map((message) => ({
       seq: message.seq,

@@ -27,6 +27,7 @@ type ImapCommand =
 
 // Written out because tsc cannot name the inferred vi.fn() type in a declaration.
 export type MockImapClient = Record<ImapCommand, Mock> & {
+  capabilities: Map<string, boolean>;
   usable: boolean;
   namespace: { prefix: string; delimiter: string } | undefined;
   _releaseFn: Mock;
@@ -37,6 +38,7 @@ export type MockConnectionManager = Record<keyof IConnectionManager, Mock>;
 export function createMockImapClient(): MockImapClient {
   const releaseFn = vi.fn();
   return {
+    capabilities: new Map([['UIDPLUS', true]]),
     usable: true,
     getMailboxLock: vi.fn().mockResolvedValue({ release: releaseFn }),
     list: vi.fn().mockResolvedValue([]),

@@ -114,7 +114,7 @@ describe('HooksService triage', () => {
   });
 
   it.each([
-    [true, [['personal', '1', 'INBOX', 'Work']]],
+    [true, [['personal', '1', 'INBOX', 'Work', '7']]],
     [false, []],
   ] as const)('with auto_label %s, should add the triage labels %j', async (autoLabel, labels) => {
     const imap = await triageOne({ autoLabel }, client([{ labels: ['Work'] }]));
@@ -122,7 +122,7 @@ describe('HooksService triage', () => {
   });
 
   it.each([
-    [true, [['personal', '1', 'INBOX', 'flag']]],
+    [true, [['personal', '1', 'INBOX', 'flag', '7']]],
     [false, []],
   ] as const)('with auto_flag %s, should set the triage flag %j', async (autoFlag, flags) => {
     const imap = await triageOne({ autoFlag }, client([{ flag: true }]));
@@ -192,14 +192,14 @@ describe('HooksService triage', () => {
   it('should flag only the emails triage flags when auto_flag is on', async () => {
     const createMessage = client([{ flag: true }, { flag: false }]);
     const imap = await triageOne({ autoFlag: true }, createMessage, { emails: two });
-    expect(imap.setFlags.mock.calls).toEqual([['personal', '1', 'INBOX', 'flag']]);
+    expect(imap.setFlags.mock.calls).toEqual([['personal', '1', 'INBOX', 'flag', '7']]);
   });
 
   it('should add every triage label when auto_label is on', async () => {
     const imap = await triageOne({ autoLabel: true }, client([{ labels: ['Work', 'Q4'] }]));
     expect(imap.addLabel.mock.calls).toEqual([
-      ['personal', '1', 'INBOX', 'Work'],
-      ['personal', '1', 'INBOX', 'Q4'],
+      ['personal', '1', 'INBOX', 'Work', '7'],
+      ['personal', '1', 'INBOX', 'Q4', '7'],
     ]);
   });
 

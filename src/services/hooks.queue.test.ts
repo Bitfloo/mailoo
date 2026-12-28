@@ -94,7 +94,7 @@ describe('HooksService batch queue', () => {
     );
   });
 
-  it('should keep processing later batches after one flush fails', async () => {
+  it('should keep handling the same batch and the next after one alert fails', async () => {
     const handled: string[] = [];
     vi.spyOn(NotifierService.prototype, 'alert')
       .mockRejectedValueOnce(new Error('alert down'))
@@ -109,10 +109,10 @@ describe('HooksService batch queue', () => {
     });
     hooks.start({} as never, { sampling: false });
 
-    await flushHooks([meta({ id: '1' })]);
-    await flushHooks([meta({ id: '2' })]);
+    await flushHooks([meta({ id: '1' }), meta({ id: '2' })]);
+    await flushHooks([meta({ id: '3' })]);
 
-    expect(handled).toEqual(['1', '2']);
+    expect(handled).toEqual(['1', '2', '3']);
   });
 
   it('should count a second burst against the 500 already queued', async () => {
@@ -237,6 +237,67 @@ describe('HooksService batch queue', () => {
       } as unknown as MailArrival,
     };
   }
+
+  it.each([{ accounts: [] }, { accounts: ['work'] }])(
+    'should limit automatic actions to $accounts',
+    async ({ accounts }) => {
+      const imap = mockImap();
+      const seen: string[] = [];
+      const alert = vi.spyOn(NotifierService.prototype, 'alert').mockResolvedValue(undefined);
+      hooks = new HooksService(
+        hooksConfig({
+          accounts,
+          rules: [
+            { name: 'Invoices', match: { subject: 'Invoice' }, actions: { moveTo: 'Receipts' } },
+          ],
+        }),
+        imap as unknown as ImapService,
+        recorder(seen),
+      );
+      hooks.start({} as never, {});
+      for (const account of ['personal', 'work']) {
+        eventBus.emit('email:new', {
+          account,
+          mailbox: 'INBOX',
+          emails: [meta({ subject: 'Invoice' }), meta({ id: account })],
+        });
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect({
+        classified: seen,
+        moved: imap.moveEmail.mock.calls.map(([account]) => account),
+        alerted: alert.mock.calls.map(([payload]) => payload.account),
+      }).toEqual({ classified: accounts, moved: accounts, alerted: [...accounts, ...accounts] });
+    },
+  );
+
+  it('should interleave accounts when classifying a burst sequentially', async () => {
+    const handled: string[] = [];
+    hooks = new HooksService(
+      hooksConfig(),
+      mockImap() as unknown as ImapService,
+      recorder(handled),
+    );
+    hooks.start({} as never, {});
+    eventBus.emit('email:new', {
+      account: 'work',
+      mailbox: 'INBOX',
+      emails: ['1', '2', '3'].map((id) => meta({ id })),
+    });
+    await flushHooks([meta({ id: '4' }), meta({ id: '5' })]);
+    expect(handled).toEqual(['1', '4', '2', '5', '3']);
+  });
+
+  it('should not send excluded accounts to sampling', async () => {
+    const createMessage = vi.fn();
+    hooks = new HooksService(
+      hooksConfig({ onNewEmail: 'triage', accounts: [] }),
+      mockImap() as unknown as ImapService,
+    );
+    hooks.start({ createMessage } as never, { sampling: true });
+    await flushHooks([meta()]);
+    expect(createMessage.mock.calls).toEqual([]);
+  });
 
   it('should flush a batch once batch_delay has passed and not a millisecond before', async () => {
     const handled: string[] = [];

@@ -13,6 +13,7 @@ describe('ImapService', () => {
 
   beforeEach(() => {
     client = createMockImapClient();
+    client.fetchAll.mockResolvedValue([{ uid: 3 }, { uid: 5 }]);
     connections = createMockConnectionManager(client);
     service = new ImapService(connections);
   });
@@ -20,6 +21,49 @@ describe('ImapService', () => {
   // -----------------------------------------------------------------------
   // moveEmail
   // -----------------------------------------------------------------------
+
+  it.each(['move', 'trash', 'delete', 'draft'])(
+    'should reject unsafe %s before a folder-wide expunge',
+    async (action) => {
+      client.capabilities.clear();
+      const writes: Record<string, () => Promise<void>> = {
+        move: async () => service.moveEmail('test', '42', 'INBOX', 'Archive'),
+        trash: async () => service.deleteEmail('test', '42'),
+        delete: async () => service.deleteEmail('test', '42', 'INBOX', true),
+        draft: async () => service.deleteDraft('test', 42, 'Drafts'),
+      };
+      await expect(writes[action]()).rejects.toThrow(/UIDPLUS/);
+      expect([client.messageMove.mock.calls, client.messageDelete.mock.calls]).toEqual([[], []]);
+    },
+  );
+
+  it('should allow a native MOVE without UIDPLUS but still refuse a permanent delete', async () => {
+    client.capabilities = new Map([['MOVE', true]]);
+    await service.moveEmail('test', '42', 'INBOX', 'Archive');
+    await expect(service.deleteEmail('test', '42', 'INBOX', true)).rejects.toThrow(/UIDPLUS/);
+    expect(client.messageMove.mock.calls).toEqual([['42', 'Archive', { uid: true }]]);
+  });
+
+  it('should count vanished UIDs and missing COPYUID mappings separately from confirmed moves', async () => {
+    client.fetchAll.mockResolvedValue([{ uid: 3 }, { uid: 7 }]);
+    client.messageMove.mockResolvedValue({ uidMap: new Map([[3, 92]]) });
+    const result = await service.bulkMove('test', [3, 5, 7], 'INBOX', 'Archive');
+    expect([result, client.messageMove.mock.calls]).toEqual([
+      {
+        total: 3,
+        succeeded: 1,
+        failed: 2,
+        errors: [expect.stringMatching(/5/), expect.stringMatching(/7/)],
+      },
+      [['3,7', 'Archive', { uid: true }]],
+    ]);
+  });
+
+  it('should not submit a write for an entirely missing UID set', async () => {
+    client.fetchAll.mockResolvedValue([]);
+    const result = await service.bulkDelete('test', [3, 5], 'INBOX', true);
+    expect([result.failed, client.messageDelete.mock.calls]).toEqual([2, []]);
+  });
 
   describe('moveEmail', () => {
     it('moves email between mailboxes', async () => {

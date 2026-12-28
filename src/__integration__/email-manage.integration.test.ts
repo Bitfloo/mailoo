@@ -244,6 +244,26 @@ describe('Email Management Operations', () => {
     });
   });
 
+  it('should mark the present message once and report the vanished UID in a mixed batch', async () => {
+    const subject = 'Mixed UID status';
+    await seedEmail({ subject });
+    await waitForDelivery(subject);
+    const imap = services.imapService;
+    const { items } = await imap.listEmails(TEST_ACCOUNT_NAME, { subject });
+    const id = items[0].id;
+    const result = await imap.bulkSetFlags(
+      TEST_ACCOUNT_NAME,
+      [Number(id), Number(id), 900000],
+      'INBOX',
+      'flag',
+    );
+    const actual = await imap.getEmailFlags(TEST_ACCOUNT_NAME, id);
+    expect([result, actual.flagged]).toEqual([
+      { total: 2, succeeded: 1, failed: 1, errors: [expect.stringContaining('900000')] },
+      true,
+    ]);
+  });
+
   describe('bulkMove', () => {
     it('should move multiple emails in bulk', async () => {
       await services.imapService.createMailbox(TEST_ACCOUNT_NAME, 'BulkDest');

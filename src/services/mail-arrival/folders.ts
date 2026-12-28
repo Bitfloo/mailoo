@@ -54,8 +54,7 @@ export async function probeAccountFolders(
   for (const account of accounts) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      const boxes = await imap.listMailboxes(account.name);
-      const paths = new Set(boxes.map((b) => b.path));
+      const paths = new Set(await imap.listMailboxPaths(account.name));
 
       extraPaths.forEach((path) => {
         if (!paths.has(path)) {

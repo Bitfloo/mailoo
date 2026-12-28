@@ -212,6 +212,12 @@
           "isSecret": false
         },
         {
+          "name": "MCP_EMAIL_HOOK_ACCOUNTS",
+          "description": "Comma-separated account names for arrival hooks. Omit for all accounts. An empty value disables hooks.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "MCP_EMAIL_HOOK_ON_NEW_EMAIL",
           "description": "What to do on arrival: triage, notify, or none.",
           "isRequired": false,

@@ -39,6 +39,32 @@ describe('label mailbox selection', () => {
     },
   );
 
+  it.each([keywordStrategy, gmailStrategy, protonStrategy])(
+    'should refuse to label a reused UID after the mailbox changed with %s',
+    async (setup) => {
+      const { client, strategy } = await setup();
+      Object.assign(client.mailbox, { uidValidity: 12n });
+      await expect(
+        strategy.addLabel(client as unknown as ImapFlow, '5', 'Archive', 'Work', '11'),
+      ).rejects.toThrow(/UIDVALIDITY/);
+      expect([client.messageFlagsAdd.mock.calls, client.messageCopy.mock.calls]).toEqual([[], []]);
+    },
+  );
+
+  it('should refuse folder-wide expunge when removing a ProtonMail label copy', async () => {
+    const { client, strategy } = await protonStrategy();
+    client.capabilities.clear();
+    client.fetchOne.mockResolvedValue({
+      uid: 5,
+      envelope: { messageId: '<message@example.test>' },
+    });
+    client.search.mockResolvedValue([12]);
+    await expect(
+      strategy.removeLabel(client as unknown as ImapFlow, '5', 'Archive', 'Work'),
+    ).rejects.toThrow(/UIDPLUS/);
+    expect(client.messageDelete.mock.calls).toEqual([]);
+  });
+
   it('should copy a ProtonMail label from the message mailbox', async () => {
     const { client, strategy } = await protonStrategy();
     const { ranIn, record } = recordSelectedMailbox(client);
