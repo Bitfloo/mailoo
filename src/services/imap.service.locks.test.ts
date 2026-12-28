@@ -139,7 +139,7 @@ const SITES: Record<string, LockSite> = {
   },
   getArrivalData: {
     method: 'getArrivalData',
-    call: async (svc) => svc.getArrivalData('test', '9', 'Archive', true),
+    call: async (svc) => svc.getArrivalData('test', '9', 'Archive', { includeBody: true }),
     serve: (c) => c.fetchOne.mockResolvedValue({ uid: 9, headers, bodyStructure: plainBody }),
     fails: 'fetchOne',
     readOnly: true,

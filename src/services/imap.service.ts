@@ -788,6 +788,28 @@ function mailIndex(client: ImapFlow, mailbox: string): MailIndex {
   return index;
 }
 
+async function fetchIndexMetadata(
+  client: ImapFlow,
+  { dates, attachments }: MailIndex,
+  missing: number[],
+  { withAttachments }: { withAttachments: boolean },
+): Promise<void> {
+  for (let start = 0; start < missing.length; start += INDEX_BATCH) {
+    const range = missing.slice(start, start + INDEX_BATCH).join(',');
+    // eslint-disable-next-line no-restricted-syntax, no-await-in-loop
+    for await (const row of client.fetch(
+      range,
+      { uid: true, envelope: true, ...(withAttachments ? { bodyStructure: true } : {}) },
+      { uid: true },
+    )) {
+      const date = row.envelope?.date;
+      const time = date ? new Date(date).getTime() : Number.NaN;
+      dates.set(row.uid, Number.isNaN(time) ? -Infinity : time);
+      if (withAttachments) attachments.set(row.uid, hasAttachments(row.bodyStructure));
+    }
+  }
+}
+
 async function indexMatches(
   client: ImapFlow,
   index: MailIndex,
@@ -811,20 +833,7 @@ async function indexMatches(
   if (dates.size + missing.length > INDEX_LIMIT) indexes.delete(client);
   // A larger date window on a later page can promote imported mail onto an
   // earlier page. Rank all matches before slicing, including very old UIDs.
-  for (let start = 0; start < missing.length; start += INDEX_BATCH) {
-    const range = missing.slice(start, start + INDEX_BATCH).join(',');
-    // eslint-disable-next-line no-restricted-syntax, no-await-in-loop
-    for await (const row of client.fetch(
-      range,
-      { uid: true, envelope: true, ...(filter === undefined ? {} : { bodyStructure: true }) },
-      { uid: true },
-    )) {
-      const date = row.envelope?.date;
-      const time = date ? new Date(date).getTime() : Number.NaN;
-      dates.set(row.uid, Number.isNaN(time) ? -Infinity : time);
-      if (filter !== undefined) attachments.set(row.uid, hasAttachments(row.bodyStructure));
-    }
-  }
+  await fetchIndexMetadata(client, index, missing, { withAttachments: filter !== undefined });
   const incomplete = missing.some(needsMetadata);
   const ordered = matches.filter((uid) => filter === undefined || attachments.get(uid) === filter);
   const time = (uid: number) => dates.get(uid) ?? -Infinity;
@@ -883,13 +892,15 @@ async function pageMatches(
   client: ImapFlow,
   mailbox: string,
   search: Record<string, unknown>,
-  page: number,
-  pageSize: number,
-  filter?: boolean,
+  {
+    page = 1,
+    pageSize = 20,
+    hasAttachment,
+  }: { page?: number; pageSize?: number; hasAttachment?: boolean },
 ): Promise<PaginatedResult<EmailMeta>> {
   const { uids, truncated } = await searchUids(client, search);
   const index = mailIndex(client, mailbox);
-  const { ordered, incomplete } = await indexMatches(client, index, uids, filter);
+  const { ordered, incomplete } = await indexMatches(client, index, uids, hasAttachment);
   const start = (page - 1) * pageSize;
   const ids = ordered.slice(start, start + pageSize);
   const items = ids.length ? await fetchPage(client, ids) : [];
@@ -1170,8 +1181,6 @@ export default class ImapService {
   ): Promise<PaginatedResult<EmailMeta>> {
     const client = await this.connections.getImapClient(accountName);
     const mailbox = sanitizeMailboxName(options.mailbox ?? 'INBOX');
-    const page = options.page ?? 1;
-    const pageSize = options.pageSize ?? 20;
 
     const lock = await lockMailbox(client, mailbox);
     try {
@@ -1185,7 +1194,7 @@ export default class ImapService {
       if (options.flagged !== undefined) search.flagged = options.flagged;
       if (options.answered !== undefined) search.answered = options.answered;
 
-      return await pageMatches(client, mailbox, search, page, pageSize, options.hasAttachment);
+      return await pageMatches(client, mailbox, search, options);
     } finally {
       lock.release();
     }
@@ -1340,8 +1349,6 @@ export default class ImapService {
   ): Promise<PaginatedResult<EmailMeta>> {
     const client = await this.connections.getImapClient(accountName);
     const mailbox = sanitizeMailboxName(options.mailbox ?? 'INBOX');
-    const page = options.page ?? 1;
-    const pageSize = options.pageSize ?? 20;
     const sanitizedQuery = query ? sanitizeSearchQuery(query) : '';
 
     const lock = await lockMailbox(client, mailbox);
@@ -1379,14 +1386,7 @@ export default class ImapService {
       const searchCriteria =
         andConditions.length === 1 ? baseCriteria : Object.assign({}, ...andConditions);
 
-      return await pageMatches(
-        client,
-        mailbox,
-        searchCriteria,
-        page,
-        pageSize,
-        options.hasAttachment,
-      );
+      return await pageMatches(client, mailbox, searchCriteria, options);
     } finally {
       lock.release();
     }
@@ -1841,8 +1841,7 @@ export default class ImapService {
     accountName: string,
     emailId: string,
     mailbox: string,
-    includeBody: boolean,
-    expectedUidValidity?: string,
+    { includeBody, expectedUidValidity }: { includeBody: boolean; expectedUidValidity?: string },
   ): Promise<{
     security: ReturnType<typeof parseSenderAuth>;
     bodyText: string;

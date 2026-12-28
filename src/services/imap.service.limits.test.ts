@@ -65,7 +65,8 @@ describe('ImapService part ceilings', () => {
     ['getEmail', async (svc: ImapService) => (await svc.getEmail('test', '10')).bodyText],
     [
       'getArrivalData',
-      async (svc: ImapService) => (await svc.getArrivalData('test', '10', 'INBOX', true)).bodyText,
+      async (svc: ImapService) =>
+        (await svc.getArrivalData('test', '10', 'INBOX', { includeBody: true })).bodyText,
     ],
   ] as const;
 

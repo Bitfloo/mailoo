@@ -38,7 +38,7 @@ describe('ImapService', () => {
 
     it('should get sender signals and filenames in one read-only fetch without downloading body text', async () => {
       fetchOneByUid(client, message);
-      const data = await service.getArrivalData('test', '10', 'INBOX', false);
+      const data = await service.getArrivalData('test', '10', 'INBOX', { includeBody: false });
       expect({
         from: data.security.fromDomain,
         body: data.bodyText,
@@ -60,15 +60,15 @@ describe('ImapService', () => {
         yield Buffer.from('<p>Hello <b>there</b></p>');
       }
       client.download.mockResolvedValue({ content: chunks() });
-      expect((await service.getArrivalData('test', '10', 'INBOX', true)).bodyText).toBe(
-        'Hello there',
-      );
+      expect(
+        (await service.getArrivalData('test', '10', 'INBOX', { includeBody: true })).bodyText,
+      ).toBe('Hello there');
     });
 
     it('should retain the attachment names if the requested text cannot be downloaded', async () => {
       fetchOneByUid(client, message);
       client.download.mockRejectedValue(new Error('part unavailable'));
-      const data = await service.getArrivalData('test', '10', 'INBOX', true);
+      const data = await service.getArrivalData('test', '10', 'INBOX', { includeBody: true });
       expect([data.bodyText, data.attachmentNames]).toEqual([
         '',
         [{ filename: 'inv.pdf', mime: 'application/pdf' }],
@@ -77,9 +77,9 @@ describe('ImapService', () => {
 
     it('should stop classification if the UID has disappeared', async () => {
       fetchOneByUid(client, message);
-      await expect(service.getArrivalData('test', '11', 'INBOX', false)).rejects.toThrow(
-        'Email 11 not found',
-      );
+      await expect(
+        service.getArrivalData('test', '11', 'INBOX', { includeBody: false }),
+      ).rejects.toThrow('Email 11 not found');
     });
 
     it.each(['flag', 'move', 'classify', 'label'])(
@@ -94,7 +94,10 @@ describe('ImapService', () => {
           [
             'classify',
             async () => {
-              await service.getArrivalData('test', '10', 'INBOX', true, '11');
+              await service.getArrivalData('test', '10', 'INBOX', {
+                includeBody: true,
+                expectedUidValidity: '11',
+              });
             },
           ],
         ]);

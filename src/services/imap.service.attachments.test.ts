@@ -65,7 +65,7 @@ describe('ImapService', () => {
           'test',
           '9',
           'INBOX',
-          false,
+          { includeBody: false },
         );
 
         expect(attachments).toEqual([{ filename: 'a.pdf', mime: 'application/pdf' }]);
@@ -84,12 +84,9 @@ describe('ImapService', () => {
         ),
       });
 
-      const { attachmentNames: attachments } = await service.getArrivalData(
-        'test',
-        '9',
-        'INBOX',
-        false,
-      );
+      const { attachmentNames: attachments } = await service.getArrivalData('test', '9', 'INBOX', {
+        includeBody: false,
+      });
 
       expect(attachments).toEqual([{ filename: 'report.pdf', mime: 'application/pdf' }]);
     });
@@ -106,12 +103,9 @@ describe('ImapService', () => {
         ),
       });
 
-      const { attachmentNames: attachments } = await service.getArrivalData(
-        'test',
-        '9',
-        'INBOX',
-        false,
-      );
+      const { attachmentNames: attachments } = await service.getArrivalData('test', '9', 'INBOX', {
+        includeBody: false,
+      });
 
       expect(attachments).toEqual([{ filename: 'unnamed', mime: 'application/pdf' }]);
     });

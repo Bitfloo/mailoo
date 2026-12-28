@@ -1,7 +1,14 @@
 import { mcpLog } from '../logging.js';
 import type { MockImap } from '../test-support/hooks-harness.js';
-import { flushHooks, hooksConfig, meta, mockImap } from '../test-support/hooks-harness.js';
+import {
+  flushHooks,
+  hooksConfig,
+  meta,
+  mockImap,
+  recorder,
+} from '../test-support/hooks-harness.js';
 import type { HookRule } from '../types/index.js';
+import eventBus from './event-bus.js';
 import HooksService from './hooks.service.js';
 import type ImapService from './imap.service.js';
 import type { MailArrival } from './mail-arrival/index.js';
@@ -24,6 +31,50 @@ describe('HooksService IMAP apply', () => {
     hooks = undefined;
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it.each([{ accounts: [] }, { accounts: ['work'] }])(
+    'should limit automatic actions to $accounts',
+    async ({ accounts }) => {
+      const imap = mockImap();
+      const seen: string[] = [];
+      const alert = vi.spyOn(NotifierService.prototype, 'alert').mockResolvedValue(undefined);
+      hooks = new HooksService(
+        hooksConfig({
+          accounts,
+          rules: [
+            { name: 'Invoices', match: { subject: 'Invoice' }, actions: { moveTo: 'Receipts' } },
+          ],
+        }),
+        imap as unknown as ImapService,
+        recorder(seen),
+      );
+      hooks.start({} as never, {});
+      for (const account of ['personal', 'work']) {
+        eventBus.emit('email:new', {
+          account,
+          mailbox: 'INBOX',
+          emails: [meta({ subject: 'Invoice' }), meta({ id: account })],
+        });
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect({
+        classified: seen,
+        moved: imap.moveEmail.mock.calls.map(([account]) => account),
+        alerted: alert.mock.calls.map(([payload]) => payload.account),
+      }).toEqual({ classified: accounts, moved: accounts, alerted: [...accounts, ...accounts] });
+    },
+  );
+
+  it('should not send excluded accounts to sampling', async () => {
+    const createMessage = vi.fn();
+    hooks = new HooksService(
+      hooksConfig({ onNewEmail: 'triage', accounts: [] }),
+      mockImap() as unknown as ImapService,
+    );
+    hooks.start({ createMessage } as never, { sampling: true });
+    await flushHooks([meta()]);
+    expect(createMessage.mock.calls).toEqual([]);
   });
 
   it('should guard both static flag changes with the watched UIDVALIDITY', async () => {

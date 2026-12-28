@@ -240,13 +240,10 @@ export class MailArrival {
     const folders = this.foldersByAccount.get(email.account) ?? [];
     let data: Awaited<ReturnType<ImapService['getArrivalData']>>;
     try {
-      data = await this.imap.getArrivalData(
-        email.account,
-        email.meta.id,
-        email.mailbox,
-        this.config.includeBody,
-        email.uidValidity,
-      );
+      data = await this.imap.getArrivalData(email.account, email.meta.id, email.mailbox, {
+        includeBody: this.config.includeBody,
+        expectedUidValidity: email.uidValidity,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await mcpLog('warning', 'mail-arrival', `getArrivalData failed: ${msg}`);

@@ -42,7 +42,7 @@ describe('MailArrival.handle', () => {
       await arrival.handle({ ...arrivalEmail('10'), uidValidity: '71' });
       const payload = systemOneMock.mock.calls[0]?.[0];
       expect({ requests: imap.getArrivalData.mock.calls, payload }).toMatchObject({
-        requests: [['personal', '10', 'INBOX', includeBody, '71']],
+        requests: [['personal', '10', 'INBOX', { includeBody, expectedUidValidity: '71' }]],
         payload: {
           state: {
             message: { body, attachments: attachmentNames },

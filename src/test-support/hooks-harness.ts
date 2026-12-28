@@ -4,6 +4,7 @@ import type { Mock } from 'vitest';
 
 import eventBus from '../services/event-bus.js';
 import type HooksService from '../services/hooks.service.js';
+import type { MailArrival } from '../services/mail-arrival/index.js';
 import type { Email, EmailMeta, HooksConfig } from '../types/index.js';
 
 const alerts = {
@@ -100,4 +101,15 @@ export async function runBatch(
 ): Promise<void> {
   eventBus.emit('email:new', { account, mailbox: 'INBOX', emails });
   await (service as unknown as { flushBatch: () => Promise<void> }).flushBatch();
+}
+
+export function recorder(handled: string[]): { mailArrival: MailArrival } {
+  return {
+    mailArrival: {
+      handle: async (email: { meta: EmailMeta }) => {
+        handled.push(email.meta.id);
+        return { kind: 'noop' };
+      },
+    } as unknown as MailArrival,
+  };
 }

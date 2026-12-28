@@ -80,9 +80,10 @@ const transport = nodemailer.createTransport({
 #### Paging and metadata
 
 List and search order the full match set by date and UID. Mailoo fetches missing
-metadata in batches of 500 UIDs. It retains dates and attachment presence for up
-to 100,000 UIDs on the most recent folder per connection. It drops the index on
-a folder or UIDVALIDITY change. With no valid UIDVALIDITY or above the limit, a
+metadata in batches and retains dates and attachment presence for the most recent
+folder per connection. See `INDEX_BATCH` and `INDEX_LIMIT` in
+[`imap.service.ts`](../src/services/imap.service.ts) for the batch and retention limits.
+A folder or UIDVALIDITY change drops the index. With no valid UIDVALIDITY or above the limit, a
 request can still sort the full result without retaining that index.
 
 Each request repeats SEARCH and fetches the displayed rows, including flags.
@@ -227,7 +228,7 @@ class ImapConnectionPool {
 
 | ❌ Anti-Pattern | Why It's Bad | ✅ Instead |
 |----------------|--------------|------------|
-| Fetch ALL UIDs then slice client-side | O(N) for large mailboxes; wastes memory | UID-range server-side pagination |
+| Page by UID before sorting by date | Imported messages can be skipped or repeated | [Rank the full result by date and UID](#paging-and-metadata) |
 | Download full message source for body | Transfers attachments+HTML when only text needed | Selective MIME part fetch via BODYSTRUCTURE |
 | Return entire thread as full bodies | Blows AI context window (40K+ tokens) | Structured snippets, load on demand |
 | No SMTP connection pooling | TLS+AUTH overhead on every send | `pool: true` in Nodemailer |
@@ -274,4 +275,4 @@ class ImapConnectionPool {
 | Response shaper | Truncation, signature strip, structured summaries |
 | Smart MIME fetcher | Walk BODYSTRUCTURE tree, fetch text/plain only |
 | Reconnect handler | Exponential backoff with jitter |
-| Pagination engine | UID-range server-side pagination |
+| Pagination engine | [Preserve date and UID order](#paging-and-metadata) when moving sorting to the server |

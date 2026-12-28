@@ -561,7 +561,6 @@ export default class SchedulerService {
     return { outcome: 'skipped' };
   }
 
-  /** Under the claim: read the record again, then fail it if it is out of attempts or send it. */
   private async sendIfStillDue(filePath: string, id: string, now: number): Promise<Delivery> {
     const fresh = await readScheduled(filePath);
     if (!fresh || !isDue(fresh, id, now)) return { outcome: 'skipped' };
