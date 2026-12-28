@@ -1,13 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ESLint } from 'eslint';
-import { parse } from 'yaml';
 
 import { repoRoot } from './agents/agent-file.js';
 
 /**
  * Floors include required security fixes in server dependencies,
- * plus the test-runner floor.
+ * the test runner and lint tooling.
  * Every resolved copy in the lockfile counts: one old copy is enough to fail.
  */
 const FLOORS: Record<string, string> = {
@@ -60,13 +58,6 @@ function resolvedVersions(lockfile: string, name: string): string[] {
   return [...versions];
 }
 
-function optimizationLevels(value: unknown): unknown[] {
-  if (typeof value !== 'object' || value === null) return [];
-  return Object.entries(value).flatMap(([key, child]) =>
-    key === 'optimizationLevel' ? [child] : optimizationLevels(child),
-  );
-}
-
 describe('dependency security floors', () => {
   const lockfile = readFileSync(join(repoRoot, 'pnpm-lock.yaml'), 'utf8');
 
@@ -77,45 +68,12 @@ describe('dependency security floors', () => {
     expect(below).toEqual([]);
   });
 
-  it('should keep unpatched minimatch copies within the reviewed compatibility exceptions', () => {
-    // Version 3 lacks the affected preprocessing; version 10 is limited to the lint callers below.
-    // Their callable CommonJS and makeRe APIs are absent in minimatch 11.
-    const retained = new Set(['3.1.5', '10.2.6']);
+  it('should keep every minimatch copy outside the affected versions', () => {
+    // ESLint 9 needs the callable 3.x export. Both advisories start at minimatch 7 or later.
     const versions = resolvedVersions(lockfile, 'minimatch');
     expect(versions.length).toBeGreaterThan(0);
     expect(
-      versions.filter((version) => !retained.has(version) && compareSemver(version, '11.0.1') < 0),
-    ).toEqual([]);
-  });
-
-  it('should restrict minimatch 10 to the reviewed lint consumers', () => {
-    const { snapshots } = parse(lockfile) as {
-      snapshots: Record<
-        string,
-        { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }
-      >;
-    };
-    const consumers = Object.entries(snapshots)
-      .filter(
-        ([, entry]) =>
-          (entry.dependencies?.minimatch ?? entry.optionalDependencies?.minimatch) === '10.2.6',
-      )
-      .map(([key]) => key.split('(')[0])
-      .sort();
-    expect(consumers).toEqual([
-      '@typescript-eslint/typescript-estree@8.71.2',
-      'eslint-plugin-import-x@4.17.1',
-    ]);
-  });
-
-  it('should keep the lint configuration below minimatch optimization level 2', async () => {
-    // import-x exposes patternOptions; the vulnerable preprocessing must not be enabled here.
-    const config = await new ESLint({ cwd: repoRoot }).calculateConfigForFile(
-      join(repoRoot, 'src/main.ts'),
-    );
-    expect(config).toBeDefined();
-    expect(
-      optimizationLevels(config.rules).filter((level) => typeof level !== 'number' || level >= 2),
+      versions.filter((version) => version !== '3.1.5' && compareSemver(version, '11.0.8') < 0),
     ).toEqual([]);
   });
 });
