@@ -836,7 +836,19 @@ async function indexMatches(
     return !dates.has(uid) || (filter !== undefined && !attachments.has(uid));
   }
   const missing = matches.filter(needsMetadata);
-  if (dates.size + missing.length > INDEX_LIMIT) indexes.delete(client);
+  if (dates.size + missing.length > INDEX_LIMIT) {
+    // At capacity, a few arrivals would otherwise force a full refetch on the next page.
+    // Drop the saved order before eviction in case the following FETCH fails.
+    indexes.delete(client);
+    if (matches.length <= INDEX_LIMIT) {
+      const keep = new Set(matches);
+      dates.forEach((_, uid) => {
+        if (keep.has(uid)) return;
+        dates.delete(uid);
+        attachments.delete(uid);
+      });
+    }
+  }
   // A larger date window on a later page can promote imported mail onto an
   // earlier page. Rank all matches before slicing, including very old UIDs.
   await fetchIndexMetadata(client, index, missing, { withAttachments: filter !== undefined });
