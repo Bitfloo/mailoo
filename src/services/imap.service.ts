@@ -5,7 +5,7 @@
  */
 
 import { join } from 'node:path';
-import type { FetchMessageObject, ImapFlow } from 'imapflow';
+import type { FetchMessageObject, ImapFlow, ListResponse } from 'imapflow';
 import { z } from 'zod';
 import type { IConnectionManager } from '../connections/types.js';
 import { sanitizeAttachmentFilename } from '../safety/local-paths.js';
@@ -762,7 +762,9 @@ const PREVIEW_PART_MAX_BYTES = 4096;
 // In-Reply-To rides along because some servers (GreenMail among them) leave it out of ENVELOPE.
 const MESSAGE_HEADER_FIELDS = ['references', 'in-reply-to', 'content-type'];
 
-function parseHeaderBlock(headerBlock: string): Record<string, string> {
+function parseHeaderBlock(raw: unknown): Record<string, string> {
+  const headerBlock = Buffer.isBuffer(raw) ? raw.toString('utf-8') : raw;
+  if (typeof headerBlock !== 'string') return {};
   const headers: Record<string, string> = {};
   const unfolded = headerBlock.replace(/\r?\n[ \t]+/g, ' ');
   unfolded.split(/\r?\n/).forEach((line) => {
@@ -780,27 +782,11 @@ function parseHeaderBlock(headerBlock: string): Record<string, string> {
 
 export function extractReferences(
   msg: Record<string, unknown>,
-  parsedHeaders?: Record<string, string>,
+  parsedHeaders = parseHeaderBlock(msg.headers),
 ): string[] | undefined {
-  if (parsedHeaders?.references) {
+  if (parsedHeaders.references) {
     const refs = parsedHeaders.references.split(/\s+/).filter(Boolean);
     if (refs.length > 0) return refs;
-  }
-
-  if (msg.headers) {
-    let rawHeaders = '';
-    if (Buffer.isBuffer(msg.headers)) {
-      rawHeaders = msg.headers.toString('utf-8');
-    } else if (typeof msg.headers === 'string') {
-      rawHeaders = msg.headers;
-    }
-    if (rawHeaders) {
-      const hdrs = parseHeaderBlock(rawHeaders);
-      if (hdrs.references) {
-        const refs = hdrs.references.split(/\s+/).filter(Boolean);
-        if (refs.length > 0) return refs;
-      }
-    }
   }
 
   if (msg.source && Buffer.isBuffer(msg.source)) {
@@ -1155,8 +1141,7 @@ async function messageToEmail(
   const meta = messageToEmailMeta(msg);
   const envelope = (msg.envelope ?? {}) as Record<string, unknown>;
 
-  const rawHeaders = Buffer.isBuffer(msg.headers) ? msg.headers.toString('utf-8') : msg.headers;
-  const parsed = typeof rawHeaders === 'string' ? parseHeaderBlock(rawHeaders) : {};
+  const parsed = parseHeaderBlock(msg.headers);
   const parts = findTextMimeLeaves(msg.bodyStructure);
   const download = wholeText ? downloadWholeMimePart : downloadMimePart;
   const plain = parts.plain ? await download(client, uid, parts.plain) : undefined;
@@ -1617,8 +1602,13 @@ export default class ImapService {
 
   private static readonly VIRTUAL_SPECIAL_USE = new Set(['\\All', '\\Flagged']);
 
-  private static async assertRealMailbox(client: ImapFlow, mailboxPath: string): Promise<void> {
+  private static async trashForMove(client: ImapFlow, source: string): Promise<string> {
     const mailboxes = await client.list();
+    ImapService.assertRealMailbox(mailboxes, source);
+    return mailboxes.find((mb) => mb.specialUse === '\\Trash')?.path ?? 'Trash';
+  }
+
+  private static assertRealMailbox(mailboxes: ListResponse[], mailboxPath: string): void {
     const mb = mailboxes.find((m) => m.path === mailboxPath);
     if (!mb) return; // unknown — let the server reject if invalid
     const virtualFlag = [...ImapService.VIRTUAL_SPECIAL_USE].find(
@@ -1723,7 +1713,7 @@ export default class ImapService {
     const safeSource = sanitizeMailboxName(sourceMailbox);
     const safeDest = sanitizeMailboxName(destinationMailbox);
     const client = await this.connections.getImapClient(accountName);
-    await ImapService.assertRealMailbox(client, safeSource);
+    ImapService.assertRealMailbox(await client.list(), safeSource);
     const lock = await lockMailbox(client, safeSource);
     try {
       checkUidValidity(client, expectedUidValidity);
@@ -1743,40 +1733,27 @@ export default class ImapService {
     emailId: string,
     mailbox = 'INBOX',
     permanent = false,
+    expectedUidValidity?: string,
   ): Promise<void> {
     const uidText = parseMessageUid(emailId);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
-
-    if (permanent) {
-      const lock = await lockMailbox(client, safeMailbox);
-      try {
-        requireSelectiveRemoval(client, 'delete');
-        await requireMessage(client, uidText, safeMailbox);
-        const ok = await client.messageDelete(uidText, { uid: true });
-        if (!ok) {
-          throw new Error('IMAP server rejected the delete operation.');
-        }
-      } finally {
-        lock.release();
+    const trashPath = permanent ? undefined : await ImapService.trashForMove(client, safeMailbox);
+    const lock = await lockMailbox(client, safeMailbox);
+    try {
+      checkUidValidity(client, expectedUidValidity);
+      requireSelectiveRemoval(client, permanent ? 'delete' : 'move');
+      await requireMessage(client, uidText, safeMailbox);
+      const ok =
+        trashPath === undefined
+          ? await client.messageDelete(uidText, { uid: true })
+          : await client.messageMove(uidText, trashPath, { uid: true });
+      if (!ok) {
+        const action = permanent ? 'delete operation' : 'move to Trash';
+        throw new Error(`IMAP server rejected the ${action}.`);
       }
-    } else {
-      await ImapService.assertRealMailbox(client, safeMailbox);
-      const mailboxes = await client.list();
-      const trash = mailboxes.find((mb) => mb.specialUse === '\\Trash');
-      const trashPath = trash?.path ?? 'Trash';
-
-      const lock = await lockMailbox(client, safeMailbox);
-      try {
-        requireSelectiveRemoval(client, 'move');
-        await requireMessage(client, uidText, safeMailbox);
-        const ok = await client.messageMove(uidText, trashPath, { uid: true });
-        if (!ok) {
-          throw new Error('IMAP server rejected the move to Trash.');
-        }
-      } finally {
-        lock.release();
-      }
+    } finally {
+      lock.release();
     }
   }
 
@@ -1859,7 +1836,7 @@ export default class ImapService {
     const safeMailbox = sanitizeMailboxName(mailbox);
     const safeDest = sanitizeMailboxName(destination);
     const client = await this.connections.getImapClient(accountName);
-    await ImapService.assertRealMailbox(client, safeMailbox);
+    ImapService.assertRealMailbox(await client.list(), safeMailbox);
     const lock = await lockMailbox(client, safeMailbox);
     try {
       requireSelectiveRemoval(client, 'move');
@@ -1898,9 +1875,7 @@ export default class ImapService {
       }
     }
 
-    await ImapService.assertRealMailbox(client, safeMailbox);
-    const mailboxes = await client.list();
-    const trash = mailboxes.find((mb) => mb.specialUse === '\\Trash')?.path ?? 'Trash';
+    const trash = await ImapService.trashForMove(client, safeMailbox);
     const lock = await lockMailbox(client, safeMailbox);
     try {
       requireSelectiveRemoval(client, 'move');
@@ -1931,7 +1906,7 @@ export default class ImapService {
       inReplyTo?: string;
       attachments?: OutgoingAttachment[];
     },
-  ): Promise<{ id: number; mailbox: string }> {
+  ): Promise<{ id: number; mailbox: string; uidValidity?: string }> {
     const nodemailerAttachments = await resolveOutgoingAttachments(options.attachments);
 
     const client = await this.connections.getImapClient(accountName);
@@ -1959,9 +1934,11 @@ export default class ImapService {
 
     const appendResult = await client.append(draftsPath, rawMessage, ['\\Draft', '\\Seen']);
 
+    if (!appendResult) throw new Error('IMAP APPEND did not confirm the draft save.');
     return {
-      id: (appendResult as unknown as { uid?: number }).uid ?? 0,
+      id: appendResult.uid ?? 0,
       mailbox: draftsPath,
+      uidValidity: appendResult.uidValidity?.toString(),
     };
   }
 

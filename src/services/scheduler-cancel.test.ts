@@ -83,11 +83,13 @@ describe('cancel under the claim', () => {
   const id = queueId(0);
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2028-01-15T00:00:00.000Z') });
     queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-cancel-claim-'));
     await fillQueue(queueDir, 1, 'pending');
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await fs.rm(queueDir, { recursive: true, force: true });
   });
@@ -139,26 +141,54 @@ describe('cancel under the claim', () => {
   });
 
   /** The IMAP draft schedule() mirrors the email into, when that save succeeded. */
-  async function addDraft(): Promise<void> {
+  async function addDraft(draftMessageId: string, draftUidValidity?: string): Promise<void> {
     const filePath = path.join(queueDir, `${id}.json`);
     const record = JSON.parse(await fs.readFile(filePath, 'utf8')) as Record<string, unknown>;
-    const withDraft = { ...record, draftMessageId: '42', draftMailbox: 'Drafts' };
+    const withDraft = { ...record, draftMessageId, draftMailbox: 'Drafts', draftUidValidity };
     await fs.writeFile(filePath, JSON.stringify(withDraft));
   }
 
   // cancel_scheduled returns draftDeleted as draft_deleted.
   it('should report the draft as deleted when its IMAP delete succeeds', async () => {
-    await addDraft();
+    await addDraft('42', '123');
     const { service, imap } = createService(queueDir);
     const result = await service.cancel(id);
-    expect({ result, deletes: imap.deleteEmail.mock.calls }).toEqual({
+    expect({
+      result,
+      deletes: imap.deleteEmail.mock.calls,
+      queued: await jsonNames(queueDir),
+    }).toEqual({
       result: { cancelled: true, draftDeleted: true },
-      deletes: [['personal', '42', 'Drafts']],
+      deletes: [['personal', '42', 'Drafts', false, '123']],
+      queued: [],
     });
   });
 
+  it.each([
+    ['42', undefined],
+    ['42', '0'],
+    ['42', '123junk'],
+    ['0', '123'],
+  ] as const)(
+    'should cancel without deleting a draft with UID %s and UIDVALIDITY %s',
+    async (uid, validity) => {
+      await addDraft(uid, validity);
+      const { service, imap } = createService(queueDir);
+      const result = await service.cancel(id);
+      expect({
+        result,
+        deletes: imap.deleteEmail.mock.calls,
+        queued: await jsonNames(queueDir),
+      }).toEqual({
+        result: { cancelled: true, draftDeleted: false },
+        deletes: [],
+        queued: [],
+      });
+    },
+  );
+
   it('should cancel and report the draft as kept when its IMAP delete fails', async () => {
-    await addDraft();
+    await addDraft('42', '123');
     const { service, imap } = createService(queueDir);
     imap.deleteEmail.mockRejectedValueOnce(new Error('IMAP unavailable'));
     const result = await service.cancel(id);

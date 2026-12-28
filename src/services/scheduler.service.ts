@@ -14,7 +14,7 @@ import restrictStateDir from '../config/state-dir.js';
 import { SCHEDULED_DIR } from '../config/xdg.js';
 import audit from '../safety/audit.js';
 import RateLimitError from '../safety/rate-limit-error.js';
-import { recipientEmail, validateInputLength } from '../safety/validation.js';
+import { parseMessageUid, recipientEmail, validateInputLength } from '../safety/validation.js';
 import type { ScheduledEmail, SendResult } from '../types/index.js';
 import writeFileAtomic from '../utils/atomic-write.js';
 import { acquireClaim, errnoCode, releaseClaim, startClaimRenewal } from '../utils/file-claim.js';
@@ -401,6 +401,7 @@ export default class SchedulerService {
         });
         scheduled.draftMessageId = String(draftResult.id);
         scheduled.draftMailbox = draftResult.mailbox;
+        scheduled.draftUidValidity = draftResult.uidValidity;
       } catch {
         // Draft mirror is best-effort
       }
@@ -447,7 +448,6 @@ export default class SchedulerService {
 
   async cancel(scheduleId: string): Promise<{ cancelled: boolean; draftDeleted: boolean }> {
     const filePath = queueFile(this.pendingDir, scheduleId);
-    let draftDeleted = false;
     let claimToken: string | undefined;
     await this.prepareQueue('existing');
 
@@ -466,19 +466,7 @@ export default class SchedulerService {
       }
       assertCancellable(current);
 
-      if (current.draftMessageId && current.draftMailbox) {
-        try {
-          await this.imapService.deleteEmail(
-            current.account,
-            current.draftMessageId,
-            current.draftMailbox,
-          );
-          draftDeleted = true;
-        } catch {
-          // Draft deletion is best-effort
-        }
-      }
-
+      const draftDeleted = await this.removeDraftMirror(current);
       await fs.unlink(filePath);
       return { cancelled: true, draftDeleted };
     } catch (err) {
@@ -651,6 +639,28 @@ export default class SchedulerService {
     }
   }
 
+  private async removeDraftMirror(entry: ScheduledEmail): Promise<boolean> {
+    const { account, draftMessageId, draftMailbox, draftUidValidity } = entry;
+    // A UID alone can name another draft after a folder rebuild. Older queue files
+    // and servers without APPENDUID cannot prove which generation we wrote to.
+    if (!draftMessageId || !draftMailbox || !draftUidValidity) return false;
+    try {
+      parseMessageUid(draftMessageId);
+      parseMessageUid(draftUidValidity, 'UIDVALIDITY');
+      await this.imapService.deleteEmail(
+        account,
+        draftMessageId,
+        draftMailbox,
+        false,
+        draftUidValidity,
+      );
+      return true;
+    } catch {
+      // Cleanup must never undo a cancellation or put accepted mail back on the queue.
+      return false;
+    }
+  }
+
   /** SMTP accepted the message. Nothing here may send it back into the retry path. */
   private async recordDelivery(sending: ScheduledEmail, sendResult: SendResult): Promise<Delivery> {
     const refused = sendResult.rejected?.length
@@ -665,17 +675,7 @@ export default class SchedulerService {
     });
     await auditDelivery(sending, 'ok', undefined, sendResult.rejected);
 
-    if (sending.draftMessageId && sending.draftMailbox) {
-      try {
-        await this.imapService.deleteEmail(
-          sending.account,
-          sending.draftMessageId,
-          sending.draftMailbox,
-        );
-      } catch {
-        // Best-effort
-      }
-    }
+    await this.removeDraftMirror(sending);
     const problems = [
       refused,
       recordError && `sent, but the queue record was not updated: ${recordError}`,

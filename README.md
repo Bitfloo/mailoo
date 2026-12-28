@@ -630,15 +630,14 @@ Sent copies, IMAP4rev2, Sieve host/port, and `read_only` env vars:
 
 [Read-only mode](docs/configuration.md#settingsread_only) pauses scheduled delivery and leaves queued mail in place. To pause the daemon too, check the configuration and environment used by cron or launchd.
 
-1. **MCP auto-check** — Processes the queue once a client has completed the MCP handshake, before the watcher connects, and every 60 seconds after that while the server runs. `mailoo http` sends nothing until its first client connects. With several `stdio` servers, only the one that runs the watcher and hooks checks. A check still running when the next one is due is skipped, and failed sends are logged to the connected MCP client at `warning`
-2. **CLI** — `npx -y @bitfloo/mailoo@latest scheduler check` for manual or cron-based processing. It sends with the same account settings as the server, including OAuth2 and `save_to_sent`, and closes its IMAP/SMTP connections before it exits
-3. **OS-level daemon** — `mailoo scheduler install` sets up launchd (macOS) or crontab (Linux) to run every minute, independently of the MCP server. Install the package globally first. Run through `npx`, the entry points into the npx cache: it stays on that version and stops working when the cache is cleared
+1. **MCP auto-check** — Mailoo checks the queue after the first client completes the MCP handshake, before the watcher connects, and every 60 seconds while the server runs. `mailoo http` keeps checking after the last client disconnects. With several `stdio` servers, only the one running the watcher and hooks checks the queue. If the previous check is still running, Mailoo skips the next one. Connected clients receive a warning for failed sends.
+2. **CLI** — Run `npx -y @bitfloo/mailoo@latest scheduler check` manually or from cron. It uses the same account settings as the server, including OAuth2 and `save_to_sent`, and closes its IMAP/SMTP connections before it exits.
+3. **OS-level daemon** — `mailoo scheduler install` sets up launchd (macOS) or crontab (Linux) to run every minute, independently of the MCP server. Install the package globally first. Installing the daemon through `npx` points it at a cached version that stops working when the cache is cleared.
 
-> **Important — the daemon must be installed for reliable delivery.**
-> Without it, scheduled emails only fire while an AI client is actively connected.
-> Your machine also needs to be running at the scheduled time; if it's asleep or
-> off, the daemon will process overdue emails on next wake/startup. A failing send
-> is attempted up to **3 times** before the email is marked `failed`.
+> **To send scheduled mail while the MCP server is stopped, install the daemon or run the CLI check.**
+> After sleep or shutdown, the next check picks up overdue mail.
+> A failing send is attempted up to **3 times**. If delivery is uncertain after an interruption,
+> check whether the message arrived before rescheduling it.
 
 #### Setting up the daemon
 
@@ -647,7 +646,7 @@ Sent copies, IMAP4rev2, Sieve host/port, and `read_only` env vars:
 npm install -g @bitfloo/mailoo
 mailoo scheduler install
 
-# Verify it's running
+# Check daemon installation and queue status
 npx -y @bitfloo/mailoo@latest scheduler status
 
 # View pending / sent / failed scheduled emails
@@ -661,6 +660,8 @@ npx -y @bitfloo/mailoo@latest scheduler uninstall
 ```
 
 Mailoo stores the queue in `~/.local/state/mailoo/scheduled/`. A check claims one entry and keeps its lock fresh through SMTP delivery. When a worker dies before starting a pending send, another worker can claim it after the lock expires. A record still marked `sending` may already have reached the server. The next worker marks it `failed` with “Delivery unknown” and stops automatic retries. Check Sent and confirm delivery before rescheduling. A missing Sent copy alone cannot rule out delivery.
+
+The scheduler sends the queued copy. After cancellation or delivery, it moves the matching IMAP draft to Trash only if the folder's UIDVALIDITY still matches the value returned when the draft was saved. Older queue entries and servers without APPENDUID can leave a draft behind. Check the queue before sending that draft manually.
 
 Every attempt uses the same Message-ID, `<schedule id@account domain>`. Each entry tracks its attempts (at most 3) and the most recent SMTP error. A rate-limited entry stays pending without using an attempt. After SMTP acceptance, Mailoo reports queue update errors and tries to preserve either a sent record or a move into `sent/`. If both writes fail, the same interruption rule applies. `list_scheduled` reports attempts and the last error. `scheduler list` shows errors on failed entries.
 

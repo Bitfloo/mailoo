@@ -242,9 +242,10 @@ exits with status 1.
 
 Each MCP client window starts its own `stdio` server. Hooks, the IMAP IDLE
 watcher and the scheduler run in one of them only, so a new message is
-classified, moved and alerted once. The first server to start takes
-`$XDG_STATE_HOME/mailoo/mailbox-writers.lock` and refreshes it every 30
-seconds. The others serve every tool and try for the lock every 30 seconds.
+classified, moved and alerted once. After the MCP handshake, the first
+writable server to claim
+`$XDG_STATE_HOME/mailoo/mailbox-writers.lock` refreshes it every 30 seconds.
+Other writable servers serve tools and try for the lock every 30 seconds.
 
 When the holder shuts down it deletes the lock, and another server takes
 over within 30 seconds. If the holder dies, its lock counts as abandoned

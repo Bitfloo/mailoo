@@ -440,6 +440,7 @@ export interface ScheduledEmail {
   lastError?: string;
   draftMessageId?: string;
   draftMailbox?: string;
+  draftUidValidity?: string;
   inReplyTo?: string;
   references?: string[];
   sentAt?: string;

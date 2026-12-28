@@ -61,6 +61,11 @@ describe('scheduled mail on GreenMail', () => {
     expect(scheduled.draftMailbox).toBeTruthy();
     const draftId = scheduled.draftMessageId ?? '';
     const draftMailbox = scheduled.draftMailbox ?? '';
+    const client = await services.connections.getImapClient(TEST_ACCOUNT_NAME);
+    const { uidValidity } = await client.mailboxOpen(draftMailbox);
+    expect(await scheduler.list()).toMatchObject([
+      { id: scheduled.id, draftUidValidity: String(uidValidity) },
+    ]);
     const before = await services.imapService.getEmail(TEST_ACCOUNT_NAME, draftId, draftMailbox);
     expect(before.subject).toContain(marker);
 
@@ -69,19 +74,18 @@ describe('scheduled mail on GreenMail', () => {
     expect(still.subject).toContain(marker);
 
     const result = await scheduler.cancel(scheduled.id);
-    expect(result.cancelled).toBe(true);
+    expect(result).toEqual({ cancelled: true, draftDeleted: true });
     await expect(
       services.imapService.getEmail(TEST_ACCOUNT_NAME, draftId, draftMailbox),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/not found in Drafts/);
     await expect(
       fs.readFile(path.join(xdg.SCHEDULED_DIR, `${scheduled.id}.json`), 'utf8'),
     ).rejects.toThrow();
   });
 
-  async function deliverDue(
-    queueDir: string,
-    options: { subject: string; inReplyTo?: string; references?: string[] },
-  ): Promise<{ id: string; email: Email; scheduled: ScheduledEmail }> {
+  type ScheduledContent = Pick<ScheduledEmail, 'subject' | 'inReplyTo' | 'references'>;
+
+  async function prepareDue(queueDir: string, options: ScheduledContent) {
     const { default: SchedulerService } = await import('../services/scheduler.service.js');
     const scheduler = new SchedulerService(services.smtpService, services.imapService, queueDir);
     const scheduled = await scheduler.schedule(TEST_ACCOUNT_NAME, {
@@ -93,10 +97,46 @@ describe('scheduled mail on GreenMail', () => {
     // schedule() refuses a past send_at, so the stored record is moved back to make it due.
     const queuePath = path.join(queueDir, `${scheduled.id}.json`);
     const stored = JSON.parse(await fs.readFile(queuePath, 'utf8')) as ScheduledEmail;
-    await fs.writeFile(
-      queuePath,
-      JSON.stringify({ ...stored, sendAt: '2020-01-01T00:00:00.000Z' }),
-    );
+    const due = { ...stored, sendAt: '2020-01-01T00:00:00.000Z' };
+    return { scheduler, scheduled, queuePath, due };
+  }
+
+  it.each(['cancel', 'delivery'])(
+    'should preserve a reused draft UID on %s after UIDVALIDITY changes',
+    async (action) => {
+      const queueDir = path.join(stateHome, `stale-${action}`);
+      const subject = `stale-draft-${action}`;
+      const { scheduler, queuePath, due } = await prepareDue(queueDir, { subject });
+      const { draftMailbox: mailbox = '', draftMessageId: uid = '' } = due;
+      const client = await services.connections.getImapClient(TEST_ACCOUNT_NAME);
+      const { uidValidity } = await client.mailboxOpen(mailbox);
+      // Simulate a rebuilt folder where the same UID now belongs to another message.
+      await fs.writeFile(
+        queuePath,
+        JSON.stringify({ ...due, draftUidValidity: String(uidValidity + 1n) }),
+      );
+
+      if (action === 'cancel') {
+        expect(await scheduler.cancel(due.id)).toEqual({
+          cancelled: true,
+          draftDeleted: false,
+        });
+      } else {
+        expect(await scheduler.checkAndSend()).toMatchObject({ sent: 1, errors: [] });
+        await waitForDelivery(subject);
+      }
+      const kept = await services.imapService.getEmail(TEST_ACCOUNT_NAME, uid, mailbox);
+      expect(kept.subject).toContain(subject);
+      await services.imapService.deleteEmail(TEST_ACCOUNT_NAME, uid, mailbox, true);
+    },
+  );
+
+  async function deliverDue(
+    queueDir: string,
+    options: ScheduledContent,
+  ): Promise<{ id: string; email: Email; scheduled: ScheduledEmail }> {
+    const { scheduler, scheduled, queuePath, due } = await prepareDue(queueDir, options);
+    await fs.writeFile(queuePath, JSON.stringify(due));
     const result = await scheduler.checkAndSend();
     expect(result.errors).toEqual([]);
     await waitForDelivery(options.subject);
@@ -121,7 +161,7 @@ describe('scheduled mail on GreenMail', () => {
         scheduled.draftMessageId ?? '',
         scheduled.draftMailbox ?? '',
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/not found in Drafts/);
   });
 
   it('should deliver a scheduled email with a Message-ID built from its schedule id', async () => {

@@ -96,6 +96,21 @@ describe('ImapService', () => {
   });
 
   describe('saveDraft folder and flags', () => {
+    it('should take the draft identity from APPENDUID even when another folder is selected', async () => {
+      Object.assign(client, { mailbox: { path: 'INBOX', uidValidity: 8n } });
+      client.append.mockResolvedValue({ destination: 'Drafts', uidValidity: 4294967295n, uid: 19 });
+      await expect(service.saveDraft('test', draft)).resolves.toEqual({
+        id: 19,
+        mailbox: 'Drafts',
+        uidValidity: '4294967295',
+      });
+    });
+
+    it('should reject a draft when APPEND did not succeed', async () => {
+      client.append.mockResolvedValue(false);
+      await expect(service.saveDraft('test', draft)).rejects.toThrow(/APPEND/);
+    });
+
     it('should append the draft to the \\Drafts folder flagged \\Draft and \\Seen', async () => {
       client.list.mockResolvedValue(gmailMailboxes());
 
