@@ -626,66 +626,37 @@ describe('publish-npm-aliases.sh', () => {
     expect(run.stdout).toContain('::warning::');
   });
 
-  it.each(['500', '403', '429'])(
-    'should fail the run when pnpm answers %s about a name, instead of treating it as absent',
-    async (code) => {
-      // A green run would leave the alias on the previous release.
-      const names = await aliasNames();
+  describe.each([
+    { inActions: false, field: 'version' },
+    { inActions: false, field: 'repository.url' },
+    { inActions: true, field: 'version' },
+    { inActions: true, field: 'repository.url' },
+  ])('failed $field lookup (Actions: $inActions)', ({ inActions, field }) => {
+    it.each(['403', '429', '500'])(
+      'should report %s and publish only the next alias',
+      async (code) => {
+        const main = await rootPackage();
+        const [broken, next] = MULTI_ALIAS_NAMES;
+        const target = field === 'version' ? `${broken}@${main.version}` : broken;
 
-      const run = await runPublish({
-        inActions: true,
-        viewError: Object.fromEntries(names.map((name) => [name, code])),
-      });
+        // Both aliases belong to this repo. A successful ownership lookup cannot undo a failed
+        // version lookup, and a failed ownership lookup must not trigger local bootstrapping.
+        const run = await runPublish({
+          list: MULTI_ALIAS_NAMES,
+          inActions,
+          repos: await ownRepos(MULTI_ALIAS_NAMES),
+          viewError: { [target]: code },
+        });
 
-      expect(run.code).not.toBe(0);
-      expect(run.published).toEqual([]);
-      expect(run.stdout).not.toContain('::warning::');
-      expect(run.stderr).toContain('could not look up');
-      expect(run.stderr).toContain(`Error: ERR_PNPM_FETCH_${code}`);
-    },
-  );
-
-  it.each([
-    { inActions: true, code: '500' },
-    { inActions: true, code: '403' },
-    { inActions: true, code: '429' },
-    { inActions: false, code: '500' },
-    { inActions: false, code: '403' },
-    { inActions: false, code: '429' },
-  ])(
-    'should fail on a $code version lookup for an owned alias and publish only the next alias (Actions: $inActions)',
-    async ({ code, inActions }) => {
-      const main = await rootPackage();
-      const [broken, next] = MULTI_ALIAS_NAMES;
-
-      const run = await runPublish({
-        list: MULTI_ALIAS_NAMES,
-        inActions,
-        repos: await ownRepos(MULTI_ALIAS_NAMES),
-        viewError: { [`${broken}@${main.version}`]: code },
-      });
-
-      expect(run.code).not.toBe(0);
-      expect(run.stderr).toContain(
-        inActions ? `Error: ERR_PNPM_FETCH_${code}` : `npm error code E${code}`,
-      );
-      expect(publishedPackages(run)).toEqual([`${next}@${main.version}`]);
-    },
-  );
-
-  it('should go on to the next name after one it cannot look up', async () => {
-    const main = await rootPackage();
-    const [broken, next] = MULTI_ALIAS_NAMES;
-
-    const run = await runPublish({
-      list: MULTI_ALIAS_NAMES,
-      inActions: true,
-      repos: await ownRepos(MULTI_ALIAS_NAMES),
-      viewError: { [broken]: '500' },
-    });
-
-    expect(run.code).not.toBe(0);
-    expect(publishedPackages(run)).toEqual([`${next}@${main.version}`]);
+        expect(run.code).toBe(1);
+        expect(run.stdout).not.toContain('::warning::');
+        expect(run.stderr).toContain(`could not look up ${target}`);
+        expect(run.stderr).toContain(
+          inActions ? `Error: ERR_PNPM_FETCH_${code}` : `npm error code E${code}`,
+        );
+        expect(publishedPackages(run)).toEqual([`${next}@${main.version}`]);
+      },
+    );
   });
 
   it('should go on to the next name after one that is already published', async () => {
