@@ -82,12 +82,13 @@ describe('ImapService', () => {
       );
     });
 
-    it.each(['flag', 'move', 'classify'])(
+    it.each(['flag', 'move', 'classify', 'label'])(
       'should reject a stale mailbox generation before %s',
       async (step) => {
         Object.assign(client, { mailbox: { uidValidity: 12n } });
         fetchOneByUid(client, message);
         const actions = new Map([
+          ['label', async () => service.addLabel('test', '10', 'INBOX', 'Work', '11')],
           ['flag', async () => service.setFlags('test', '10', 'INBOX', 'flag', '11')],
           ['move', async () => service.moveEmail('test', '10', 'INBOX', 'Archive', '11')],
           [

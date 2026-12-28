@@ -104,6 +104,30 @@ describe('retried and delivered sends', () => {
     });
   });
 
+  it('should never requeue an uncertain delivery when the failure record cannot be written', async () => {
+    await withDueQueue(async ({ queueDir, pendingPath, id }) => {
+      const record = {
+        ...pendingRecord(id, '2020-01-01T00:00:00Z'),
+        status: 'sending',
+        attempts: 1,
+      };
+      await fs.writeFile(pendingPath, JSON.stringify(record));
+      const { service, smtp } = createService(queueDir);
+      await withFullDisk(
+        (data) => data.includes('"status": "failed"'),
+        async () => {
+          await service.checkAndSend();
+        },
+      );
+      await service.checkAndSend();
+      const [held] = await service.list({ status: 'failed' });
+      expect([smtp.sendEmail.mock.calls, held?.lastError]).toEqual([
+        [],
+        expect.stringMatching(/delivery unknown/i),
+      ]);
+    });
+  });
+
   // Without either durable update a new worker cannot distinguish a completed send from an interrupted one.
   it('should hold an uncertain delivery for review after both durable updates fail', async () => {
     await withDueQueue(async ({ queueDir, sentDir }) => {

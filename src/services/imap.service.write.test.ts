@@ -22,15 +22,18 @@ describe('ImapService', () => {
   // moveEmail
   // -----------------------------------------------------------------------
 
-  it.each(['move', 'trash', 'delete', 'draft'])(
+  it.each(['move', 'trash', 'delete', 'draft', 'bulkMove', 'bulkTrash', 'bulkDelete'])(
     'should reject unsafe %s before a folder-wide expunge',
     async (action) => {
       client.capabilities.clear();
-      const writes: Record<string, () => Promise<void>> = {
+      const writes: Record<string, () => Promise<unknown>> = {
         move: async () => service.moveEmail('test', '42', 'INBOX', 'Archive'),
         trash: async () => service.deleteEmail('test', '42'),
         delete: async () => service.deleteEmail('test', '42', 'INBOX', true),
         draft: async () => service.deleteDraft('test', 42, 'Drafts'),
+        bulkMove: async () => service.bulkMove('test', [3, 5], 'INBOX', 'Archive'),
+        bulkTrash: async () => service.bulkDelete('test', [3, 5], 'INBOX'),
+        bulkDelete: async () => service.bulkDelete('test', [3, 5], 'INBOX', true),
       };
       await expect(writes[action]()).rejects.toThrow(/UIDPLUS/);
       expect([client.messageMove.mock.calls, client.messageDelete.mock.calls]).toEqual([[], []]);

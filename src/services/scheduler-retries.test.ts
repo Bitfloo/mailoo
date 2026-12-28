@@ -13,6 +13,14 @@ import {
 import type { ScheduledEmail } from '../types/index.js';
 
 describe('retried and delivered sends', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2028-01-15T00:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('should send every attempt of one schedule with the same Message-ID', async () => {
     await withDueQueue(async ({ queueDir, id }) => {
       const { service, smtp } = createService(queueDir);

@@ -136,6 +136,8 @@ describe('overlapping queue checks', () => {
   });
 
   it('reclaims a pending entry older than the stale lock window and sends it once', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2028-01-15T00:00:00Z'));
     const queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-stale-'));
     const id = queueId(1);
     try {
@@ -152,6 +154,7 @@ describe('overlapping queue checks', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ id, status: 'sent' });
     } finally {
+      vi.useRealTimers();
       await fs.rm(queueDir, { recursive: true, force: true });
     }
   });

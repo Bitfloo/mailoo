@@ -529,11 +529,11 @@ describe('ImapService', () => {
     );
 
     it.each(listers)(
-      'should signal a missing FETCH row in %s and fetch it again later',
+      'should flag %s even if the missing metadata is outside the returned page',
       async (_name, list) => {
         client.search.mockResolvedValue([1, 3]);
         fetchServesRows(client, [rows[0]]);
-        const first = await list(service, {});
+        const first = await list(service, { pageSize: 1 });
         fetchServesRows(client, rows);
         const next = await list(service, {});
         expect([first.truncated, next.truncated, next.items.map((item) => item.id)]).toEqual([
@@ -543,6 +543,32 @@ describe('ImapService', () => {
         ]);
       },
     );
+
+    it.each(listers)(
+      'should flag a missing page row in %s after the index is complete',
+      async (_name, list) => {
+        client.search.mockResolvedValue([1, 3]);
+        await list(service, {});
+        fetchServesRows(client, [rows[0]]);
+        const result = await list(service, {});
+        expect([result.truncated, result.items.map((item) => item.id)]).toEqual([true, ['1']]);
+      },
+    );
+
+    it('should apply a changed attachment filter to the same set of cached UIDs', async () => {
+      client.search.mockResolvedValue([1, 2]);
+      fetchServesRows(client, [
+        rows[0],
+        { ...rows[1], bodyStructure: mixedStructure(attachmentNode('2', 'a.pdf')) },
+      ]);
+      await service.listEmails('test');
+      const withFile = await service.listEmails('test', { hasAttachment: true });
+      const without = await service.listEmails('test', { hasAttachment: false });
+      expect([withFile, without].map((page) => page.items.map((item) => item.id))).toEqual([
+        ['2'],
+        ['1'],
+      ]);
+    });
 
     it.each(listers)(
       'should bound the UID lists and keep a late attachment in %s',

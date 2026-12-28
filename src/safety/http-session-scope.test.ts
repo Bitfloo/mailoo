@@ -403,6 +403,32 @@ describe('HTTP session account state', () => {
     });
   });
 
+  it('should probe filing folders only for accounts assigned to hooks', async () => {
+    const imap = mockImap();
+    const probes: string[] = [];
+    imap.listMailboxPaths = async (name) => {
+      probes.push(name);
+      return ['INBOX'];
+    };
+    const config = testConfig({
+      readOnly: false,
+      onNewEmail: 'notify',
+      accounts: [account(), { ...account(), name: 'work' }],
+    });
+    config.settings.hooks.accounts = ['work'];
+    config.settings.systemOne.enabled = true;
+    const previousKey = process.env.TYPESAFE_API_KEY;
+    vi.stubEnv('TYPESAFE_API_KEY', 'test-placeholder');
+    try {
+      const session = await startHost(config, imap);
+      await openSession(session, 1, false);
+      await session.host.ready;
+      expect(probes).toEqual(['work']);
+    } finally {
+      vi.stubEnv('TYPESAFE_API_KEY', previousKey);
+    }
+  });
+
   it('should sample on the latest live sampling session and keep static rules after it closes', async () => {
     const imap = mockImap();
     const sampled: Server[] = [];
