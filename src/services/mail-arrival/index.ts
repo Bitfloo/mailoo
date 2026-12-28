@@ -9,6 +9,7 @@ import type { AccountConfig, SystemOneConfig } from '../../types/index.js';
 import type ImapService from '../imap.service.js';
 import { ImapWriteRefused } from '../imap-writes.js';
 import { buildFolderSpecs, probeAccountFolders } from './folders.js';
+import { clearFiling, reserveFiling, warnAboutPending } from './pending.js';
 import type { FolderSpec, MailAction, MailAnswers } from './policy.js';
 import { composeSpamRisk, decideMailAction } from './policy.js';
 import { buildQuestionMap } from './questions.js';
@@ -115,7 +116,7 @@ function seenKey({ account, mailbox, uidValidity, meta }: ArrivalEmail): string 
   );
 }
 
-type Step = 'ok' | 'refused' | 'unknown' | 'skipped';
+type Step = 'ok' | 'refused' | 'unknown' | 'skipped' | 'held';
 interface IncompleteFiling {
   kind: 'incomplete';
   steps: { flag: Step; move: Step };
@@ -138,16 +139,26 @@ async function applyMailAction(
 ): Promise<MailAction | IncompleteFiling> {
   if (action.kind === 'noop') return action;
   const { flag, destinationMailbox: destination } = action;
-  // MOVE can change the UID. Both writes use the original UID, in this order.
+  const intent = { account, mailbox, uidValidity, uid, flag, destination };
+  const file = await reserveFiling(intent);
   const steps: IncompleteFiling['steps'] = {
-    flag: flag
-      ? await writeStep(async () => imap.setFlags(account, uid, mailbox, 'flag', uidValidity))
-      : 'skipped',
-    move: destination
-      ? await writeStep(async () => imap.moveEmail(account, uid, mailbox, destination, uidValidity))
-      : 'skipped',
+    flag: flag ? 'held' : 'skipped',
+    move: destination ? 'held' : 'skipped',
   };
-  const complete = Object.values(steps).every((step) => step === 'ok' || step === 'skipped');
+  // MOVE can change the UID. Both writes use the original UID, in this order.
+  if (file && flag) {
+    steps.flag = await writeStep(async () => {
+      await imap.setFlags(account, uid, mailbox, 'flag', uidValidity);
+    });
+  }
+  if (file && destination) {
+    steps.move = await writeStep(async () => {
+      await imap.moveEmail(account, uid, mailbox, destination, uidValidity);
+    });
+  }
+  const attempted = Object.values(steps).filter((step) => step !== 'skipped');
+  const complete = attempted.every((step) => step === 'ok');
+  if (file && (complete || attempted.every((step) => step === 'refused'))) await clearFiling(file);
   try {
     await audit.log(
       'mail_arrival',
@@ -208,6 +219,7 @@ export class MailArrival {
       folderSpecs,
       opts.moveToPaths ?? [],
     );
+    if (config.autoFlag || config.autoMove) await warnAboutPending();
     return new MailArrival(client, imap, config, foldersByAccount);
   }
 

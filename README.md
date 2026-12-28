@@ -878,12 +878,24 @@ Only new mail in `source_folders` (default `INBOX`) that no static rule handled 
 
 Not sent: To, Cc, and Bcc addresses, `Message-ID`, other raw headers, attachment contents, and the body while `include_body` is false.
 
-Mailoo remembers the last 5000 messages it classified and does not send them again. A message that reaches two of your accounts is classified once in each. A message whose request, or whose header read, failed is not remembered, so the next notice of it tries again.
+While running, Mailoo remembers the last 5000 messages it classified. It handles
+each account separately. A failed classification or header read leaves the
+message eligible for another attempt on the next notice.
 
-For each filing the audit log records flag and move outcomes separately. An incomplete
-filing is logged as an error. Repeated notices within the in-memory history return
-the incomplete result without repeating an uncertain move. Check both folders before
-acting again, since a server may have copied the message before reporting failure.
+#### Interrupted filing
+
+Before System One flags or moves mail, it reserves the source UID in
+`$XDG_STATE_HOME/mailoo/pending-filings/`. A missing UIDVALIDITY, a failed
+reservation or an existing record blocks the writes. The audit log records
+the outcome of each step. A partial filing is an error. A record is cleared
+after success or when all requested steps were definitively refused.
+
+After a crash or an uncertain result, the record holds further automatic
+writes for that account, folder, UIDVALIDITY and UID across restarts using
+the same state directory. A server may have copied the message before losing
+the reply. Stop automatic filing, check both folders and the `mail_arrival`
+audit entry, and complete only the missing action. Move the reviewed record
+out of the directory before restarting. Moving a record does not replay mail.
 
 `auto_move` and `auto_flag` are independent and default to false. Filing destinations come from `folders[].path` (validated against IMAP LIST), not a live listing of every mailbox.
 
@@ -984,6 +996,7 @@ Paths follow the XDG defaults in `src/config/xdg.ts` unless `XDG_CONFIG_HOME`, `
 |---|---|---|
 | `$XDG_CONFIG_HOME/mailoo/config.toml` (mode `0600`) | Accounts and settings, including passwords and OAuth secrets | `src/config/loader.ts`; `configure_alerts` with `save` through `src/services/alerts-config.ts` |
 | `$XDG_DATA_HOME/mailoo/audit.log` | Append-only audit lines. File and directory modes: [SECURITY.md](SECURITY.md#security-considerations) | `src/safety/audit.ts` |
+| `$XDG_STATE_HOME/mailoo/pending-filings/` | [Interrupted filing](#interrupted-filing) records contain the account, source folder, UIDVALIDITY, UID, requested flag and optional destination. No message content. | `src/services/mail-arrival/pending.ts` |
 | `$XDG_STATE_HOME/mailoo/` (mode `0700`) | The directory for the state files below. Whatever creates it (the writer lease, the scheduler, calendar state, the install count) gives it mode `0700`, and every `stdio` and `http` server start, read-only included, and each queue access from the scheduler CLI, sets an existing one to `0700` when group or others have access. A read-only start does not create it, except when the install count is switched on, which writes its marker there. Only this directory is changed: a parent that already existed keeps its mode, and a symlinked directory is left as it is | `src/utils/private-dir.ts`, `src/config/state-dir.ts` |
 | `$XDG_STATE_HOME/mailoo/scheduled/` and `scheduled/sent/` | Scheduled-send JSON records (mode `0600`), replaced through a temp file and rename, in directories created owner-only. See [queue checks and platform limits](SECURITY.md#security-considerations) | `src/services/scheduler.service.ts` |
 | `$XDG_DATA_HOME/mailoo/calendar-attachments/` (mode `0700`, files `0600`) | Attachment files saved for a calendar event. The directory is created, or an existing one set to `0700`, before a per-message folder is written. A per-message folder that is a symlink or belongs to another user is refused, and each file is written without following a symlink | `src/services/imap.service.ts` |
