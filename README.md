@@ -1172,7 +1172,7 @@ A prompt is listed only when the toolset registers the tools it calls: `summariz
 | Zoho Mail | zoho.com, zohomail.com |
 | GMX | gmx.com, gmx.de, gmx.net, gmx.at, gmx.ch |
 
-The ProtonMail Bridge preset connects to `127.0.0.1` and saves `verify_ssl = false` for IMAP and SMTP. Every other preset keeps certificate checks on.
+The ProtonMail Bridge preset connects to `127.0.0.1` and saves `verify_ssl = false` for IMAP and SMTP. Every other preset keeps certificate checks on. When you change a host manually in `mailoo account edit`, verification is enabled for the new host before the connection test.
 
 ### Architecture
 

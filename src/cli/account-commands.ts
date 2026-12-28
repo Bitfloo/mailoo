@@ -403,6 +403,15 @@ function buildRawAccount(
   };
 }
 
+// A certificate exception for a local bridge must never follow a manual host change.
+function verifyCertificate(
+  current: { host: string; verify_ssl: boolean },
+  host: string,
+  preset?: boolean,
+): boolean {
+  return preset ?? (host !== current.host || current.verify_ssl);
+}
+
 /**
  * Edit saves over the account that is already on disk. The wizard only asks for the group the
  * operator picked, so oauth2, the sent mailbox, sieve and the flags it never shows stay as stored.
@@ -434,7 +443,7 @@ function accountWithEdits(
       port: server.imapPort,
       tls: server.imapTls,
       starttls: !server.imapTls,
-      verify_ssl: server.imapVerifySsl ?? current.imap.verify_ssl,
+      verify_ssl: verifyCertificate(current.imap, server.imapHost, server.imapVerifySsl),
     };
     edited.smtp = {
       ...current.smtp,
@@ -442,7 +451,7 @@ function accountWithEdits(
       port: server.smtpPort,
       tls: server.smtpTls,
       starttls: server.smtpStarttls,
-      verify_ssl: server.smtpVerifySsl ?? current.smtp.verify_ssl,
+      verify_ssl: verifyCertificate(current.smtp, server.smtpHost, server.smtpVerifySsl),
       pool: {
         enabled: server.smtpPoolEnabled,
         max_connections: server.smtpPoolMaxConnections,
