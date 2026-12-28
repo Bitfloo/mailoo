@@ -67,44 +67,54 @@ function trustLoopback(cert: Buffer) {
   return true;
 }
 
-async function startServer(protocol: 'smtp' | 'imap', trustCertificate = true) {
+type Protocol = 'smtp' | 'imap';
+
+function recordSession(socket: Socket, protocol: Protocol, secureContext: tls.SecureContext) {
+  const trace: string[] = [];
+  const plain = lines(socket);
+  const smtp = protocol === 'smtp';
+  const askCapabilities = smtp ? 'EHLO' : 'CAPABILITY';
+  const speak = smtp ? speakSmtp : speakImap;
+  socket.write(smtp ? '220 mail.example.test ESMTP\r\n' : '* OK ready\r\n');
+  plain.on('line', (line) => {
+    const [tag, command] = line.split(' ');
+    const verb = smtp ? tag : command;
+    if (verb === askCapabilities) {
+      socket.write(
+        smtp
+          ? '250-mail.example.test\r\n250 STARTTLS\r\n'
+          : `* CAPABILITY IMAP4rev1 STARTTLS\r\n${tag} OK done\r\n`,
+      );
+      return;
+    }
+    trace.push(verb);
+    plain.close();
+    if (verb !== 'STARTTLS') {
+      socket.end(smtp ? '530 STARTTLS required\r\n' : `${tag} NO STARTTLS required\r\n`);
+      return;
+    }
+    socket.write(smtp ? '220 ready for TLS\r\n' : `${tag} OK begin TLS\r\n`);
+    const encrypted = new tls.TLSSocket(socket, { isServer: true, secureContext });
+    encrypted.on('error', () => encrypted.destroy());
+    encrypted.once('secure', () => {
+      trace.push('TLS');
+      speak(encrypted, trace);
+    });
+  });
+  return trace;
+}
+
+async function startServer(protocol: Protocol, trust: 'trusted' | 'untrusted' = 'trusted') {
   const certificate = await createLoopbackCertificate();
   const secureContext = tls.createSecureContext(certificate);
   const sessions: string[][] = [];
   const sockets = new Set<Socket>();
-  const smtp = protocol === 'smtp';
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
-    const trace: string[] = [];
-    sessions.push(trace);
-    const plain = lines(socket);
-    socket.write(smtp ? '220 mail.example.test ESMTP\r\n' : '* OK ready\r\n');
-    plain.on('line', (line) => {
-      const [tag, command] = line.split(' ');
-      const verb = smtp ? tag : command;
-      if (smtp && verb === 'EHLO') {
-        socket.write('250-mail.example.test\r\n250 STARTTLS\r\n');
-      } else if (!smtp && verb === 'CAPABILITY') {
-        socket.write(`* CAPABILITY IMAP4rev1 STARTTLS\r\n${tag} OK done\r\n`);
-      } else if (verb === 'STARTTLS') {
-        trace.push(verb);
-        plain.close();
-        socket.write(smtp ? '220 ready for TLS\r\n' : `${tag} OK begin TLS\r\n`);
-        const encrypted = new tls.TLSSocket(socket, { isServer: true, secureContext });
-        encrypted.on('error', () => encrypted.destroy());
-        encrypted.once('secure', () => {
-          trace.push('TLS');
-          if (smtp) speakSmtp(encrypted, trace);
-          else speakImap(encrypted, trace);
-        });
-      } else {
-        trace.push(verb);
-        socket.end(smtp ? '530 STARTTLS required\r\n' : `${tag} NO STARTTLS required\r\n`);
-      }
-    });
+    sessions.push(recordSession(socket, protocol, secureContext));
   });
-  const verifySsl = trustCertificate ? trustLoopback(certificate.cert) : true;
+  const verifySsl = trust === 'untrusted' || trustLoopback(certificate.cert);
   await once(server.listen(0, '127.0.0.1'), 'listening');
   const { port } = server.address() as AddressInfo;
   const endpoint = { host: '127.0.0.1', port, tls: false, starttls: true, verifySsl };
@@ -163,7 +173,7 @@ describe('ConnectionManager STARTTLS', () => {
   it.each(['smtp', 'imap'] as const)(
     'should reject an untrusted %s certificate before sending credentials',
     async (protocol) => {
-      const { manager, sessions } = await startServer(protocol, false);
+      const { manager, sessions } = await startServer(protocol, 'untrusted');
       const attempt = protocol === 'smtp' ? manager.getSmtpTransport() : manager.getImapClient();
       const error = await attempt.then(
         () => null,
