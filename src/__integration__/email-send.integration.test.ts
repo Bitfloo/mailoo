@@ -201,31 +201,35 @@ describe('Email Send Operations', () => {
   // ---------------------------------------------------------------------------
 
   describe('forwardEmail', () => {
-    it('should forward an email to new recipients', async () => {
-      // Send original
-      await services.smtpService.sendEmail('integration-2', {
-        to: ['test@localhost'],
-        subject: 'Forward test original',
+    it('should forward to the selected To and Cc recipients and preserve their roles', async () => {
+      const subject = 'Forward test original';
+      await services.smtpService.sendEmail(account2.name, {
+        to: [account.email],
+        subject,
         body: 'Please forward this.',
       });
 
-      await waitForDelivery('Forward test original');
-
-      const list = await services.imapService.listEmails(TEST_ACCOUNT_NAME, {
-        subject: 'Forward test original',
-      });
-      expect(list.items.length).toBeGreaterThanOrEqual(1);
-
-      const emailId = list.items[0].id;
-
-      // Forward
+      await waitForDelivery(subject);
+      const original = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
       const fwd = await services.smtpService.forwardEmail(TEST_ACCOUNT_NAME, {
-        emailId,
+        emailId: original.items[0].id,
         to: ['alice@localhost'],
+        cc: [account.email],
         body: 'FYI, see below.',
       });
 
-      expect(fwd.messageId).toBeTruthy();
+      const forwardedSubject = `Fwd: ${subject}`;
+      await waitForDelivery(forwardedSubject, { user: 'alice' });
+      await waitForDelivery(forwardedSubject);
+      const copies = await services.imapService.listEmails(TEST_ACCOUNT_NAME, {
+        subject: forwardedSubject,
+      });
+      const copy = await services.imapService.getEmail(TEST_ACCOUNT_NAME, copies.items[0].id);
+      expect(copy).toMatchObject({
+        messageId: fwd.messageId,
+        to: [{ address: 'alice@localhost' }],
+        cc: [{ address: account.email }],
+      });
     });
   });
 });
