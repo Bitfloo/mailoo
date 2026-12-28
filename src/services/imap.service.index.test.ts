@@ -1,3 +1,5 @@
+import type { FetchMessageObject, FetchQueryObject } from 'imapflow';
+
 import {
   createMockConnectionManager,
   createMockImapClient,
@@ -5,45 +7,59 @@ import {
 } from '../test-support/imap-client-fake.js';
 import ImapService from './imap.service.js';
 
-it('should keep matching dates and attachment data when a full index changes membership', async () => {
+it('should reuse dates and attachment data when three of 100,000 unread messages change', async () => {
   const client = createMockImapClient();
   Object.assign(client, { mailbox: { uidValidity: 8n, path: 'INBOX' } });
   const service = new ImapService(createMockConnectionManager(client));
-  const ids = Array.from({ length: 100_000 }, (_, i) => i + 1);
+  // The measured regression occurs at 100,000 matches. Gaps distinguish UIDs from sequence numbers.
+  const ids = Array.from({ length: 100_000 }, (_, i) => (i + 1) * 2);
   client.search.mockResolvedValue(ids);
-  client.fetch.mockImplementation(async function* fetchRows(range: string, query, options) {
+  client.fetch.mockImplementation(async function* fetchRows(
+    range: string,
+    query: FetchQueryObject,
+    options,
+  ) {
     requireUidRange('fetch', range, options);
-    yield* range.split(',').map((uid) => ({
-      uid: Number(uid),
-      envelope: { date: new Date(Number(uid) * 1000) },
-      ...(query.bodyStructure ? { bodyStructure: { type: 'text/plain' } } : {}),
-    }));
+    yield* range
+      .split(',')
+      .map(Number)
+      .map(
+        (uid): FetchMessageObject => ({
+          seq: uid / 2,
+          uid,
+          ...(query.envelope
+            ? { envelope: { date: new Date(uid * 1000), subject: uid === 2 ? 'Message' : 'Other' } }
+            : {}),
+          ...(query.flags ? { flags: new Set(uid <= 6 ? ['\\Seen'] : []) } : {}),
+          ...(query.bodyStructure ? { bodyStructure: { type: 'text/plain' } } : {}),
+        }),
+      );
   });
   const indexReads = () =>
     client.fetch.mock.calls
       .filter(([, query]) => query.envelope && !query.flags)
       .map(([range]) => range);
 
-  const filter = { hasAttachment: false, pageSize: 2 };
+  const filter = { seen: false, hasAttachment: false, pageSize: 2 };
   await service.listEmails('test', filter);
   client.fetch.mockClear();
-  client.search.mockResolvedValue([...ids.slice(3), 100_001, 100_002, 100_003]);
+  client.search.mockResolvedValue([...ids.slice(3), 200_002, 200_004, 200_006]);
   const first = await service.listEmails('test', filter);
   const second = await service.listEmails('test', { ...filter, page: 2 });
   const newEntries = indexReads();
 
-  // A narrower search can bring an evicted UID back. Its date alone cannot restore its MIME data.
+  // Read mail can still match a subject search. Restoring a date cannot restore its MIME data.
   client.fetch.mockClear();
-  client.search.mockResolvedValue([1]);
+  client.search.mockResolvedValue([2]);
   await service.searchEmails('test', 'Message');
-  await service.searchEmails('test', 'Message', filter);
+  await service.searchEmails('test', 'Message', { hasAttachment: false });
   expect({
     order: [...first.items, ...second.items].map(({ id }) => id),
     newEntries,
     restored: indexReads(),
   }).toEqual({
-    order: ['100003', '100002', '100001', '100000'],
-    newEntries: ['100001,100002,100003'],
-    restored: ['1', '1'],
+    order: ['200006', '200004', '200002', '200000'],
+    newEntries: ['200002,200004,200006'],
+    restored: ['2', '2'],
   });
 });
