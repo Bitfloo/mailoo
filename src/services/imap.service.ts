@@ -6,6 +6,7 @@
 
 import { join } from 'node:path';
 import type { FetchMessageObject, ImapFlow } from 'imapflow';
+import { z } from 'zod';
 import type { IConnectionManager } from '../connections/types.js';
 import { sanitizeAttachmentFilename } from '../safety/local-paths.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
@@ -125,18 +126,26 @@ async function searchUids(
   }
 }
 
-/**
- * A date filter of a listing. imapflow leaves out a date it cannot read, so the answer would hold
- * every date and look filtered. `Date` also reads a text without a year, such as "today-7", as a
- * day in 2001.
- */
+// imapflow can omit invalid dates. Date alone also normalizes 30 February into March.
+const searchDateInput = z.union([z.iso.date(), z.iso.datetime({ offset: true, local: true })]);
+
 function searchDate(name: 'since' | 'before', value: string | undefined): Date | undefined {
-  if (!value) return undefined;
+  if (value === undefined) return undefined;
   const date = new Date(value);
-  if (Number.isNaN(date.getTime()) || !/\d{4}/.test(value)) {
+  if (!searchDateInput.safeParse(value).success || Number.isNaN(date.getTime())) {
     throw new Error(`${name} must be an ISO 8601 date such as 2026-10-01, got "${value}"`);
   }
   return date;
+}
+
+// IMAP compares whole bytes strictly. Rounding to nearest would drop an
+// eligible message just below a fractional upper bound or just above a lower one.
+function searchSize(kind: 'larger' | 'smaller', kib: number): number {
+  const bytes = kib * 1024;
+  const limit = kind === 'larger' ? Math.floor(bytes) : Math.ceil(bytes);
+  if (!Number.isSafeInteger(limit)) throw new Error('Invalid IMAP search size');
+  // imapflow omits zero. SMALLER 1 excludes every nonempty message.
+  return Math.max(kind === 'larger' ? 0 : 1, limit);
 }
 
 function parseAddress(addr: { name?: string; address?: string } | undefined): EmailAddress {
@@ -1535,13 +1544,11 @@ export default class ImapService {
       if (options.to) {
         andConditions.push({ to: options.to });
       }
-      // A server refuses a size that is not a whole number, which reads as no match, and imapflow
-      // leaves out a zero, which would turn "smaller than nothing" into every message.
       if (options.largerThan !== undefined) {
-        andConditions.push({ larger: Math.max(0, Math.round(options.largerThan * 1024)) });
+        andConditions.push({ larger: searchSize('larger', options.largerThan) });
       }
       if (options.smallerThan !== undefined) {
-        andConditions.push({ smaller: Math.max(1, Math.round(options.smallerThan * 1024)) });
+        andConditions.push({ smaller: searchSize('smaller', options.smallerThan) });
       }
       if (options.answered === true) {
         andConditions.push({ answered: true });

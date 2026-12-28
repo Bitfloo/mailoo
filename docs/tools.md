@@ -150,7 +150,9 @@ partial-result warning.
 
 `search_emails` also accepts `start_date` / `end_date` as aliases
 (`since` / `before` win if both are set). `query` may be omitted for a
-filter-only search.
+filter-only search. Invalid calendar dates fail before SEARCH. The size filters
+compare strictly in units of 1,024 bytes. For a fractional threshold, the server
+receives the lower whole byte for `larger_than` and the upper one for `smaller_than`.
 
 ## `list_emails` / `search_emails` previews
 

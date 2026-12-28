@@ -121,9 +121,16 @@ describe('ImapService', () => {
     it.each(
       listers.flatMap(([name, list]) =>
         (['since', 'before'] as const).flatMap((filter) =>
-          ['31.12.2020', 'last week', '2026-13-01', 'today-7'].map(
-            (value) => [name, filter, value, list] as const,
-          ),
+          [
+            '31.12.2020',
+            'last week',
+            '2026-13-01',
+            'today-7',
+            '2026-02-29',
+            '03/04/2026',
+            '2026-02-30T12:00Z',
+            '',
+          ].map((value) => [name, filter, value, list] as const),
         ),
       ),
     )(
@@ -141,6 +148,14 @@ describe('ImapService', () => {
       },
     );
   });
+
+  it.each([{ largerThan: Number.MAX_VALUE }, { smallerThan: Number.MAX_VALUE }])(
+    'should refuse an unrepresentable size before SEARCH for %j',
+    async (filter) => {
+      await expect(service.searchEmails('test', 'Message', filter)).rejects.toThrow(/size/i);
+      expect(client.search.mock.calls).toEqual([]);
+    },
+  );
 
   describe('listEmails date criteria', () => {
     it('passes since and before to IMAP as Date values, not strings', async () => {
@@ -326,7 +341,12 @@ describe('ImapService', () => {
       [{ smallerThan: 5 }, { ...anyField, smaller: 5120 }],
       [{ largerThan: 0.1 }, { ...anyField, larger: 102 }],
       [{ largerThan: -1 }, { ...anyField, larger: 0 }],
-      [{ smallerThan: 1.3 }, { ...anyField, smaller: 1331 }],
+      [{ smallerThan: 1.3 }, { ...anyField, smaller: 1332 }],
+      [{ largerThan: 1.2 }, { ...anyField, larger: 1228 }],
+      [
+        { before: '2024-02-29T13:00:00+02:00' },
+        { ...anyField, before: new Date('2024-02-29T11:00:00Z') },
+      ],
       // No message is smaller than one octet, and imapflow would leave out a zero.
       [{ smallerThan: 0 }, { ...anyField, smaller: 1 }],
       [{ answered: true }, { ...anyField, answered: true }],

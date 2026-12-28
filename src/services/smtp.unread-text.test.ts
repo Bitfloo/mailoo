@@ -141,6 +141,20 @@ describe('SmtpService, the text of a stored message it sends on', () => {
     expect(transport.sendMail.mock.calls[0]?.[0].text).toBe(text);
   });
 
+  it('should keep a sent draft if the mailbox had no UIDVALIDITY at read time', async () => {
+    Object.assign(client, { mailbox: { path: 'Drafts' } });
+    fetchOneByUid(client, draft);
+    client.download.mockResolvedValue(content('Hello'));
+
+    const result = await service.sendDraft('test', 42, 'Drafts');
+    expect({
+      sent: transport.sendMail.mock.calls.length,
+      status: result.status,
+      removed: result.draftDeleted,
+      deletes: client.messageDelete.mock.calls,
+    }).toEqual({ sent: 1, status: 'sent', removed: false, deletes: [] });
+  });
+
   it('should send once but leave a reused draft UID alone after a folder reset', async () => {
     fetchOneByUid(client, draft);
     client.download.mockResolvedValue(content('Hello'));
