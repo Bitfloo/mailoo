@@ -145,6 +145,20 @@ const SITES: Record<string, LockSite> = {
     fails: 'fetchOne',
     readOnly: true,
   },
+  fetchDraft: {
+    method: 'fetchDraft',
+    call: async (svc) => svc.fetchDraft('test', 9, 'Archive'),
+    serve: (c) => {
+      c.fetchOne.mockResolvedValue({
+        ...message,
+        bodyStructure: attachmentNode('1', 'offer.pdf'),
+        source: Buffer.from('Subject: x\r\n\r\n'),
+      });
+      downloadReturnsPartName(c);
+    },
+    fails: 'download',
+    readOnly: true,
+  },
   deleteDraft: {
     method: 'deleteDraft',
     call: async (svc) => svc.deleteDraft('test', 9, 'Archive'),

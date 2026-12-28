@@ -13,7 +13,7 @@ import { recipientEmail } from '../safety/validation.js';
 import type ImapService from '../services/imap.service.js';
 import type SmtpService from '../services/smtp.service.js';
 import type TemplateService from '../services/template.service.js';
-import { accountParam } from './schema-helpers.js';
+import { accountParam, refusedNote } from './schema-helpers.js';
 
 export function registerTemplateReadTools(
   server: McpServer,
@@ -149,6 +149,9 @@ export function registerTemplateWriteTools(
             {
               template,
               action: 'draft',
+              to,
+              cc,
+              bcc,
             },
             'ok',
           );
@@ -191,6 +194,9 @@ export function registerTemplateWriteTools(
             template,
             action: 'send',
             to,
+            cc,
+            bcc,
+            rejected: sendResult.rejected,
           },
           'ok',
         );
@@ -199,17 +205,27 @@ export function registerTemplateWriteTools(
           content: [
             {
               type: 'text' as const,
-              text: `✅ Email sent from template "${template}" (Message-ID: ${sendResult.messageId})`,
+              text: `✅ Email sent from template "${template}" (Message-ID: ${sendResult.messageId})${refusedNote(sendResult.rejected)}`,
             },
           ],
         };
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (action !== 'preview') {
+          await audit.log(
+            'apply_template',
+            accountInput,
+            { template, action, to, cc, bcc },
+            'error',
+            errMsg,
+          );
+        }
         return {
           isError: true,
           content: [
             {
               type: 'text' as const,
-              text: `Failed to apply template: ${err instanceof Error ? err.message : String(err)}`,
+              text: `Failed to apply template: ${errMsg}`,
             },
           ],
         };

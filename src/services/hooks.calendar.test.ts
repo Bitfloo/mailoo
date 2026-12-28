@@ -1,4 +1,4 @@
-import { readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { MockInstance } from 'vitest';
 import { mcpLog } from '../logging.js';
@@ -121,6 +121,21 @@ describe('HooksService calendar auto-add state', () => {
     await expect(isCalendarProcessed('personal', '121')).resolves.toBe(false);
   });
 
+  // A rule's move_to folder can be watched too. The moved email arrives there as new mail.
+  it('should not add an email again when it arrives in another folder under a new UID', async () => {
+    hooks = new HooksService(
+      hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
+      calendarImap(invitation('135')) as unknown as ImapService,
+    );
+    hooks.start({} as never, { sampling: false });
+    const messageId = '<planning-135@example.com>';
+
+    await runBatch(hooks, [meta({ id: '135', messageId })]);
+    await runBatch(hooks, [meta({ id: '4', messageId })], 'personal', 'Meetings');
+
+    expect(addEvent.mock.calls).toHaveLength(1);
+  });
+
   it('should not add an email to the calendar again once it was processed', async () => {
     hooks = new HooksService(
       hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
@@ -189,6 +204,20 @@ describe('HooksService calendar auto-add state', () => {
     hooks = service;
     return service;
   }
+
+  it('should offer one event when two copies arrive in the same batch', async () => {
+    const service = startStatic(invitation('136'));
+    const messageId = '<plan-136@example.com>';
+    await runBatch(service, [meta({ id: '136', messageId }), meta({ id: '137', messageId })]);
+    expect(addEvent.mock.calls.map(([event]) => event.title)).toEqual(['Planning sync']);
+  });
+
+  it('should add mail with a reused UID after the watched folder is recreated', async () => {
+    const service = startStatic(invitation('138'));
+    await runBatch(service, [meta({ id: '138' })], 'personal', 'INBOX', '7');
+    await runBatch(service, [meta({ id: '138' })], 'personal', 'INBOX', '8');
+    expect(addEvent.mock.calls).toHaveLength(2);
+  });
 
   it('when a triage-requested add reports added, should mark it processed and skip it on a second pass', async () => {
     const service = startTriage(invitation('160'), { add_to_calendar: true });
@@ -298,4 +327,69 @@ describe('HooksService calendar auto-add state', () => {
       await expect(isCalendarProcessed('personal', id)).resolves.toBe(added);
     },
   );
+
+  it('should add both emails when two watched folders have one with the same UID', async () => {
+    const service = startStatic(invitation('210'));
+    for (const mailbox of ['INBOX', 'Projects']) {
+      // eslint-disable-next-line no-await-in-loop
+      await runBatch(service, [meta({ id: '210' })], 'personal', mailbox);
+    }
+    expect(addEvent.mock.calls).toHaveLength(2);
+  });
+
+  it('should not add an email of another folder again once it was processed', async () => {
+    const service = startStatic(invitation('211'));
+    for (let run = 0; run < 2; run += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await runBatch(service, [meta({ id: '211' })], 'personal', 'Projects');
+    }
+    expect(addEvent.mock.calls).toHaveLength(1);
+  });
+
+  describe('with a rule that also moves the email', () => {
+    const filingRule: HookRule = {
+      ...inviteRule,
+      actions: { addToCalendar: true, moveTo: 'Meetings' },
+    };
+
+    /** Like a real server: after the MOVE the UID is gone from the folder the mail came from. */
+    async function applyFilingRule(id: string) {
+      const imap = calendarImap(invitation(id));
+      imap.moveEmail.mockImplementation(async () => {
+        imap.getEmail.mockRejectedValue(new Error(`Email ${id} not found in INBOX`));
+      });
+      hooks = new HooksService(
+        hooksConfig({ batchDelay: 3600, rules: [filingRule] }),
+        imap as unknown as ImapService,
+      );
+      hooks.start({} as never, { sampling: false });
+      await runBatch(hooks, [meta({ id })], 'personal', 'INBOX', '7');
+      return imap;
+    }
+
+    it('should add the event', async () => {
+      await applyFilingRule('200');
+      expect(addEvent.mock.calls[0]?.[0].title).toBe('Planning sync');
+    });
+
+    it('should move the email', async () => {
+      const imap = await applyFilingRule('201');
+      expect(imap.moveEmail.mock.calls).toEqual([['personal', '201', 'INBOX', 'Meetings', '7']]);
+    });
+
+    it('should move the email and log the reason when the calendar state file is damaged', async () => {
+      const stateFile = path.join(stateHome, 'mailoo', 'calendar-processed.json');
+      await mkdir(path.dirname(stateFile), { recursive: true });
+      await writeFile(stateFile, '{ "processedEmails": {');
+      try {
+        const imap = await applyFilingRule('202');
+        expect({ moves: imap.moveEmail.mock.calls.length, logs: calendarLogs() }).toEqual({
+          moves: 1,
+          logs: [['warning', 'hooks', expect.stringMatching(/calendar-processed\.json/)]],
+        });
+      } finally {
+        await rm(stateFile, { force: true });
+      }
+    });
+  });
 });

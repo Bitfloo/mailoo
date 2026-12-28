@@ -20,6 +20,9 @@ describe('scheduled mail on GreenMail', () => {
   beforeAll(async () => {
     stateHome = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-it-'));
     vi.stubEnv('XDG_STATE_HOME', stateHome);
+    vi.stubEnv('XDG_DATA_HOME', stateHome);
+    // The audit path is fixed at import. A delivery test can also run on its own.
+    vi.resetModules();
     services = createTestServices(buildTestAccount());
     // GreenMail starts with neither folder, and cancel and delivery move the draft to Trash.
     // Without its own Trash this file passed only after another file had created one.
@@ -42,7 +45,6 @@ describe('scheduled mail on GreenMail', () => {
   });
 
   it('keeps the draft when the schedule id is not a queue file name', async () => {
-    vi.resetModules();
     const xdg = await import('../config/xdg.js');
     expect(xdg.SCHEDULED_DIR.startsWith(stateHome)).toBe(true);
     const { default: SchedulerService } = await import('../services/scheduler.service.js');

@@ -56,7 +56,6 @@ export interface LocalCalendarEventInput {
   urlLabel?: string;
   /** Minutes before event to show an alert (default: 15). */
   alarmMinutes?: number;
-  allDay?: boolean;
   attendeeCount?: number;
   /** Already-saved attachment list (for dialog count display). */
   savedAttachments?: SavedAttachment[];
@@ -111,7 +110,6 @@ export interface ExistingEventResult {
   found: boolean;
   eventId?: string;
   calendarName?: string;
-  start?: string;
 }
 
 export interface CalendarInfo {

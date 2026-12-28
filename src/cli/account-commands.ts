@@ -82,6 +82,9 @@ interface ServerSettings {
   smtpPoolEnabled: boolean;
   smtpPoolMaxConnections: number;
   smtpPoolMaxMessages: number;
+  /** Set only by an accepted preset: the wizard never asks, so its own answers leave them out. */
+  imapVerifySsl?: boolean;
+  smtpVerifySsl?: boolean;
 }
 
 function resolveSmtpSecurityDefault(defaults?: Partial<ServerSettings>): string {
@@ -303,6 +306,8 @@ async function resolveServerSettings(
         smtpPoolEnabled: defaults?.smtpPoolEnabled ?? true,
         smtpPoolMaxConnections: defaults?.smtpPoolMaxConnections ?? 1,
         smtpPoolMaxMessages: defaults?.smtpPoolMaxMessages ?? 100,
+        imapVerifySsl: provider.imap.verifySsl,
+        smtpVerifySsl: provider.smtp.verifySsl,
       };
     }
   } else {
@@ -380,7 +385,7 @@ function buildRawAccount(
       port: server.imapPort,
       tls: server.imapTls,
       starttls: !server.imapTls,
-      verify_ssl: true,
+      verify_ssl: server.imapVerifySsl ?? true,
       disable_imap4rev2: false,
     },
     smtp: {
@@ -388,7 +393,7 @@ function buildRawAccount(
       port: server.smtpPort,
       tls: server.smtpTls,
       starttls: server.smtpStarttls,
-      verify_ssl: true,
+      verify_ssl: server.smtpVerifySsl ?? true,
       pool: {
         enabled: server.smtpPoolEnabled,
         max_connections: server.smtpPoolMaxConnections,
@@ -429,6 +434,7 @@ function accountWithEdits(
       port: server.imapPort,
       tls: server.imapTls,
       starttls: !server.imapTls,
+      verify_ssl: server.imapVerifySsl ?? current.imap.verify_ssl,
     };
     edited.smtp = {
       ...current.smtp,
@@ -436,6 +442,7 @@ function accountWithEdits(
       port: server.smtpPort,
       tls: server.smtpTls,
       starttls: server.smtpStarttls,
+      verify_ssl: server.smtpVerifySsl ?? current.smtp.verify_ssl,
       pool: {
         enabled: server.smtpPoolEnabled,
         max_connections: server.smtpPoolMaxConnections,

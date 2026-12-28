@@ -93,6 +93,28 @@ describe('stripHtml', () => {
     );
   });
 
+  // Each of these once took the text behind it along, up to the next quote or the end of the mail.
+  it.each([
+    [
+      'a doubled quote',
+      '<p style="color:red"">Due: 500</p><p class="x">Ref 12</p>',
+      'Due: 500\n\nRef 12',
+    ],
+    ['an apostrophe in an unquoted value', `<a title=Bob's href="x">link</a> after`, 'link after'],
+    ['one encoded quote in a value', '<img alt="15.6&quot; laptop"><p>In stock</p>', 'In stock'],
+    ['a < in front of a digit', '<p>I <3 it</p>', 'I <3 it'],
+    ['an empty closing tag', 'one</>two', 'onetwo'],
+    ['a comment that is only <!-->', '<!-->Hello', 'Hello'],
+    ['a comment that ends in --!>', '<!-- x --!>Hello', 'Hello'],
+    ['an embed tag, which has no end tag', '<embed src="x">Hello', 'Hello'],
+  ])('should keep the text after %s', (_case, html, expected) => {
+    expect(stripHtml(html)).toBe(expected);
+  });
+
+  it('should end a tag by its quotes as written, before any reference is decoded', () => {
+    expect(stripHtml('<a title="&quot;a&quot; > b">link</a>')).toBe('link');
+  });
+
   it('drops an unclosed tag that points at a remote resource', () => {
     expect(stripHtml('<p>Hi</p><img src="https://evil.example/pixel.gif"')).toBe('Hi');
   });

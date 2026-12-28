@@ -49,7 +49,7 @@ describe('apply_template audit log', () => {
   });
 
   it('reports an error when the audit log fails after a draft is saved', async () => {
-    log.mockRejectedValue(new Error('audit disk full'));
+    log.mockRejectedValueOnce(new Error('audit disk full'));
     const run = captureApplyTemplate();
     const result = await run({
       account: 'personal',
@@ -63,7 +63,7 @@ describe('apply_template audit log', () => {
   });
 
   it('reports an error when the audit log fails after a send', async () => {
-    log.mockRejectedValue(new Error('audit disk full'));
+    log.mockRejectedValueOnce(new Error('audit disk full'));
     const run = captureApplyTemplate();
     const result = await run({
       account: 'personal',

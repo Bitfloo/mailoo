@@ -16,6 +16,7 @@ import type { HookRule, HooksConfig } from '../types/index.js';
 import type { EmailEventBus, NewEmailEvent } from './event-bus.js';
 import eventBus from './event-bus.js';
 import type ImapService from './imap.service.js';
+import { ImapWriteRefused } from './imap-writes.js';
 import LocalCalendarService, { isSettledAddStatus } from './local-calendar.service.js';
 import type { ArrivalEmail, MailArrival } from './mail-arrival/index.js';
 import type { AlertPayload, UrgencyLevel } from './notifier.service.js';
@@ -107,6 +108,8 @@ export default class HooksService {
   private readonly notifier: NotifierService;
 
   private readonly localCalendar: LocalCalendarService;
+
+  private readonly calendarAdds = new Map<string, Promise<void>>();
 
   private mailArrival: MailArrival | null = null;
 
@@ -394,6 +397,18 @@ export default class HooksService {
       }
     }
 
+    // MOVE assigns another UID. Calendar reads must still address the source folder.
+    if (actions.addToCalendar ?? this.config.autoCalendar) {
+      try {
+        await this.addToCalendarOnce(email, 'already processed once');
+      } catch (err) {
+        // A damaged or busy state file must not keep the email from being moved.
+        const msg = err instanceof Error ? err.message : String(err);
+        await mcpLog('warning', 'hooks', `Calendar auto-add failed: ${msg}`);
+      }
+    }
+
+    if (email.signal?.aborted) return;
     if (actions.moveTo) {
       try {
         await this.imapService.moveEmail(
@@ -426,11 +441,6 @@ export default class HooksService {
       ruleName: rule.name,
     };
     await this.notifier.alert(payload, actions.alert === true);
-
-    // Add to calendar if rule requests it or global auto_calendar is on
-    if (actions.addToCalendar ?? this.config.autoCalendar) {
-      await this.addToCalendarOnce(email, 'already processed once');
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -568,12 +578,37 @@ export default class HooksService {
   // Calendar auto-add helper
   // -------------------------------------------------------------------------
 
-  /** Marks the email processed only after a settled outcome, so a failed add leaves it eligible. */
   private async addToCalendarOnce(email: BatchEmail, skipReason: string): Promise<void> {
+    if (email.signal?.aborted) return;
+    const { messageKey } = await import('../utils/calendar-state.js');
+    const { account, mailbox, uidValidity, meta } = email;
+    const key = meta.messageId
+      ? messageKey(account, meta.messageId)
+      : JSON.stringify([account, mailbox, uidValidity, meta.id]);
+    // Rules run in parallel. Another copy can arrive before the first dialog settles
+    // and before the state file records it. Both must wait before moving the source.
+    const pending = this.calendarAdds.get(key);
+    if (pending) {
+      await pending;
+      return;
+    }
+    const adding = this.processCalendar(email, skipReason);
+    this.calendarAdds.set(key, adding);
+    try {
+      await adding;
+    } finally {
+      this.calendarAdds.delete(key);
+    }
+  }
+
+  /** Marks the email processed only after a settled outcome, so a failed add leaves it eligible. */
+  private async processCalendar(email: BatchEmail, skipReason: string): Promise<void> {
     const { isCalendarProcessed, markCalendarProcessed } = await import(
       '../utils/calendar-state.js'
     );
-    if (await isCalendarProcessed(email.account, email.meta.id)) {
+    const { id, messageId } = email.meta;
+    const identity = { messageId, uidValidity: email.uidValidity };
+    if (await isCalendarProcessed(email.account, id, email.mailbox, identity)) {
       await mcpLog(
         'info',
         'hooks',
@@ -582,13 +617,21 @@ export default class HooksService {
       return;
     }
     if (await this.applyCalendarAction(email)) {
-      await markCalendarProcessed(email.account, email.meta.id, 'event', email.meta.subject);
+      await markCalendarProcessed(
+        email.account,
+        id,
+        'event',
+        email.meta.subject,
+        email.mailbox,
+        identity,
+      );
     }
   }
 
   /**
    * True when the user's calendar settled the event (added, already there, or declined
-   * in the dialog). A timed-out dialog, a missing display or a thrown error is false.
+   * in the dialog). A timed-out dialog, a missing display, a thrown error or a mail that
+   * cancels or answers an invitation is false.
    */
   private async applyCalendarAction(email: BatchEmail): Promise<boolean> {
     const { buildCalendarNotes } = await import('../utils/calendar-notes.js');
@@ -599,7 +642,9 @@ export default class HooksService {
     );
 
     try {
-      const full = await this.imapService.getEmail(email.account, email.meta.id, email.mailbox);
+      const full = await this.imapService.getEmail(email.account, email.meta.id, email.mailbox, {
+        expectedUidValidity: email.uidValidity,
+      });
       const bodyText = full.bodyText ?? '';
       const bodyHtml = full.bodyHtml ?? '';
       const combined = `${bodyText}\n${bodyHtml}`;
@@ -611,27 +656,39 @@ export default class HooksService {
       let icsUid: string | undefined;
 
       try {
-        const { default: CalSvc } = await import('./calendar.service.js');
+        const { default: CalSvc, isInvitation } = await import('./calendar.service.js');
         const calSvc = new CalSvc();
         const icsContents = await this.imapService.getCalendarParts(
           email.account,
           email.mailbox,
           email.meta.id,
+          email.uidValidity,
         );
         if (icsContents.length > 0) {
           const events = calSvc.extractFromParts(icsContents);
-          if (events.length > 0) {
+          const event = events.find(isInvitation);
+          if (event) {
             // An invitation without DTSTART has an empty start: keep the mail date.
-            if (events[0].start !== '') {
-              start = new Date(events[0].start);
-              end = new Date(events[0].end);
+            if (event.start !== '') {
+              start = new Date(event.start);
+              end = new Date(event.end);
             }
-            location = events[0].location;
-            icsUid = events[0].uid;
+            location = event.location;
+            icsUid = event.uid;
+          } else if (events.length > 0) {
+            // The times are those of the original meeting, so an add would put a meeting that
+            // was called off, or that is already in the calendar, there as a new event.
+            await mcpLog(
+              'info',
+              'hooks',
+              `Calendar: skipping auto-add for ${email.meta.id} (a cancellation or a reply, not an invitation)`,
+            );
+            return false;
           }
         }
-      } catch {
-        // ICS extraction is best-effort
+      } catch (error) {
+        // Missing ICS can use the mail date. A reused UID would refer to different mail.
+        if (error instanceof ImapWriteRefused) throw error;
       }
 
       const meetingUrl = extractMeetingUrl(combined);
@@ -640,12 +697,18 @@ export default class HooksService {
       // Save attachments
       let savedAttachments: Awaited<ReturnType<typeof this.imapService.saveEmailAttachments>> = [];
       if (full.attachments.length > 0) {
-        const destDir = await prepareCalendarAttachmentDir(email.account, email.meta.id);
+        const destDir = await prepareCalendarAttachmentDir(
+          email.account,
+          email.meta.id,
+          email.mailbox,
+        );
         savedAttachments = await this.imapService.saveEmailAttachments(
           email.account,
           email.meta.id,
           email.mailbox,
           destDir,
+          undefined,
+          email.uidValidity,
         );
       }
 
@@ -663,6 +726,7 @@ export default class HooksService {
         savedAttachments,
       });
 
+      if (email.signal?.aborted) return false;
       const result = await this.localCalendar.addEvent(
         {
           title: full.subject,

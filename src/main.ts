@@ -104,7 +104,7 @@ async function runServer(): Promise<void> {
   const watcherService = new WatcherService(config.settings.watcher, config.accounts);
   const hooksService = new HooksService(config.settings.hooks, imapService);
 
-  const server = createServer();
+  const server = createServer({ readOnly: config.settings.readOnly });
   bindServer(server);
 
   registerAllTools(

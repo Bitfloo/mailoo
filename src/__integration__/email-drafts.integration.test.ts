@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -7,8 +9,47 @@ import {
   buildTestAccount,
   createTestServices,
   TEST_ACCOUNT_NAME,
+  TEST_EMAIL,
   waitForDelivery,
 } from './helpers/index.js';
+
+/**
+ * GreenMail behind a proxy that closes the connection once `cut()` was called and a request for
+ * the text of a message comes by, as a network drop at that moment would.
+ */
+async function startDroppingImap(host: string, port: number) {
+  let armed = false;
+  const server = net.createServer((client) => {
+    const upstream = net.connect(port, host);
+    const drop = () => {
+      client.destroy();
+      upstream.destroy();
+    };
+    [client, upstream].forEach((socket) => {
+      socket.on('error', drop);
+      socket.on('close', drop);
+    });
+    upstream.on('data', (data) => client.write(data));
+    client.on('data', (data) => {
+      if (armed && data.toString('latin1').includes('BODY.PEEK[TEXT]')) {
+        armed = false;
+        drop();
+      } else {
+        upstream.write(data);
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return {
+    port: (server.address() as AddressInfo).port,
+    cut: () => {
+      armed = true;
+    },
+    close: () => server.close(),
+  };
+}
 
 describe('Email Draft Operations', () => {
   let services: TestServices;
@@ -122,6 +163,149 @@ describe('Email Draft Operations', () => {
       expect(result.messageId).toBeTruthy();
 
       await waitForDelivery('Draft to send', { user: 'bob' });
+    });
+
+    it('should deliver a saved draft to its Bcc recipient without naming them in the mail', async () => {
+      const subject = `Draft with Bcc ${Date.now()}`;
+      const draft = await services.imapService.saveDraft(TEST_ACCOUNT_NAME, {
+        to: [TEST_EMAIL],
+        bcc: ['bob@localhost'],
+        subject,
+        body: 'Copied in quietly.',
+      });
+
+      await services.smtpService.sendDraft(TEST_ACCOUNT_NAME, draft.id, draft.mailbox);
+
+      await Promise.all([waitForDelivery(subject), waitForDelivery(subject, { user: 'bob' })]);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+      const { source } = await services.imapService.exportEmail(
+        TEST_ACCOUNT_NAME,
+        items[0].id,
+        'INBOX',
+        65_536,
+      );
+      expect(source.toString()).not.toContain('bob@localhost');
+    });
+
+    // A blank mail went out and the only copy of the text was deleted.
+    it('should keep the draft and send nothing when the connection drops while its text is read', async () => {
+      const account = buildTestAccount();
+      const proxy = await startDroppingImap(account.imap.host, account.imap.port);
+      const dropping = createTestServices({
+        ...account,
+        imap: { ...account.imap, host: '127.0.0.1', port: proxy.port },
+      });
+      try {
+        const subject = `Dropped draft ${Date.now()}`;
+        const draft = await dropping.imapService.saveDraft(TEST_ACCOUNT_NAME, {
+          to: ['test@localhost'],
+          subject,
+          body: 'Our final price is 900 EUR.',
+        });
+        proxy.cut();
+
+        const outcome = await dropping.smtpService
+          .sendDraft(TEST_ACCOUNT_NAME, draft.id, draft.mailbox)
+          .then(
+            () => 'sent',
+            () => 'refused',
+          );
+
+        const matching = async (mailbox: string) =>
+          (await services.imapService.listEmails(TEST_ACCOUNT_NAME, { mailbox, subject })).total;
+        expect({
+          outcome,
+          drafts: await matching(draft.mailbox),
+          inbox: await matching('INBOX'),
+        }).toEqual({ outcome: 'refused', drafts: 1, inbox: 0 });
+      } finally {
+        await dropping.connections.closeAll();
+        proxy.close();
+      }
+    });
+
+    /** Sends a draft with these MIME parts, as another mail client stored it. Returns the source of the mail that arrives. */
+    async function sendForeignDraft(parts: string[]): Promise<string> {
+      const subject = `Foreign draft ${Date.now()}`;
+      const source = [
+        `From: ${TEST_EMAIL}`,
+        `To: ${TEST_EMAIL}`,
+        `Subject: ${subject}`,
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary=b',
+        '',
+        ...parts.flatMap((part) => ['--b', part]),
+        '--b--',
+        '',
+      ].join('\r\n');
+      const client = await services.connections.getImapClient(TEST_ACCOUNT_NAME);
+      const appended = await client.append('Drafts', Buffer.from(source), ['\\Draft']);
+      const uid = appended ? appended.uid : undefined;
+      if (!uid) throw new Error('GreenMail returned no UID for the draft');
+
+      await services.smtpService.sendDraft(TEST_ACCOUNT_NAME, uid, 'Drafts');
+
+      await waitForDelivery(subject);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+      const [{ id }] = items;
+      const sent = await services.imapService.exportEmail(TEST_ACCOUNT_NAME, id, 'INBOX', 65_536);
+      return sent.source.toString();
+    }
+
+    const file = (type: string, disposition: string, content: string, ...headers: string[]) =>
+      [
+        `Content-Type: ${type}`,
+        `Content-Disposition: ${disposition}`,
+        ...headers,
+        'Content-Transfer-Encoding: base64',
+        '',
+        btoa(content),
+      ].join('\r\n');
+
+    // Mail clients store a signature logo, and some store files, as inline parts. They were
+    // missing from the sent mail, and the draft that still held them was deleted.
+    it('should send the inline image and the inline file of a draft', async () => {
+      const source = await sendForeignDraft([
+        'Content-Type: text/html\r\n\r\n<p>Offer</p><img src="cid:logo@example.com">',
+        file(
+          'image/png',
+          'inline; filename=logo.png',
+          'logo-bytes',
+          'Content-ID: <logo@example.com>',
+        ),
+        file('application/pdf', 'inline; filename=offer.pdf', 'offer-bytes'),
+      ]);
+
+      expect({
+        logoId: /^Content-Id: <logo@example\.com>/im.test(source),
+        logo: source.includes(btoa('logo-bytes')),
+        offer: source.includes(btoa('offer-bytes')),
+      }).toEqual({ logoId: true, logo: true, offer: true });
+    });
+
+    it('should send both attachments of a draft when they share a name', async () => {
+      const source = await sendForeignDraft([
+        'Content-Type: text/plain\r\n\r\nTwo scans',
+        file('image/png', 'attachment; filename=scan.png', 'first-scan'),
+        file('image/png', 'attachment; filename=scan.png', 'second-scan'),
+      ]);
+
+      expect(
+        ['first-scan', 'second-scan'].filter((content) => source.includes(btoa(content))),
+      ).toEqual(['first-scan', 'second-scan']);
+    });
+
+    it('should send a draft with an empty body', async () => {
+      const subject = `Subject only ${Date.now()}`;
+      const draft = await services.imapService.saveDraft(TEST_ACCOUNT_NAME, {
+        to: ['bob@localhost'],
+        subject,
+        body: '',
+      });
+
+      await services.smtpService.sendDraft(TEST_ACCOUNT_NAME, draft.id, draft.mailbox);
+
+      await waitForDelivery(subject, { user: 'bob' });
     });
   });
 });

@@ -135,6 +135,38 @@ describe('listEvents script', () => {
     );
   });
 
+  describe('with a date and no time, west of UTC', () => {
+    beforeEach(() => {
+      // In UTC a UTC midnight is also a local one, so the shifted day would not show.
+      vi.stubEnv('TZ', 'America/New_York');
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('should start at local midnight of the from date', async () => {
+      const script = await listScript({ from: '2026-02-19' });
+      expect(dateSetBy(script, 'fromDate', new Date(2026, 0, 31, 12, 0, 0))).toEqual(
+        new Date(2026, 1, 19, 0, 0, 0),
+      );
+    });
+
+    it('should include the whole to date', async () => {
+      const script = await listScript({ to: '2026-02-28' });
+      expect(dateSetBy(script, 'toDate', new Date(2026, 0, 31, 12, 0, 0))).toEqual(
+        new Date(2026, 1, 28, 23, 59, 59),
+      );
+    });
+  });
+
+  it.each([
+    ['from', { from: 'next Tuesday' }],
+    ['to', { to: 'next Tuesday' }],
+  ])('should reject listEvents when %s is not a date', async (field, opts) => {
+    await expect(listScript(opts)).rejects.toThrow(`Invalid ${field} date "next Tuesday"`);
+  });
+
   it.each([
     [3, 'set maxResults to 3'],
     [0, 'set maxResults to 0'],

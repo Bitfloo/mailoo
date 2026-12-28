@@ -36,11 +36,29 @@ export interface ProcessedEntry {
 }
 
 interface StateFile {
-  processedEmails: Record<string, ProcessedEntry>;
+  processedEmails: Record<string, ProcessedEntry & { uidValidity?: string }>;
 }
 
-function stateKey(accountName: string, emailId: string): string {
-  return `${accountName.replace(/\s+/g, '_')}__${emailId}`;
+interface MailIdentity {
+  uidValidity?: string;
+  messageId?: string;
+}
+
+/**
+ * IMAP numbers messages per folder, so the folder is part of the key. INBOX keeps the key
+ * that earlier versions wrote, or their entries would be missed and their events added again.
+ */
+function stateKey(accountName: string, emailId: string, mailbox: string): string {
+  const key = `${accountName.replace(/\s+/g, '_')}__${emailId}`;
+  return mailbox.toUpperCase() === 'INBOX' ? key : `${key}__${mailbox}`;
+}
+
+/**
+ * A rule can move the email into another watched folder, where it arrives as new mail with
+ * another UID. Its Message-ID stays the same; the angle brackets keep it apart from a UID.
+ */
+export function messageKey(accountName: string, messageId: string): string {
+  return stateKey(accountName, `<${messageId.replace(/^<|>$/g, '')}>`, 'INBOX');
 }
 
 async function readState(): Promise<StateFile> {
@@ -92,10 +110,30 @@ async function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** What the hook system stored for this email, or undefined when it has not processed it. */
+export async function calendarProcessedEntry(
+  accountName: string,
+  emailId: string,
+  mailbox = 'INBOX',
+  { uidValidity, messageId }: MailIdentity = {},
+): Promise<ProcessedEntry | undefined> {
+  const { processedEmails } = await readState();
+  const moved = messageId && processedEmails[messageKey(accountName, messageId)];
+  if (moved) return moved;
+  const entry = processedEmails[stateKey(accountName, emailId, mailbox)];
+  // An old state file has no epoch. Preserve its one-shot decision until a reset is known.
+  if (entry?.uidValidity && uidValidity && entry.uidValidity !== uidValidity) return undefined;
+  return entry;
+}
+
 /** Returns true if this email has already been auto-processed by the hook system. */
-export async function isCalendarProcessed(accountName: string, emailId: string): Promise<boolean> {
-  const state = await readState();
-  return stateKey(accountName, emailId) in state.processedEmails;
+export async function isCalendarProcessed(
+  accountName: string,
+  emailId: string,
+  mailbox = 'INBOX',
+  identity?: MailIdentity,
+): Promise<boolean> {
+  return (await calendarProcessedEntry(accountName, emailId, mailbox, identity)) !== undefined;
 }
 
 /** Marks an email as processed so the hook auto-trigger won't fire again. */
@@ -104,20 +142,14 @@ export async function markCalendarProcessed(
   emailId: string,
   action: CalendarAction,
   title?: string,
+  mailbox = 'INBOX',
+  { uidValidity, messageId }: MailIdentity = {},
 ): Promise<void> {
   await withStateLock(async () => {
     const state = await readState();
-    state.processedEmails[stateKey(accountName, emailId)] = {
-      processedAt: new Date().toISOString(),
-      action,
-      title,
-    };
+    const entry = { processedAt: new Date().toISOString(), action, title, uidValidity };
+    state.processedEmails[stateKey(accountName, emailId, mailbox)] = entry;
+    if (messageId) state.processedEmails[messageKey(accountName, messageId)] = entry;
     await writeState(state);
   });
-}
-
-/** Returns all processed entries (for inspection/debugging). */
-export async function listCalendarProcessed(): Promise<{ key: string; entry: ProcessedEntry }[]> {
-  const state = await readState();
-  return Object.entries(state.processedEmails).map(([key, entry]) => ({ key, entry }));
 }

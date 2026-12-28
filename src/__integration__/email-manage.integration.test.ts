@@ -216,6 +216,41 @@ describe('Email Management Operations', () => {
       expect(result.folders).toBeInstanceOf(Array);
       expect(result.folders.length).toBeGreaterThanOrEqual(1);
     });
+
+    // The ID passed in was offered for the folder found, where it names another message.
+    it('should return the ID the message has in the other folder when the two IDs differ', async () => {
+      const folder = 'UidDiffers';
+      await services.imapService.createMailbox(TEST_ACCOUNT_NAME, folder);
+      await seedEmail({ subject: 'Folder decoy' });
+      await waitForDelivery('Folder decoy');
+      await seedEmail({ subject: 'Folder target' });
+      await waitForDelivery('Folder target');
+      const list = await services.imapService.listEmails(TEST_ACCOUNT_NAME, {
+        subject: 'Folder target',
+      });
+      const inboxId = list.items[0].id;
+      const client = await services.connections.getImapClient(TEST_ACCOUNT_NAME);
+      const lock = await client.getMailboxLock('INBOX');
+      try {
+        await client.messageCopy(inboxId, folder, { uid: true });
+      } finally {
+        lock.release();
+      }
+
+      const { folders } = await services.imapService.findEmailFolder(
+        TEST_ACCOUNT_NAME,
+        inboxId,
+        'INBOX',
+      );
+
+      const found = folders.find(({ path }) => path === folder);
+      const [folderId = ''] = found?.emailIds ?? [];
+      const email = await services.imapService.getEmail(TEST_ACCOUNT_NAME, folderId, folder);
+      expect({ sameId: folderId === inboxId, subject: email.subject }).toEqual({
+        sameId: false,
+        subject: 'Folder target',
+      });
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -334,6 +369,39 @@ describe('Email Management Operations', () => {
       expect({ folder: await uidsIn(folder), inbox: await uidsIn('INBOX') }).toEqual({
         folder: [],
         inbox: inboxBefore,
+      });
+    });
+  });
+
+  // The server answers OK to a change of a UID that is gone, as after a move by another client.
+  describe('a message that is no longer in the mailbox', () => {
+    async function movedAway(subject: string): Promise<string> {
+      await seedEmail({ subject });
+      await waitForDelivery(subject);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+      await services.imapService.moveEmail(TEST_ACCOUNT_NAME, items[0].id, 'INBOX', 'Trash');
+      return items[0].id;
+    }
+
+    it('should count as failed in a bulk move that moves the others', async () => {
+      const gone = Number(await movedAway('Gone before a bulk move'));
+      const subject = 'Still here for a bulk move';
+      await seedEmail({ subject });
+      await waitForDelivery(subject);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+
+      const result = await services.imapService.bulkMove(
+        TEST_ACCOUNT_NAME,
+        [gone, Number(items[0].id)],
+        'INBOX',
+        'Trash',
+      );
+
+      expect(result).toEqual({
+        total: 2,
+        succeeded: 1,
+        failed: 1,
+        errors: [`UIDs missing before write: ${gone}`],
       });
     });
   });

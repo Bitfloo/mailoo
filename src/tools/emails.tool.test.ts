@@ -543,3 +543,16 @@ describe('search_emails date aliases', () => {
     );
   });
 });
+
+describe('Reply-To in a read email', () => {
+  // The sender chooses this address and reply_email answers it, so it must be seen beforehand.
+  it.each([
+    ['get_email', { emailId: '1' }],
+    ['get_emails', { ids: ['1'] }],
+  ])('should show the Reply-To address in the fenced text of %s', async (tool, ids) => {
+    const email = { ...unreadEmail(), replyTo: [{ address: 'elsewhere@example.net' }] };
+    const run = captureNamedHandler(tool, { getEmail: vi.fn().mockResolvedValue(email) }, true);
+    const result = await run({ account: 'box', mailbox: 'INBOX', ...ids });
+    expect(fenced(result.content[0].text)).toContain('\nReply-To: elsewhere@example.net\n');
+  });
+});

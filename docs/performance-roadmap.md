@@ -1,7 +1,7 @@
 # Performance Improvements Roadmap
 
 > **Status**: Active  
-> **Last Updated**: 2026-10-29
+> **Last Updated**: 2026-12-28
 
 Performance for Mailoo operates across **three distinct layers**, each with different bottlenecks and optimization strategies. This roadmap tracks shipped optimizations and remaining improvements against the current implementation, ordered by impact.
 
@@ -27,14 +27,14 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 | Body truncation & quote/signature stripping | ✅ Done | `email-body.ts`, `emails.tool.ts`, `thread.tool.ts` — default `format="text"` converts HTML to plain text; `format="stripped"` also cuts the signature and drops `>` quote lines (`stripReplyChain`); a default 20,000-character cap applies when `maxLength` is omitted (`applyBodyFormatWithDefaultCap`) |
 | Real-time IMAP IDLE watcher | ✅ Done | `watcher.service.ts` (`WatcherService`) — dedicated IDLE connections per monitored folder with exponential backoff reconnect (`1s` → `60s`) |
 | Nodemailer SMTP connection pooling | ✅ Done | `manager.ts` — `pool: true` enabled by default (`max_connections = 1`, `max_messages = 100`) |
-| Batch message & flag operations | ✅ Done | `imap.service.ts` — `getEmails()` (up to 20 UIDs) and `bulkSetFlags()` / `bulkMove()` / `bulkDelete()` using UID ranges (`ids.join(',')`) |
+| Batch flag, move & delete operations | ✅ Done | `imap.service.ts` — `bulkSetFlags()` / `bulkMove()` / `bulkDelete()` using UID ranges (`ids.join(',')`) |
 | Native IMAP MOVE (`messageMove`) | ✅ Done | `imap.service.ts` — uses ImapFlow `client.messageMove()` for single and bulk moves/Trash operations |
 | Server-side IMAP SEARCH | ✅ Done | `imap.service.ts` — builds IMAP SEARCH criteria (subject, from, body, date, flags) |
 | UID-based tracking | ✅ Done | All operations use `{ uid: true }` |
 | Lazy connection creation | ✅ Done | `manager.ts` — connects on first use per account |
 | Connection health checks | ✅ Done | `manager.ts` — checks `.usable` before reuse; SMTP `verify()` |
 | Auto-reconnect with backoff | ✅ Done | `manager.ts`, `backoff.ts` — drops stale connections; after a failed connect waits 1 s doubling to 60 s, with jitter; `watcher.service.ts` reconnects its IDLE connections with exponential backoff |
-| Thread cap | ✅ Done | Thread reconstruction capped at 50 messages |
+| Thread cap | ✅ Done | Thread reconstruction capped at 50 messages and 100 Message-IDs looked up; the answer says when a cap was reached |
 | Contact extraction cap | ✅ Done | Caps at 500 recent messages for contact extraction |
 | Rate limiting (sends) | ✅ Done | `rate-limiter.ts` — token-bucket, 10/min/account |
 | Graceful shutdown | ✅ Done | `manager.ts` — `closeAll()` closes all connections |
@@ -46,9 +46,9 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 | Conservative SMTP pool defaults | Pooling defaults to `max_connections=1`, `max_messages=100` | Low — tune for high-throughput workloads |
 | Cold mailbox index | The first page may need all matching dates | High for large cold queries |
 | Full UID list on `SEARCH` | Each page checks current membership | Large queries still transfer many UIDs |
-| No IMAP command pipelining control | Relies on ImapFlow auto-pipelining (good) but fetches extra data | Low — ImapFlow handles this well already |
-| No connection keepalive (NOOP) on tool connections | On-demand IMAP connections in `ConnectionManager` may time out during long idle periods | Low-Medium — ImapFlow reconnects on next tool call |
-| `has_attachment` filter is client-side | Post-filter after SEARCH (IMAP limitation) | Low — unavoidable IMAP protocol limitation |
+| No IMAP command pipelining | ImapFlow runs one command at a time per connection, so calls on one account queue | Medium — see P3.1 |
+| `get_emails` fetches one message at a time | Up to 20 `getEmail()` calls, each with its own FETCH and part downloads | Medium — `ImapService.getEmails()` batches the FETCH, but no tool calls it |
+| Client-side attachment filter | The first filtered listing needs BODYSTRUCTURE for every match. Later pages reuse the stored attachment status. | High on large folders without other filters |
 
 ---
 
@@ -83,8 +83,10 @@ List and search order the full match set by date and UID. Mailoo fetches missing
 metadata in batches and retains dates and attachment presence for the most recent
 folder per connection. See `INDEX_BATCH` and `INDEX_LIMIT` in
 [`imap.service.ts`](../src/services/imap.service.ts) for the batch and retention limits.
-A folder or UIDVALIDITY change drops the index. With no valid UIDVALIDITY or above the limit, a
-request can still sort the full result without retaining that index.
+A folder or UIDVALIDITY change drops the index. When an update would exceed the limit,
+Mailoo first removes entries outside the current result if the result itself fits.
+Without a valid UIDVALIDITY or for a result over the limit, Mailoo sorts the full
+result without retaining that index.
 
 Each request repeats SEARCH and fetches the displayed rows, including flags.
 A matching UID list and attachment filter reuse the previous order. A different
@@ -129,9 +131,9 @@ In `src/services/imap.service.ts`, `findTextMimeLeaves()` selects the message's 
 
 **Impact**: High | **Effort**: Medium
 
-**Current behavior**: `get_thread` applies `applyBodyFormatWithDefaultCap` (defaulting to `format="text"`, quote/signature stripping, and the 20,000-character per-message cap) and caps threads at 50 messages (`MAX_THREAD_MESSAGES = 50`).
+**Current behavior**: `get_thread` applies `applyBodyFormatWithDefaultCap` (defaulting to `format="text"`, which keeps quotes and signatures, with the 20,000-character per-message cap) and caps threads at 50 messages (`MAX_THREAD_MESSAGES = 50`) and 100 Message-IDs looked up (`MAX_THREAD_IDS`). `newestFirst=true` returns the newest message in full and older ones as header-only summaries.
 
-**Remaining target**: Add a snippet-only summary mode on `get_thread` so 20-message threads can return compact 150-character snippets before expanding individual messages with `get_email`.
+**Remaining target**: Add 150-character snippets to those summaries, so a 20-message thread can be read before expanding individual messages with `get_email`.
 
 ---
 
@@ -175,13 +177,11 @@ class ImapConnectionPool {
 
 **Why**: Prevents thundering herd on temporary network issues. Avoids IMAP server ban from rapid reconnect attempts.
 
-#### P3.3 — NOOP Keepalive for Idle Connections
+#### P3.3 — NOOP Keepalive for Idle Connections ✅ Handled by ImapFlow
 
 **Impact**: Low-Medium | **Effort**: Low
 
-**Current behavior**: `WatcherService` configures `maxIdleTime` (`idle_timeout = 1740` seconds by default) on IDLE connections. On-demand tool connections in `ConnectionManager` have no periodic NOOP timer and reconnect lazily if closed by the server.
-
-**Target behavior**: Optional periodic NOOP every 5 minutes on active tool connections during interactive sessions.
+**Current behavior**: `WatcherService` configures `maxIdleTime` (`idle_timeout = 1740` seconds by default) on IDLE connections. A tool connection in `ConnectionManager` with an open mailbox enters IDLE after 15 seconds without a command, and ImapFlow sends a NOOP after 5 minutes of silence. A connection that never opened a mailbox gets neither and reconnects on the next call.
 
 ---
 
@@ -193,7 +193,7 @@ class ImapConnectionPool {
 
 #### P4.2 — CONDSTORE/QRESYNC Change Detection
 
-**Current**: ImapFlow auto-negotiates these extensions, and `WatcherService` tracks `lastSeenUid` per folder. **Target**: Track `highestModSeq` per mailbox to re-fetch only messages with `MODSEQ > lastSeen`.
+**Current**: ImapFlow negotiates CONDSTORE automatically. QRESYNC needs `qresync: true`, which Mailoo does not set. `WatcherService` tracks `lastSeenUid` per folder. **Target**: Track `highestModSeq` per mailbox to re-fetch only messages with `MODSEQ > lastSeen`.
 
 #### P4.3 — Contact Cache
 
@@ -211,7 +211,9 @@ class ImapConnectionPool {
 
 ## Performance Budget (Target Latencies)
 
-| Operation | Current (est.) | Target | Target (cached) |
+Nothing in this repository measures these numbers. All of them, and the other latency figures on this page, are estimates.
+
+| Operation | Current (est.) | Target (est.) | Target, cached (est.) |
 |-----------|---------------|--------|-----------------|
 | `list_emails` (page of 20) | ~800ms | < 500ms | < 50ms |
 | `get_email` | ~1.5s | < 1s | < 500ms (envelope cached) |
@@ -231,7 +233,7 @@ class ImapConnectionPool {
 | Download full message source for body | Transfers attachments+HTML when only text needed | Selective MIME part fetch via BODYSTRUCTURE |
 | Return entire thread as full bodies | Blows AI context window (40K+ tokens) | Structured snippets, load on demand |
 | No SMTP connection pooling | TLS+AUTH overhead on every send | `pool: true` in Nodemailer |
-| Fresh FETCH for every listing | 200-500ms per request for same data | In-memory ENVELOPE cache per UID |
+| Repeated date FETCH for the same matches | Repeated network traffic when paging through a large folder | [Cache dates and attachment presence](#paging-and-metadata), refresh flags |
 | No connection timeout/backoff | Hangs on unresponsive server; thundering herd | Exponential backoff with jitter |
 | Return quoted reply chains in body | 10x token waste on duplicate content | Strip quotes, flag `hasQuotedReply` |
 | Cache email bodies in memory | Memory explosion on large mailboxes | Cache only ENVELOPE + BODYSTRUCTURE |
@@ -246,10 +248,9 @@ class ImapConnectionPool {
 |---------|-----|-------|
 | ENVELOPE/BODYSTRUCTURE fetch | `fetch(range, { envelope: true, bodyStructure: true })` | Pre-parsed, compact |
 | BODY.PEEK (no side effects) | Automatic with `bodyParts` | Never marks as Seen |
-| Command pipelining | Automatic | Reduces round-trips |
 | Server-side IMAP SEARCH | `client.search(criteria)` | Full RFC 3501 SEARCH |
 | Async streaming | `for await (let msg of client.fetch(...))` | Low memory for large sets |
-| CONDSTORE/QRESYNC | Auto-negotiated | Efficient change tracking |
+| CONDSTORE | Auto-negotiated | Change tracking; QRESYNC needs `qresync: true`, which Mailoo does not set |
 | COMPRESS=DEFLATE | Auto-negotiated | Bandwidth reduction |
 | Mailbox locking | `client.getMailboxLock()` | Concurrency safety |
 | Gmail extensions | Auto-detected | Labels, Gmail SEARCH |
@@ -265,12 +266,12 @@ class ImapConnectionPool {
 | OAuth2 _(experimental)_ | Built-in | Token refresh supported |
 | Timeouts | `connectionTimeout`, `socketTimeout` | Prevents hanging |
 
-### What We Build On Top
+### What We Build or Plan On Top
 
 | Component | Purpose |
 |-----------|---------|
-| Connection pool manager | Multi-instance ImapFlow pool per account |
-| ENVELOPE/BODYSTRUCTURE cache | In-memory, UID-keyed, UIDVALIDITY-invalidated |
+| Connection pool manager (planned) | Multi-instance ImapFlow pool per account |
+| Listing index | Dates and attachment presence by UID for the most recent folder on a connection |
 | Response shaper | Truncation, signature strip, structured summaries |
 | Smart MIME fetcher | Walk BODYSTRUCTURE tree, fetch text/plain only |
 | Reconnect handler | Exponential backoff with jitter |

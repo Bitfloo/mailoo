@@ -182,6 +182,12 @@ export function structuredToolResult(
   };
 }
 
+/** Appended to a send that reached only some recipients, so nobody reads it as delivered to all. */
+export function refusedNote(rejected: string[] | undefined): string {
+  if (!rejected?.length) return '';
+  return `\n⚠️ The server refused: ${rejected.join(', ')}. The other recipients got this email, so send it again only to the refused ones.`;
+}
+
 /**
  * A list can be partial when imapflow discards SEARCH entries or FETCH omits
  * requested messages. At the SEARCH cap imapflow keeps the lowest UIDs, so

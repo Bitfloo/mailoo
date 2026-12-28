@@ -599,6 +599,20 @@ describe('mailoo account edit', () => {
       });
     });
 
+    // An account moved off a local bridge kept verify_ssl = false against the new remote host.
+    it('should turn certificate checks back on when the detected provider has them on', async () => {
+      await fs.writeFile(sandbox.configFile, CONFIG_WITH_UNPROMPTED, { mode: 0o600 });
+      wizard.overrides.set('Use detected settings?', true);
+
+      await (await sandbox.entryPoint('account edit', 'personal', EXAMPLE_PROVIDER))();
+
+      const [saved] = (await savedAccounts()) as Record<'imap' | 'smtp', { verify_ssl: boolean }>[];
+      expect({ imap: saved?.imap.verify_ssl, smtp: saved?.smtp.verify_ssl }).toEqual({
+        imap: true,
+        smtp: true,
+      });
+    });
+
     it('should offer the current server settings when the detected ones are declined', async () => {
       wizard.overrides.set('Use detected settings?', false);
 

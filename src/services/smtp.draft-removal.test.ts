@@ -32,6 +32,8 @@ describe('SmtpService', () => {
     function draftInDrafts() {
       return {
         mailbox: 'Drafts',
+        uidValidity: '123',
+        files: [],
         email: {
           id: '42',
           subject: 'Contract follow-up',
@@ -89,7 +91,9 @@ describe('SmtpService', () => {
 
       await service.sendDraft('test', 42);
 
-      expect(vi.mocked(imap.deleteDraft).mock.calls).toEqual([['test', 42, '[Gmail]/Drafts']]);
+      expect(vi.mocked(imap.deleteDraft).mock.calls).toEqual([
+        ['test', 42, '[Gmail]/Drafts', '123'],
+      ]);
     });
 
     it('should report the draft as removed when the delete succeeds', async () => {

@@ -73,6 +73,7 @@ async function runBulk(imap: ImapService, args: BulkArgs) {
       account,
       { mailbox, action, ids: total, succeeded, failed, destination },
       failed ? 'error' : 'ok',
+      result.errors?.join('; '),
     );
     return {
       ...(failed ? { isError: true } : {}),

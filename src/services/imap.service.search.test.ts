@@ -28,6 +28,8 @@ function listedMessage(uid: number, date?: string, fields: object = {}) {
 interface ListOptions {
   page?: number;
   pageSize?: number;
+  since?: string;
+  before?: string;
   hasAttachment?: boolean;
 }
 
@@ -113,6 +115,31 @@ describe('ImapService', () => {
       expect(result.items[0].subject).toBe('new');
       expect(result.items[0].id).toBe('1');
     });
+  });
+
+  describe('a since or before that is no date', () => {
+    it.each(
+      listers.flatMap(([name, list]) =>
+        (['since', 'before'] as const).flatMap((filter) =>
+          ['31.12.2020', 'last week', '2026-13-01', 'today-7'].map(
+            (value) => [name, filter, value, list] as const,
+          ),
+        ),
+      ),
+    )(
+      'should be refused by %s, not left out of the search: %s "%s"',
+      async (...[, filter, value, list]) => {
+        const { error } = await list(service, { [filter]: value }).then(
+          () => ({ error: 'listed' }),
+          (err: unknown) => ({ error: (err as Error).message }),
+        );
+
+        expect({ error, searches: client.search.mock.calls.length }).toEqual({
+          error: `${filter} must be an ISO 8601 date such as 2026-10-01, got "${value}"`,
+          searches: 0,
+        });
+      },
+    );
   });
 
   describe('listEmails date criteria', () => {
@@ -297,6 +324,11 @@ describe('ImapService', () => {
       // largerThan and smallerThan are in KiB; SEARCH LARGER and SMALLER take octets.
       [{ largerThan: 10 }, { ...anyField, larger: 10_240 }],
       [{ smallerThan: 5 }, { ...anyField, smaller: 5120 }],
+      [{ largerThan: 0.1 }, { ...anyField, larger: 102 }],
+      [{ largerThan: -1 }, { ...anyField, larger: 0 }],
+      [{ smallerThan: 1.3 }, { ...anyField, smaller: 1331 }],
+      // No message is smaller than one octet, and imapflow would leave out a zero.
+      [{ smallerThan: 0 }, { ...anyField, smaller: 1 }],
       [{ answered: true }, { ...anyField, answered: true }],
       [{ answered: false }, { ...anyField, answered: false }],
       [{ since: '2026-01-01' }, { ...anyField, since: new Date('2026-01-01') }],

@@ -96,6 +96,7 @@ function eauth(reply: string): Error {
 function draftInDrafts(): Awaited<ReturnType<ImapService['fetchDraft']>> {
   return {
     mailbox: 'Drafts',
+    files: [],
     email: {
       id: '42',
       subject: 'Hello',

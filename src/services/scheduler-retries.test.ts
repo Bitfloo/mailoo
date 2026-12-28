@@ -126,7 +126,10 @@ describe('retried and delivered sends', () => {
       const sent = JSON.parse(
         await fs.readFile(path.join(sentDir, `${id}.json`), 'utf8'),
       ) as ScheduledEmail;
-      expect(sent.attempts).toBe(3);
+      expect({ attempts: sent.attempts, lastError: sent.lastError }).toEqual({
+        attempts: 3,
+        lastError: undefined,
+      });
     });
   });
 });

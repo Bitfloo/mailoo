@@ -174,7 +174,10 @@ async function runInstall(): Promise<void> {
     await prev;
     const existing = await readJsonFile(client.configPath);
     const servers = (existing[client.serversKey] as Record<string, unknown>) ?? {};
-    servers[MCP_SERVER_KEY] = serverEntry;
+    // The user adds env by hand, read-only mode included, so only the launch command is ours to
+    // replace. An entry without a command points at a URL and cannot be merged with one.
+    const previous = servers[MCP_SERVER_KEY] as Partial<ServerEntry> | undefined;
+    servers[MCP_SERVER_KEY] = previous?.command ? { ...previous, ...serverEntry } : serverEntry;
     existing[client.serversKey] = servers;
 
     await writeJsonFile(client.configPath, existing);
@@ -283,8 +286,11 @@ async function runStatus(): Promise<void> {
       }
       if (isRegistered(cfg, client.serversKey)) {
         const servers = cfg[client.serversKey] as Record<string, unknown>;
-        const entry = servers[MCP_SERVER_KEY] as ServerEntry | undefined;
-        const cmd = entry ? `${entry.command} ${entry.args.join(' ')}` : 'unknown';
+        const entry = servers[MCP_SERVER_KEY] as Partial<ServerEntry> | undefined;
+        // An entry for a running HTTP server has a url and no command. The url can hold a secret.
+        const cmd = entry?.command
+          ? [entry.command, ...(entry.args ?? [])].join(' ')
+          : 'no launch command';
         return `  ✅ ${client.name} — registered (${cmd})\n     ${client.configPath}`;
       }
 

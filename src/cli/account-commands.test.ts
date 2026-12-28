@@ -12,6 +12,7 @@ import {
 } from '../test-support/account-config-fixtures.js';
 import type { Answer } from '../test-support/cli-wizard.js';
 import { useAccountSandbox } from '../test-support/cli-wizard.js';
+import { PROVIDERS } from './providers.js';
 
 const { wizard, probes } = await vi.hoisted(async () => {
   const { newWizardState, newProbes } = await import('../test-support/cli-wizard.js');
@@ -146,7 +147,7 @@ describe('mailoo account and setup', () => {
     await run();
 
     const saved = parseTOML(await fs.readFile(sandbox.configFile, 'utf-8'));
-    // Certificate checks stay on in every account the wizard writes.
+    // Certificate checks stay on unless an accepted preset turns them off.
     expect(saved).toEqual({
       settings: SettingsSchema.parse({}),
       accounts: [
@@ -173,6 +174,33 @@ describe('mailoo account and setup', () => {
           },
         },
       ],
+    });
+  });
+
+  describe('with the ProtonMail Bridge preset detected', () => {
+    // The shipped preset under a reserved domain, so no test address names a real provider.
+    const bridge = PROVIDERS.find(({ name }) => name === 'ProtonMail Bridge');
+
+    async function savedCertificateChecks(accepted: boolean): Promise<unknown> {
+      if (!bridge) throw new Error('providers.ts has no ProtonMail Bridge preset');
+      wizard.overrides.set('Email address', 'user@example.test');
+      wizard.overrides.set('Use detected settings?', accepted);
+      const preset = { ...bridge, domains: ['example.test'] };
+      await (await sandbox.entryPoint('account add', undefined, preset))();
+      const saved = parseTOML(await fs.readFile(sandbox.configFile, 'utf-8')) as {
+        accounts: Record<'imap' | 'smtp', { verify_ssl: boolean }>[];
+      };
+      const [{ imap, smtp }] = saved.accounts;
+      return { imap: imap.verify_ssl, smtp: smtp.verify_ssl };
+    }
+
+    // The wizard wrote verify_ssl = true whatever the preset said.
+    it('should save verify_ssl = false for both servers when the preset is accepted', async () => {
+      expect(await savedCertificateChecks(true)).toEqual({ imap: false, smtp: false });
+    });
+
+    it('should save verify_ssl = true for both servers when the preset is declined', async () => {
+      expect(await savedCertificateChecks(false)).toEqual({ imap: true, smtp: true });
     });
   });
 

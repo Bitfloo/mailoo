@@ -12,6 +12,7 @@
 import type { Stats } from 'node:fs';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { PRIVATE_FILE_MODE } from './atomic-write.js';
 
 export const PRIVATE_DIR_MODE = 0o700;
@@ -105,6 +106,12 @@ export async function tightenPrivateFile(file: string): Promise<void> {
   } finally {
     await handle.close();
   }
+}
+
+/** Sets the regular files directly in a directory to owner-only: an earlier version left them readable. */
+export async function tightenFilesIn(dir: string): Promise<void> {
+  const names = await fs.readdir(dir);
+  await Promise.all(names.map(async (name) => tightenPrivateFile(path.join(dir, name))));
 }
 
 /**

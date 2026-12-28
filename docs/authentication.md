@@ -138,7 +138,6 @@ client_secret = "replace-with-your-client-secret"
 refresh_token = "replace-with-your-refresh-token"
 auth_url = "https://login.microsoftonline.com/TENANT_ID/oauth2/v2.0/authorize"
 token_url = "https://login.microsoftonline.com/TENANT_ID/oauth2/v2.0/token"
-scopes = ["https://outlook.office.com/IMAP.AccessAsUser.All", "https://outlook.office.com/SMTP.Send", "offline_access"]
 ```
 
 Keep `custom` accounts entirely in TOML; the single-account environment overlay does not supply custom endpoints. Custom authorization/token URLs require HTTPS, except that HTTP is accepted for loopback hosts (`localhost`, a full `127.0.0.0/8` address, or `::1`). Never point a token URL at an untrusted endpoint: it receives the client secret and refresh token.

@@ -15,8 +15,12 @@ const FLOORS: Record<string, string> = {
   'smol-toml': '1.9.0',
   '@modelcontextprotocol/sdk': '1.31.0',
   'proxy-addr': '2.0.8',
-  hono: '4.12.25',
-  '@hono/node-server': '1.19.10',
+  // GHSA-h7mg-cq63-vhpq (skipped middleware) and GHSA-fchq-xxfc-3c5m (unchecked Host header).
+  hono: '4.13.26',
+  // GHSA-jpvv-r467-5p4w: a backslash in the request path was read as a separator.
+  '@hono/node-server': '2.1.6',
+  // GHSA-ghv9-86vm-4v8m and GHSA-w3gc-668g-rf8f: command injection on Windows.
+  'cross-spawn': '7.1.1',
   'express-rate-limit': '8.2.2',
   'path-to-regexp': '8.4.0',
   'fast-uri': '3.1.9',

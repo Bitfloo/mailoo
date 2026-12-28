@@ -13,6 +13,7 @@ import {
   accountParam,
   draftIdInputFields,
   dryRunParam,
+  refusedNote,
   resolveDraftId,
   structuredToolResult,
 } from './schema-helpers.js';
@@ -76,7 +77,7 @@ export default function registerDraftTools(
           attachments,
         });
 
-        await audit.log('save_draft', accountInput, { to, subject }, 'ok');
+        await audit.log('save_draft', accountInput, { to, cc, bcc, subject }, 'ok');
 
         return {
           content: [
@@ -88,7 +89,7 @@ export default function registerDraftTools(
         };
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        await audit.log('save_draft', accountInput, { to, subject }, 'error', errMsg);
+        await audit.log('save_draft', accountInput, { to, cc, bcc, subject }, 'error', errMsg);
         return {
           isError: true,
           content: [
@@ -145,7 +146,12 @@ export default function registerDraftTools(
         }
         const result = await smtpService.sendDraft(accountInput, resolvedId, mailbox);
 
-        await audit.log('send_draft', accountInput, { id: resolvedId, mailbox }, 'ok');
+        await audit.log(
+          'send_draft',
+          accountInput,
+          { id: resolvedId, mailbox, rejected: result.rejected },
+          'ok',
+        );
 
         return {
           content: [
@@ -155,7 +161,7 @@ export default function registerDraftTools(
                 result.draftDeleted === false
                   ? 'Removing the draft failed, so it is still in Drafts: delete it instead of sending it again.'
                   : 'Draft removed from folder.'
-              }`,
+              }${refusedNote(result.rejected)}`,
             },
           ],
         };

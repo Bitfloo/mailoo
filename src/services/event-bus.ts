@@ -21,12 +21,6 @@ export interface NewEmailEvent {
   emails: EmailMeta[];
 }
 
-export interface ExpungeEvent {
-  account: string;
-  mailbox: string;
-  count: number;
-}
-
 // ---------------------------------------------------------------------------
 // Event map
 // ---------------------------------------------------------------------------
@@ -34,7 +28,6 @@ export interface ExpungeEvent {
 interface EmailEventMap {
   'email:new': [NewEmailEvent];
   'hooks:drain': [];
-  'email:expunge': [ExpungeEvent];
 }
 
 // ---------------------------------------------------------------------------

@@ -16,6 +16,7 @@ import { z } from 'zod';
 import audit from '../safety/audit.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import type CalendarService from '../services/calendar.service.js';
+import { isCancellation, isInvitation } from '../services/calendar.service.js';
 import type ImapService from '../services/imap.service.js';
 import {
   LIST_EVENTS_DAYS_AHEAD,
@@ -226,12 +227,13 @@ function registerCalendarGroup(
           let eventOrganizer: string | undefined;
           let eventAttendees: string[] = [];
           let icsUid: string | undefined;
+          let cancelled = false;
 
           const icsContents = await imapService.getCalendarParts(account, mailbox, emailId);
           if (icsContents.length > 0) {
             const events = calendarService.extractFromParts(icsContents);
             if (events.length > 0) {
-              const ev = events[0];
+              const ev = events.find(isInvitation) ?? events[0];
               // An invitation without DTSTART has an empty start: keep the mail date.
               if (ev.start !== '') {
                 eventStart = new Date(ev.start);
@@ -239,6 +241,7 @@ function registerCalendarGroup(
               }
               eventLocation = ev.location;
               icsUid = ev.uid;
+              cancelled = isCancellation(ev);
               if (ev.organizer) {
                 eventOrganizer = ev.organizer.name
                   ? `${ev.organizer.name} <${ev.organizer.address}>`
@@ -265,7 +268,7 @@ function registerCalendarGroup(
           }[] = [];
 
           if (saveAttachments && email.attachments.length > 0) {
-            const destDir = await prepareCalendarAttachmentDir(account, emailId);
+            const destDir = await prepareCalendarAttachmentDir(account, emailId, mailbox);
             savedAttachments = await imapService.saveEmailAttachments(
               account,
               emailId,
@@ -339,8 +342,16 @@ function registerCalendarGroup(
             status: result.status,
             message: result.message,
           };
+          if (cancelled) {
+            details.note =
+              'The invitation in this email is a cancellation: the organizer called this meeting off.';
+          }
           if (result.status === 'duplicate') {
-            details.duplicate = result.duplicate;
+            details.duplicate = result.duplicate && {
+              ...result.duplicate,
+              // An accepted invitation keeps the UID its sender chose.
+              eventId: delimitUntrusted(result.duplicate.eventId),
+            };
             details.hint = 'Event already exists. Update the existing event.';
           }
           if (result.status === 'added') {
@@ -568,7 +579,7 @@ function registerCalendarGroup(
             };
           }
 
-          const lines = [`\uD83D\uDCC5 Found ${events.length} event(s):`, ''];
+          const lines: string[] = [];
           events.forEach((ev, i) => {
             const loc = ev.location ? ` \uD83D\uDCCD ${ev.location}` : '';
             lines.push(
@@ -579,8 +590,11 @@ function registerCalendarGroup(
               '',
             );
           });
+          // Titles, locations and ids come from mail: Mailoo adds events under the mail's subject,
+          // and an accepted invitation carries what its sender wrote.
+          const text = `\uD83D\uDCC5 Found ${events.length} event(s):\n\n${delimitUntrusted(lines.join('\n'))}`;
 
-          return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
+          return { content: [{ type: 'text' as const, text }] };
         } catch (err) {
           return {
             isError: true,
@@ -658,7 +672,7 @@ function registerCalendarGroup(
             };
           }
 
-          const lines = [`\uD83D\uDD14 Found ${reminders.length} reminder(s):`, ''];
+          const lines: string[] = [];
           reminders.forEach((r, i) => {
             const status = r.completed ? '\u2705' : '\u2B1C';
             const due = r.dueDate ? ` \uD83D\uDD50 ${r.dueDate}` : '';
@@ -670,8 +684,10 @@ function registerCalendarGroup(
               '',
             );
           });
+          // Mailoo adds reminders under the mail's subject.
+          const text = `\uD83D\uDD14 Found ${reminders.length} reminder(s):\n\n${delimitUntrusted(lines.join('\n'))}`;
 
-          return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
+          return { content: [{ type: 'text' as const, text }] };
         } catch (err) {
           return {
             isError: true,
@@ -838,30 +854,28 @@ function registerCalendarGroup(
           // Check for ICS event
           const icsContents = await imapService.getCalendarParts(account, mailbox, emailId);
           let detectedEvent: Record<string, unknown> | null = null;
-          if (icsContents.length > 0) {
-            const events = calendarService.extractFromParts(icsContents);
-            if (events.length > 0) {
-              const ev = events[0];
-              detectedEvent = {
-                source: 'ics_attachment',
-                confidence: 'high',
-                title: delimitUntrusted(ev.summary),
-                start: ev.start,
-                end: ev.end,
-                location: ev.location === undefined ? undefined : delimitUntrusted(ev.location),
-                uid: ev.uid,
-                organizer:
-                  ev.organizer?.address === undefined
-                    ? undefined
-                    : delimitUntrusted(ev.organizer.address),
-                attendees: ev.attendees.map((a) => delimitUntrusted(a.address)),
-              };
-            }
+          const events = calendarService.extractFromParts(icsContents);
+          const ev = events.find(isInvitation);
+          if (ev) {
+            detectedEvent = {
+              source: 'ics_attachment',
+              confidence: 'high',
+              title: delimitUntrusted(ev.summary),
+              start: ev.start,
+              end: ev.end,
+              location: ev.location === undefined ? undefined : delimitUntrusted(ev.location),
+              uid: delimitUntrusted(ev.uid),
+              organizer:
+                ev.organizer?.address === undefined
+                  ? undefined
+                  : delimitUntrusted(ev.organizer.address),
+              attendees: ev.attendees.map((a) => delimitUntrusted(a.address)),
+            };
           }
 
-          // Meeting URL detection
-          const meetingUrl = extractMeetingUrl(combined);
-          if (!detectedEvent && meetingUrl) {
+          // A cancellation or a reply often quotes the original meeting URL.
+          const meetingUrl = events.length === 0 ? extractMeetingUrl(combined) : undefined;
+          if (meetingUrl) {
             detectedEvent = {
               source: 'meeting_url',
               confidence: 'medium',
@@ -890,12 +904,15 @@ function registerCalendarGroup(
             : null;
 
           // Check if already processed by hooks
-          const { isCalendarProcessed, listCalendarProcessed } = await import(
-            '../utils/calendar-state.js'
+          const { calendarProcessedEntry } = await import('../utils/calendar-state.js');
+          // Hooks store the configured account name; this argument may be empty or an address.
+          const processedEntry = await calendarProcessedEntry(
+            imapService.resolveAccountName(account),
+            emailId,
+            mailbox,
+            { messageId: email.messageId },
           );
-          const alreadyProcessed = await isCalendarProcessed(account, emailId);
-          const processedList = alreadyProcessed ? await listCalendarProcessed() : [];
-          const processedEntry = processedList.find(({ key }) => key.includes(emailId));
+          const alreadyProcessed = processedEntry !== undefined;
 
           let recommendation: string;
           if (detectedEvent && detectedReminder) {
@@ -916,7 +933,17 @@ function registerCalendarGroup(
             attachmentCount: email.attachments.length,
             recommendation,
             alreadyAutoProcessed: alreadyProcessed,
-            autoProcessedEntry: processedEntry?.entry ?? null,
+            autoProcessedEntry: processedEntry
+              ? {
+                  action: processedEntry.action,
+                  processedAt: processedEntry.processedAt,
+                  // The title is the subject of the mail.
+                  title:
+                    processedEntry.title === undefined
+                      ? undefined
+                      : delimitUntrusted(processedEntry.title),
+                }
+              : null,
             detectedEvent,
             detectedReminder,
             conferenceDetails: conference
@@ -940,15 +967,15 @@ function registerCalendarGroup(
                 }
               : null,
             availableActions: {
-              add_to_calendar: detectedEvent !== null || meetingUrl !== undefined,
+              add_to_calendar: detectedEvent !== null,
               create_reminder: detectedReminder !== null,
             },
             instructions: [
               detectedEvent
-                ? `Call add_to_calendar(account="${account}", email_id="${emailId}") to add the event.`
+                ? 'Call add_to_calendar with the same account, mailbox and email ID to add the event.'
                 : null,
               detectedReminder
-                ? `Call create_reminder(account="${account}", email_id="${emailId}") to add the reminder.`
+                ? 'Call create_reminder with the same account, mailbox and email ID to add the reminder.'
                 : null,
               alreadyProcessed
                 ? '\u26A0\uFE0F This email was already auto-processed once by the hook system. You are explicitly choosing to process it again.'

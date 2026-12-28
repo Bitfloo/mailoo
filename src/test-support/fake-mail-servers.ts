@@ -7,6 +7,8 @@ import net from 'node:net';
 export interface FakeSmtp {
   port: number;
   auths: string[];
+  /** Every address given in a RCPT command, refused ones included. */
+  recipients: string[];
   openSockets: () => number;
   close: () => Promise<void>;
 }
@@ -39,9 +41,13 @@ async function closeLocal(server: net.Server): Promise<void> {
   });
 }
 
-/** Speaks as much ESMTP as nodemailer needs and records each AUTH line, decoded. */
-export async function startFakeSmtp(): Promise<FakeSmtp> {
+/**
+ * Speaks as much ESMTP as nodemailer needs and records each AUTH line, decoded, and each recipient
+ * it was given. It answers 550 to the addresses in `refuse`.
+ */
+export async function startFakeSmtp(refuse: string[] = []): Promise<FakeSmtp> {
   const auths: string[] = [];
+  const recipients: string[] = [];
   const open = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     open.add(socket);
@@ -69,6 +75,12 @@ export async function startFakeSmtp(): Promise<FakeSmtp> {
           auths.push(`${mechanism} ${Buffer.from(initial, 'base64').toString('utf8')}`);
           reply('235 2.7.0 accepted');
           break;
+        case 'RCPT': {
+          const address = line.slice(line.indexOf('<') + 1, line.indexOf('>'));
+          recipients.push(address);
+          reply(refuse.includes(address) ? '550 5.1.1 no such user' : '250 2.1.5 OK');
+          break;
+        }
         case 'DATA':
           inData = true;
           reply('354 end with a dot');
@@ -93,6 +105,7 @@ export async function startFakeSmtp(): Promise<FakeSmtp> {
   return {
     port,
     auths,
+    recipients,
     openSockets: () => open.size,
     close: async () => {
       open.forEach((socket) => {

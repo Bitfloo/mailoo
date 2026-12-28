@@ -8,6 +8,7 @@
  */
 
 import { delimitUntrusted } from '../safety/untrusted-content.js';
+import parseLocalDate from '../utils/local-date.js';
 import {
   CONFIRM_DIALOG_WAIT_S,
   classifyOsascriptFailure,
@@ -190,7 +191,9 @@ function buildReminderAppleScript(input: ReminderInput, confirm: boolean): strin
   if (dueDate) {
     lines.push(
       '  try',
-      ...dateToAppleScriptLines('dueD', new Date(dueDate)).map((line) => `    ${line}`),
+      ...dateToAppleScriptLines('dueD', parseLocalDate(dueDate, 'due')).map(
+        (line) => `    ${line}`,
+      ),
       '    set due date of newReminder to dueD',
       '  end try',
     );

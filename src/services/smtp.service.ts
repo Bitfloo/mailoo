@@ -11,7 +11,7 @@ import type { IConnectionManager } from '../connections/types.js';
 import { mcpLog } from '../logging.js';
 import RateLimitError from '../safety/rate-limit-error.js';
 import type RateLimiter from '../safety/rate-limiter.js';
-import type { OutgoingAttachment, SendResult } from '../types/index.js';
+import type { EmailAddress, OutgoingAttachment, SendResult } from '../types/index.js';
 import compileRfc822 from '../utils/mail-compose.js';
 import type ImapService from './imap.service.js';
 import {
@@ -149,21 +149,22 @@ export default class SmtpService {
       options.mailbox,
     );
 
-    // Build recipient list
-    const to = [original.from.address];
+    const to = (original.replyTo ?? [original.from]).map((addr) => addr.address);
     const cc: string[] = [];
 
     if (options.replyAll) {
-      original.to
-        .filter((addr) => addr.address !== account.email)
-        .forEach((addr) => {
-          to.push(addr.address);
+      const taken = new Set([account.email, ...to].map((address) => address.toLowerCase()));
+      const notTaken = (addresses: EmailAddress[] = []) => {
+        const fresh: string[] = [];
+        addresses.forEach(({ address }) => {
+          const key = address.toLowerCase();
+          if (!taken.has(key)) fresh.push(address);
+          taken.add(key);
         });
-      (original.cc ?? [])
-        .filter((addr) => addr.address !== account.email)
-        .forEach((addr) => {
-          cc.push(addr.address);
-        });
+        return fresh;
+      };
+      to.push(...notTaken(original.to));
+      cc.push(...notTaken(original.cc));
     }
 
     const references = [...(original.references ?? []), original.messageId].filter(Boolean);
@@ -172,7 +173,7 @@ export default class SmtpService {
       ? original.subject
       : `Re: ${original.subject}`;
 
-    return this.sendAndAppend(resolvedAccount, {
+    const result = await this.sendAndAppend(resolvedAccount, {
       from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
       to: to.join(', '),
       cc: cc.length > 0 ? cc.join(', ') : undefined,
@@ -182,6 +183,7 @@ export default class SmtpService {
       messageId: options.messageId,
       ...(options.html ? { html: options.body } : { text: options.body }),
     });
+    return { ...result, recipients: [...to, ...cc] };
   }
 
   // -------------------------------------------------------------------------
@@ -208,6 +210,7 @@ export default class SmtpService {
       resolvedAccount,
       options.emailId,
       options.mailbox,
+      { wholeText: true },
     );
     const fromDisplay = original.from.name
       ? `${original.from.name} <${original.from.address}>`
@@ -263,47 +266,39 @@ export default class SmtpService {
     const { name: resolvedAccount, account } = this.resolveAccount(accountName);
     this.checkRateLimit(resolvedAccount);
 
-    const { email: draft, mailbox: draftsPath } = await this.imapService.fetchDraft(
+    const {
+      email: draft,
+      mailbox: draftsPath,
+      uidValidity,
+      files,
+    } = await this.imapService.fetchDraft(
       resolvedAccount,
       draftId,
       mailbox,
+      MAX_OUTGOING_ATTACHMENT_BYTES,
     );
 
     const to = draft.to.map((a) => a.address).join(', ');
     const cc = draft.cc?.map((a) => a.address).join(', ');
-
-    const attachments = await Promise.all(
-      draft.attachments.map(async (meta) => {
-        const downloaded = await this.imapService.downloadAttachment(
-          resolvedAccount,
-          String(draftId),
-          draftsPath,
-          meta.filename,
-          MAX_OUTGOING_ATTACHMENT_BYTES,
-        );
-        return {
-          filename: downloaded.filename,
-          content: Buffer.from(downloaded.contentBase64, 'base64'),
-          contentType: downloaded.mimeType,
-        };
-      }),
-    );
+    const bcc = draft.bcc?.map((a) => a.address).join(', ');
 
     const result = await this.sendAndAppend(resolvedAccount, {
       from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
       to,
       cc,
+      bcc,
       subject: draft.subject,
       inReplyTo: draft.inReplyTo,
       references: draft.references?.join(' '),
-      attachments,
+      attachments: files,
       ...(draft.bodyHtml ? { html: draft.bodyHtml } : { text: draft.bodyText ?? '' }),
     });
 
     // The mail is already delivered: a failed delete must not read as a failed send,
     // or the caller sends it again.
     try {
-      await this.imapService.deleteDraft(resolvedAccount, draftId, draftsPath);
+      if (!uidValidity) throw new Error('Cannot verify the original draft folder identity.');
+      await this.imapService.deleteDraft(resolvedAccount, draftId, draftsPath, uidValidity);
       return { ...result, draftDeleted: true };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -339,7 +334,7 @@ export default class SmtpService {
       disableFileAccess: true,
       disableUrlAccess: true,
     };
-    let result: { messageId?: string };
+    let result: { messageId?: string; rejected?: string[] };
     try {
       const transport = await this.connections.getSmtpTransport(accountName);
       result = await transport.sendMail(safeMail);
@@ -358,7 +353,10 @@ export default class SmtpService {
       await mcpLog('warning', 'smtp', `Failed to append Sent copy: ${reason}`);
     }
 
-    return { messageId, status: 'sent', savedToSent };
+    // nodemailer fails a send only when every recipient is refused. Throwing here for some of them
+    // would invite a retry, which mails the others twice.
+    const rejected = result.rejected?.length ? { rejected: result.rejected } : {};
+    return { messageId, status: 'sent', savedToSent, ...rejected };
   }
 
   private async appendSentCopy(accountName: string, mail: SendMailOptions): Promise<void> {
