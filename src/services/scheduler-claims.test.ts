@@ -135,11 +135,11 @@ describe('overlapping queue checks', () => {
     );
   });
 
-  it('retries a claim older than the stale lock window and sends it once', async () => {
+  it('reclaims a pending entry older than the stale lock window and sends it once', async () => {
     const queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-stale-'));
     const id = queueId(1);
     try {
-      await writeDue(queueDir, id, 'sending');
+      await writeDue(queueDir, id, 'pending');
       const lockPath = path.join(queueDir, `${id}${SCHEDULE_CLAIM_SUFFIX}`);
       await fs.writeFile(lockPath, 'abandoned', { flag: 'wx' });
       const abandonedAt = new Date(Date.now() - STALE_LOCK_MS - 1000);
@@ -185,7 +185,7 @@ describe('overlapping queue checks', () => {
     const id = queueId(6);
     const lockPath = path.join(queueDir, `${id}${SCHEDULE_CLAIM_SUFFIX}`);
     try {
-      await writeDue(queueDir, id, 'sending');
+      await writeDue(queueDir, id, 'pending');
       await fs.writeFile(lockPath, 'held', { flag: 'wx' });
       const claimedAt = new Date(Date.now() - ageMs);
       await fs.utimes(lockPath, claimedAt, claimedAt);

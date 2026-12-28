@@ -104,8 +104,8 @@ describe('retried and delivered sends', () => {
     });
   });
 
-  // At least once, not exactly once: with neither the sent record nor the move, the record still says sending.
-  it('should send again on the next check when neither the sent record nor the move into sent/ succeeded', async () => {
+  // Without either durable update a new worker cannot distinguish a completed send from an interrupted one.
+  it('should hold an uncertain delivery for review after both durable updates fail', async () => {
     await withDueQueue(async ({ queueDir, sentDir }) => {
       const { service, smtp } = createService(queueDir);
       await withNextMoveFailing(sentDir, async () => {
@@ -116,8 +116,18 @@ describe('retried and delivered sends', () => {
           },
         );
       });
+      const next = await service.checkAndSend();
+      const [held] = await service.list({ status: 'failed' });
       await service.checkAndSend();
-      expect(smtp.sendEmail.mock.calls).toHaveLength(2);
+      expect({
+        sends: smtp.sendEmail.mock.calls.length,
+        failed: next.failed,
+        reason: held?.lastError,
+      }).toEqual({
+        sends: 1,
+        failed: 1,
+        reason: expect.stringMatching(/delivery unknown/i),
+      });
     });
   });
 
@@ -207,7 +217,7 @@ describe('retried and delivered sends', () => {
     });
   });
 
-  // The sent record is the commit point, so its error is the one that explains a resend.
+  // The sent record is the commit point, so its error is the one that explains why the queue needs review.
   it('should report the sent record error when the move into sent/ fails too', async () => {
     await withDueQueue(async ({ queueDir, sentDir }) => {
       const { service } = createService(queueDir);

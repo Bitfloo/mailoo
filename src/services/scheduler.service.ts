@@ -549,7 +549,6 @@ export default class SchedulerService {
       return await this.sendIfStillDue(filePath, id, now);
     } catch (err) {
       const errorMsg = errorMessage(err);
-      await this.writeSendFailure(id, errorMsg);
       return { outcome: 'failed', error: errorMsg };
     } finally {
       if (claimToken) await releaseClaim(lockFile(this.pendingDir, id), claimToken);
@@ -566,6 +565,14 @@ export default class SchedulerService {
   private async sendIfStillDue(filePath: string, id: string, now: number): Promise<Delivery> {
     const fresh = await readScheduled(filePath);
     if (!fresh || !isDue(fresh, id, now)) return { outcome: 'skipped' };
+    // A previous worker may have died after SMTP accepted DATA. A stale claim
+    // permits inspecting that record but cannot establish that a resend is safe.
+    if (fresh.status === 'sending') {
+      const error =
+        'Delivery unknown after interruption. Check Sent and the recipient before rescheduling.';
+      await this.writeScheduledFile({ ...fresh, status: 'failed', lastError: error });
+      return { outcome: 'failed', error };
+    }
     if (fresh.attempts >= MAX_ATTEMPTS) {
       fresh.status = 'failed';
       fresh.lastError = 'Max retry attempts exceeded';
@@ -599,7 +606,11 @@ export default class SchedulerService {
           references: sending.references,
         });
       } catch (err) {
-        if (!(err instanceof RateLimitError)) throw err;
+        if (!(err instanceof RateLimitError)) {
+          const error = errorMessage(err);
+          await this.writeSendFailure(id, error);
+          return { outcome: 'failed', error };
+        }
         // Nothing reached SMTP, so this check is not an attempt. Restore the record as it was queued.
         await this.writeScheduledFile({ ...queued, lastError: err.message });
         return { outcome: 'deferred' };
