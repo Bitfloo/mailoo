@@ -1,10 +1,10 @@
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import freeLoopbackPort from '../test-support/free-loopback-port.js';
 
 import { send } from '../test-support/http-transport-harness.js';
 
@@ -23,18 +23,6 @@ host = "smtp.example.com"
 
 // Bounds a hang only: under parallel unit suites the http command did not print its listening line within 8 s.
 const HTTP_COMMAND_TEST_MS = 60_000;
-
-async function freeLoopbackPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = http.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      probe.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
 
 async function waitForText(child: ChildProcess, text: () => string, needle: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {

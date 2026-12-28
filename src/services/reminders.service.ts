@@ -8,6 +8,7 @@
  */
 
 import { delimitUntrusted } from '../safety/untrusted-content.js';
+import parseLocalDate from '../utils/local-date.js';
 import {
   CONFIRM_DIALOG_WAIT_S,
   classifyOsascriptFailure,
@@ -133,14 +134,9 @@ function buildReminderAppleScript(input: ReminderInput, confirm: boolean): strin
     if (input.listName) {
       dlgParts.push(`\uD83D\uDCCB List: ${input.listName}`);
     }
-    if (priority > 0) {
-      let pLabel = 'Low';
-      if (priority <= 2) {
-        pLabel = 'High';
-      } else if (priority <= 6) {
-        pLabel = 'Medium';
-      }
-      dlgParts.push(`\u26A0\uFE0F Priority: ${pLabel}`);
+    if (input.priority && input.priority !== 'none') {
+      const label = input.priority[0].toUpperCase() + input.priority.slice(1);
+      dlgParts.push(`\u26A0\uFE0F Priority: ${label}`);
     }
 
     lines.push(`set dialogText to "${escapeAS(dlgParts[0])}"`);
@@ -190,7 +186,9 @@ function buildReminderAppleScript(input: ReminderInput, confirm: boolean): strin
   if (dueDate) {
     lines.push(
       '  try',
-      ...dateToAppleScriptLines('dueD', new Date(dueDate)).map((line) => `    ${line}`),
+      ...dateToAppleScriptLines('dueD', parseLocalDate(dueDate, 'due')).map(
+        (line) => `    ${line}`,
+      ),
       '    set due date of newReminder to dueD',
       '  end try',
     );

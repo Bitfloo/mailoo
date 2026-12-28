@@ -28,6 +28,8 @@ function listedMessage(uid: number, date?: string, fields: object = {}) {
 interface ListOptions {
   page?: number;
   pageSize?: number;
+  since?: string;
+  before?: string;
   hasAttachment?: boolean;
 }
 
@@ -113,6 +115,41 @@ describe('ImapService', () => {
       expect(result.items[0].subject).toBe('new');
       expect(result.items[0].id).toBe('1');
     });
+  });
+
+  describe.each(listers)('%s invalid dates', (_, list) => {
+    describe.each(['since', 'before'] as const)('%s filter', (filter) => {
+      it.each([
+        '31.12.2020',
+        'last week',
+        '2026-13-01',
+        'today-7',
+        '2026-02-29',
+        '03/04/2026',
+        '2026-02-30T12:00Z',
+        '',
+      ])('should refuse "%s" before SEARCH', async (value) => {
+        const { error } = await list(service, { [filter]: value }).then(
+          () => ({ error: 'listed' }),
+          (err: unknown) => ({ error: (err as Error).message }),
+        );
+
+        expect({ error, searches: client.search.mock.calls.length }).toEqual({
+          error: `${filter} must be an ISO 8601 date such as 2026-10-01, got "${value}"`,
+          searches: 0,
+        });
+      });
+    });
+  });
+
+  it.each([
+    { largerThan: Number.MAX_VALUE },
+    { smallerThan: Number.MAX_VALUE },
+    { largerThan: 2 ** 43 },
+    { smallerThan: 2 ** 43 },
+  ])('should refuse an unrepresentable size before SEARCH for %j', async (filter) => {
+    await expect(service.searchEmails('test', 'Message', filter)).rejects.toThrow(/size/i);
+    expect(client.search.mock.calls).toEqual([]);
   });
 
   describe('listEmails date criteria', () => {
@@ -297,6 +334,17 @@ describe('ImapService', () => {
       // largerThan and smallerThan are in KiB; SEARCH LARGER and SMALLER take octets.
       [{ largerThan: 10 }, { ...anyField, larger: 10_240 }],
       [{ smallerThan: 5 }, { ...anyField, smaller: 5120 }],
+      [{ largerThan: 0.1 }, { ...anyField, larger: 102 }],
+      [{ largerThan: -1 }, { ...anyField, larger: 0 }],
+      [{ smallerThan: 1.3 }, { ...anyField, smaller: 1332 }],
+      [{ largerThan: 1.2 }, { ...anyField, larger: 1228 }],
+      [{ since: '2024-02-29T13:00:00' }, { ...anyField, since: new Date('2024-02-29T13:00:00') }],
+      [
+        { before: '2024-02-29T13:00:00+02:00' },
+        { ...anyField, before: new Date('2024-02-29T11:00:00Z') },
+      ],
+      // No message is smaller than one octet, and imapflow would leave out a zero.
+      [{ smallerThan: 0 }, { ...anyField, smaller: 1 }],
       [{ answered: true }, { ...anyField, answered: true }],
       [{ answered: false }, { ...anyField, answered: false }],
       [{ since: '2026-01-01' }, { ...anyField, since: new Date('2026-01-01') }],

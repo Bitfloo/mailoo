@@ -158,7 +158,8 @@ src/
 ├── tools/               # MCP tool definitions
 ├── resources/           # MCP resource definitions
 ├── prompts/             # MCP prompt definitions
-├── safety/              # Rate limiter + audit logging
+├── safety/              # Rate limiter, audit logging, HTTP transport, shutdown
+├── utils/               # Mail, HTML, date and file helpers
 └── types/               # TypeScript type definitions
 ```
 
@@ -169,7 +170,9 @@ src/
 3. Use `server.registerTool()` with a human-readable `title` and a Zod `inputSchema`
 4. Add tool annotations (`readOnlyHint`, `destructiveHint`, etc.) and its row in `EXPECTED_TOOL_ANNOTATIONS` (`src/tools/annotations.test.ts`)
 5. Register it in `src/tools/register.ts`: read-only tools with the other
-   reads, write tools inside `if (!readOnly)`. Add a read-only tool to the
+   reads, write tools inside `if (!readOnly)`. Put either kind inside
+   `if (includeCore)` or `if (includeFull)` when it does not belong in every
+   toolset. Add a read-only tool to the
    registered-tools list in
    [`docs/configuration.md`](docs/configuration.md#settingsread_only).
    A new file in `src/tools/` also needs a `vi.mock` line in
@@ -177,7 +180,8 @@ src/
 6. Run `pnpm test src/mcp-catalog.test.ts -u` and review the baseline diff.
    A changed name, input schema, or URI of an existing tool, resource, or
    prompt is a breaking change and needs a major version bump.
-7. Add a one-liner to the tools table in `README.md`. Parameter-level
+7. Add a one-liner to the tools table in `README.md` and update the tool
+   counts there. Parameter-level
    behaviour belongs in [`docs/tools.md`](docs/tools.md); config keys in
    [`docs/configuration.md`](docs/configuration.md).
 

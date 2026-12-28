@@ -108,3 +108,40 @@ it('should audit one partial filing when a destination disappears after LIST', a
     audit: [{ result: 'error', params: { steps: { flag: 'ok', move: 'unknown' } } }],
   });
 });
+
+it('should hold a partial filing across a new IMAP session even after the folder returns', async () => {
+  const { arrival, notice, messages, destination, entries, imap } = await prepareArrival(
+    'Arrival held across sessions',
+  );
+  await imap.deleteMailbox(notice.account, destination);
+  await arrival.handle(notice);
+  await imap.createMailbox(notice.account, destination);
+  onTestFinished(async () => imap.deleteMailbox(notice.account, destination));
+  // A user clearing the flag while investigating must not have it reapplied by a second worker.
+  await imap.setFlags(notice.account, notice.meta.id, 'INBOX', 'unflag');
+
+  const account = buildTestAccount();
+  const fresh = createTestServices(account);
+  onTestFinished(async () => fresh.connections.closeAll());
+  const restarted = await MailArrival.tryCreate({
+    config: systemOneConfig({ includeBody: true }),
+    imap: fresh.imapService,
+    accounts: [account],
+    apiKey: 'test-key',
+  });
+  const result = await restarted?.handle(notice);
+  expect({
+    result,
+    source: await messages(),
+    target: await messages(destination),
+    audit: await entries(),
+  }).toMatchObject({
+    result: { kind: 'incomplete', steps: { flag: 'held', move: 'held' } },
+    source: [{ id: notice.meta.id, flagged: false, seen: false }],
+    target: [],
+    audit: [
+      { result: 'error', params: { steps: { flag: 'ok', move: 'unknown' } } },
+      { result: 'error', params: { steps: { flag: 'held', move: 'held' } } },
+    ],
+  });
+});

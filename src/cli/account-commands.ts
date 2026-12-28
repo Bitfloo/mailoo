@@ -82,6 +82,9 @@ interface ServerSettings {
   smtpPoolEnabled: boolean;
   smtpPoolMaxConnections: number;
   smtpPoolMaxMessages: number;
+  /** Set only by an accepted preset: the wizard never asks, so its own answers leave them out. */
+  imapVerifySsl?: boolean;
+  smtpVerifySsl?: boolean;
 }
 
 function resolveSmtpSecurityDefault(defaults?: Partial<ServerSettings>): string {
@@ -303,6 +306,8 @@ async function resolveServerSettings(
         smtpPoolEnabled: defaults?.smtpPoolEnabled ?? true,
         smtpPoolMaxConnections: defaults?.smtpPoolMaxConnections ?? 1,
         smtpPoolMaxMessages: defaults?.smtpPoolMaxMessages ?? 100,
+        imapVerifySsl: provider.imap.verifySsl,
+        smtpVerifySsl: provider.smtp.verifySsl,
       };
     }
   } else {
@@ -380,7 +385,7 @@ function buildRawAccount(
       port: server.imapPort,
       tls: server.imapTls,
       starttls: !server.imapTls,
-      verify_ssl: true,
+      verify_ssl: server.imapVerifySsl ?? true,
       disable_imap4rev2: false,
     },
     smtp: {
@@ -388,7 +393,7 @@ function buildRawAccount(
       port: server.smtpPort,
       tls: server.smtpTls,
       starttls: server.smtpStarttls,
-      verify_ssl: true,
+      verify_ssl: server.smtpVerifySsl ?? true,
       pool: {
         enabled: server.smtpPoolEnabled,
         max_connections: server.smtpPoolMaxConnections,
@@ -398,10 +403,17 @@ function buildRawAccount(
   };
 }
 
-/**
- * Edit saves over the account that is already on disk. The wizard only asks for the group the
- * operator picked, so oauth2, the sent mailbox, sieve and the flags it never shows stay as stored.
- */
+// A certificate exception for a local bridge must never follow a manual host change.
+function verifyCertificate(
+  current: { host: string; verify_ssl: boolean },
+  host: string,
+  preset?: boolean,
+): boolean {
+  return preset ?? (host !== current.host || current.verify_ssl);
+}
+
+// The wizard edits only the selected group. Start from the stored account
+// to preserve OAuth credentials, the Sent mailbox and Sieve settings.
 function accountWithEdits(
   current: RawAccountConfig,
   fields: 'identity' | 'credentials' | 'servers' | 'all',
@@ -429,6 +441,7 @@ function accountWithEdits(
       port: server.imapPort,
       tls: server.imapTls,
       starttls: !server.imapTls,
+      verify_ssl: verifyCertificate(current.imap, server.imapHost, server.imapVerifySsl),
     };
     edited.smtp = {
       ...current.smtp,
@@ -436,6 +449,7 @@ function accountWithEdits(
       port: server.smtpPort,
       tls: server.smtpTls,
       starttls: server.smtpStarttls,
+      verify_ssl: verifyCertificate(current.smtp, server.smtpHost, server.smtpVerifySsl),
       pool: {
         enabled: server.smtpPoolEnabled,
         max_connections: server.smtpPoolMaxConnections,

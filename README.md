@@ -484,7 +484,7 @@ Commands:
 
 ### HTTP
 
-`http` listens on **127.0.0.1** and **::1** (port **8080** unless you pass another port). A non-loopback address or a non-loopback name in `MCP_EMAIL_HTTP_ALLOWED_HOSTS` requires `MCP_EMAIL_HTTP_TOKEN`. Details, including `0.0.0.0` / `::` and the 8 MiB body limit: [docs/configuration.md](docs/configuration.md#http-transport).
+`http` listens on **127.0.0.1** and **::1** (port **8080** unless you pass another port). A non-loopback address or a non-loopback name in `MCP_EMAIL_HTTP_ALLOWED_HOSTS` requires `MCP_EMAIL_HTTP_TOKEN`. The MCP endpoint is `/mcp`; `GET /health` answers with the running version. Details, including `0.0.0.0` / `::` and the 8 MiB body limit: [docs/configuration.md](docs/configuration.md#http-transport).
 
 ```bash
 npx -y @bitfloo/mailoo@latest http
@@ -538,7 +538,7 @@ An IMAP or SMTP block with `tls = false` and `starttls = false`, in the file or 
 
 > **Note:** OAuth2 support is experimental and requires your own provider application and initial refresh token. The account wizard does not perform browser authorization. Follow the [authentication guide](docs/authentication.md#experimental-oauth) for app registration, consent, token exchange, and connection checks.
 
-Token refresh and code exchange give up after 15 seconds, so a provider that stops answering fails the connect with `OAuth2 token refresh timed out after 15s` instead of hanging it. Callers that need a fresh token at the same time share one refresh request. The IDLE watcher logs in with the same access tokens.
+Token refresh requests give up after 15 seconds, so a provider that stops answering fails the connect with `OAuth2 token refresh timed out after 15s` instead of hanging it. Callers that need a fresh token at the same time share one refresh request. The IDLE watcher logs in with the same access tokens.
 
 ```toml
 [[accounts]]
@@ -587,6 +587,8 @@ For single-account setups (overrides config file):
 | `MCP_EMAIL_USERNAME` | *email* | Login username |
 | `MCP_EMAIL_IMAP_PORT` | `993` | IMAP port |
 | `MCP_EMAIL_IMAP_TLS` | `true` | IMAP TLS |
+| `MCP_EMAIL_IMAP_STARTTLS` | `false` | IMAP STARTTLS |
+| `MCP_EMAIL_IMAP_VERIFY_SSL` | `true` | Verify the IMAP certificate |
 | `MCP_EMAIL_SMTP_PORT` | `465` | SMTP port |
 | `MCP_EMAIL_SMTP_TLS` | `true` | SMTP TLS |
 | `MCP_EMAIL_SMTP_STARTTLS` | `false` | SMTP STARTTLS |
@@ -598,8 +600,28 @@ For single-account setups (overrides config file):
 | `MCP_EMAIL_READ_ONLY` | `false` | Disable all write tools, background watchers, and schedulers |
 | `MCP_EMAIL_TOOLSET` | `full` | Toolset profile to expose (`full`, `core`, or `minimal`) |
 | `MCP_EMAIL_DEFAULT_ACCOUNT` | — | Default account name or email when `account` is omitted |
+| `MCP_EMAIL_WATCHER_ENABLED` | `false` | Start the IMAP IDLE watcher |
+| `MCP_EMAIL_WATCHER_FOLDERS` | `INBOX` | Comma-separated folders to watch |
+| `MCP_EMAIL_WATCHER_IDLE_TIMEOUT` | `1740` | Seconds before IDLE is restarted (60 to 1740) |
+| `MCP_EMAIL_HOOK_ACCOUNTS` | all | Comma-separated account names. An empty value disables all arrival hooks. |
+| `MCP_EMAIL_HOOK_ON_NEW_EMAIL` | `notify` | `triage`, `notify` or `none` |
+| `MCP_EMAIL_HOOK_PRESET` | `priority-focus` | Triage [preset](#presets) |
+| `MCP_EMAIL_HOOK_AUTO_LABEL` | `false` | Apply the labels triage suggests |
+| `MCP_EMAIL_HOOK_AUTO_FLAG` | `false` | Flag the mail triage marks |
+| `MCP_EMAIL_HOOK_BATCH_DELAY` | `5` | Seconds to batch new mail before hooks run (1 to 60) |
+| `MCP_EMAIL_HOOK_CUSTOM_INSTRUCTIONS` | — | Text appended to the preset's prompt |
+| `MCP_EMAIL_HOOK_AUTO_CALENDAR` | `false` | Add a calendar event for mail a static rule or triage handled |
+| `MCP_EMAIL_HOOK_CALENDAR_NAME` | — | macOS calendar for those events; unset uses the first one |
+| `MCP_EMAIL_HOOK_CALENDAR_ALARM_MINUTES` | `15` | Minutes before the event to alert (0 to 1440) |
+| `MCP_EMAIL_HOOK_CALENDAR_CONFIRM` | `true` | Ask in a macOS dialog before adding the event |
+| `MCP_EMAIL_ALERT_DESKTOP` | `false` | Desktop notifications |
+| `MCP_EMAIL_ALERT_SOUND` | `false` | Sound with the notification for urgent mail |
+| `MCP_EMAIL_ALERT_URGENCY_THRESHOLD` | `high` | Lowest priority that shows a desktop notification: `urgent`, `high`, `normal` or `low` |
+| `MCP_EMAIL_ALERT_WEBHOOK_URL` | — | URL that receives alert POSTs |
 
 Without the address, both hosts, and a password or a provider, the environment describes no account: Mailoo loads the config file instead, or fails with `No configuration found.` when there is none.
+
+When Mailoo loads accounts from TOML, only `MCP_EMAIL_READ_ONLY`, `MCP_EMAIL_TOOLSET`, `MCP_EMAIL_DEFAULT_ACCOUNT` and `MCP_EMAIL_HOOK_ACCOUNTS` from this table override the file.
 
 Sent copies, IMAP4rev2, Sieve host/port, and `read_only` env vars:
 [docs/configuration.md](docs/configuration.md#extra-environment-variables).
@@ -608,23 +630,23 @@ Sent copies, IMAP4rev2, Sieve host/port, and `read_only` env vars:
 
 [Read-only mode](docs/configuration.md#settingsread_only) pauses scheduled delivery and leaves queued mail in place. To pause the daemon too, check the configuration and environment used by cron or launchd.
 
-1. **MCP auto-check** — Processes the queue on server startup, before the watcher connects, and every 60 seconds while the MCP server is running. With several `stdio` servers, only the one that runs the watcher and hooks checks. A check still running when the next one is due is skipped, and failed sends are logged to the connected MCP client at `warning`
-2. **CLI** — `npx -y @bitfloo/mailoo@latest scheduler check` for manual or cron-based processing. It sends with the same account settings as the server, including OAuth2 and `save_to_sent`, and closes its IMAP/SMTP connections before it exits
-3. **OS-level daemon** — `npx -y @bitfloo/mailoo@latest scheduler install` sets up launchd (macOS) or crontab (Linux) to run every minute, independently of the MCP server
+1. **MCP auto-check** — Mailoo checks the queue after the first client completes the MCP handshake, before the watcher connects, and every 60 seconds while the server runs. `mailoo http` keeps checking after the last client disconnects. With several `stdio` servers, only the one running the watcher and hooks checks the queue. If the previous check is still running, Mailoo skips the next one. Connected clients receive a warning for failed sends.
+2. **CLI** — Run `npx -y @bitfloo/mailoo@latest scheduler check` manually or from cron. It uses the same account settings as the server, including OAuth2 and `save_to_sent`, and closes its IMAP/SMTP connections before it exits.
+3. **OS-level daemon** — `mailoo scheduler install` sets up launchd (macOS) or crontab (Linux) to run every minute, independently of the MCP server. Install the package globally first. Installing the daemon through `npx` points it at a cached version that stops working when the cache is cleared.
 
-> **Important — the daemon must be installed for reliable delivery.**
-> Without it, scheduled emails only fire while an AI client is actively connected.
-> Your machine also needs to be running at the scheduled time; if it's asleep or
-> off, the daemon will process overdue emails on next wake/startup. A failing send
-> is attempted up to **3 times** before the email is marked `failed`.
+> **To send scheduled mail while the MCP server is stopped, install the daemon or run the CLI check.**
+> After sleep or shutdown, the next check picks up overdue mail.
+> A failing send is attempted up to **3 times**. If delivery is uncertain after an interruption,
+> check whether the message arrived before rescheduling it.
 
 #### Setting up the daemon
 
 ```bash
 # Install (macOS launchd / Linux crontab — runs every minute)
-npx -y @bitfloo/mailoo@latest scheduler install
+npm install -g @bitfloo/mailoo
+mailoo scheduler install
 
-# Verify it's running
+# Check daemon installation and queue status
 npx -y @bitfloo/mailoo@latest scheduler status
 
 # View pending / sent / failed scheduled emails
@@ -639,15 +661,20 @@ npx -y @bitfloo/mailoo@latest scheduler uninstall
 
 Mailoo stores the queue in `~/.local/state/mailoo/scheduled/`. A check claims one entry and keeps its lock fresh through SMTP delivery. When a worker dies before starting a pending send, another worker can claim it after the lock expires. A record still marked `sending` may already have reached the server. The next worker marks it `failed` with “Delivery unknown” and stops automatic retries. Check Sent and confirm delivery before rescheduling. A missing Sent copy alone cannot rule out delivery.
 
+The scheduler sends the queued copy. After cancellation or delivery, it moves the matching IMAP draft to Trash only if the folder's UIDVALIDITY still matches the value returned when the draft was saved. Older queue entries and servers without APPENDUID can leave a draft behind. Check the queue before sending that draft manually.
+
 Every attempt uses the same Message-ID, `<schedule id@account domain>`. Each entry tracks its attempts (at most 3) and the most recent SMTP error. A rate-limited entry stays pending without using an attempt. After SMTP acceptance, Mailoo reports queue update errors and tries to preserve either a sent record or a move into `sent/`. If both writes fail, the same interruption rule applies. `list_scheduled` reports attempts and the last error. `scheduler list` shows errors on failed entries.
+
+If SMTP accepts the message for some recipients and refuses others, the scheduler marks it sent. Both `list_scheduled` and `scheduler list` show the refused addresses. Mailoo skips automatic retries to avoid duplicate deliveries.
 
 ### Real-time Watcher & AI Hooks
 
 The IMAP IDLE watcher monitors configured mailboxes in real-time using persistent IDLE connections (separate from tool connections). Each folder stays in IDLE between fetches, IDLE resumes about a second after each fetch, and `idle_timeout` sets how often IDLE is restarted. With several `stdio` servers on one machine (one per MCP client window), only one of them runs the watcher, hooks and scheduler; see [configuration](docs/configuration.md#one-mailbox-writer-per-machine). When new emails arrive:
 
 1. **Static rules** — Pattern-match on from/to/subject → apply labels, flag, or mark read instantly (no AI)
-2. **AI triage** — Remaining emails are analyzed via MCP sampling with a customizable preset prompt
-3. **Notify mode** — Falls back to logging if AI triage is disabled
+2. **System One** — When [enabled](#system-one-opt-in-typed-filing), classifies unmatched mail from the selected folders instead of using MCP sampling. Mailoo still checks the notification settings after each classification attempt.
+3. **AI triage** — In `triage` mode, sends remaining messages to MCP sampling with the selected preset when the client supports it.
+4. **Notify mode** — Handles unmatched mail when sampling is disabled or unavailable.
 
 Configure in `config.toml`:
 
@@ -664,6 +691,10 @@ preset = "inbox-zero"   # "inbox-zero" | "gtd" | "priority-focus" | "notificatio
 auto_label = true       # apply AI-suggested labels
 auto_flag = true        # flag urgent emails
 batch_delay = 5         # seconds to batch before triage
+auto_calendar = false   # add an event for mail a static rule or triage handled
+calendar_name = ""      # macOS: empty uses the first calendar
+calendar_alarm_minutes = 15  # 0 to 1440
+calendar_confirm = true # macOS: ask in a dialog before adding
 
 # User context — appended to preset's AI prompt
 custom_instructions = """
@@ -703,17 +734,19 @@ across applications to avoid competing moves.
 
 | Preset | Focus | Suggested Labels |
 |--------|-------|------------------|
-| `inbox-zero` | Aggressive categorization + archiving | Newsletter, Notification, Updates, Finance, Social, Promo |
+| `inbox-zero` | Aggressive categorization + archiving | Newsletter, Notification, Updates, Finance, Social, Promo, Urgent, Action Needed, FYI |
 | `gtd` | Getting Things Done contexts | @Action, @Waiting, @Reference, @Someday, @Delegated |
 | `priority-focus` | Simple priority classification (default) | _(none — just priority + flag)_ |
 | `notification-only` | No AI triage, just log | _(none)_ |
-| `custom` | User defines full system prompt | User-defined |
+| `custom` | Your own prompt in `system_prompt`; `custom_instructions` is then ignored | User-defined |
 
 #### Static Rules
 
 Static rules use glob-style patterns (`*@example.com`) with `|` as OR separator (`*@example.com|*@example.test`). All conditions within a match are AND'd. A `to` pattern matches when any one recipient matches. An empty pattern counts as no condition, and a rule with no condition matches nothing. First matching rule wins.
 
-Available actions: `labels` (string array), `flag` (boolean), `mark_read` (boolean), `alert` (boolean — forces desktop notification).
+Available actions: `labels` (string array), `flag` (boolean), `mark_read` (boolean), `move_to` (path of an existing folder), `add_to_calendar` (boolean, overrides `auto_calendar`), `alert` (boolean — shows the desktop notification below `urgency_threshold` too; needs `desktop = true` under `[settings.hooks.alerts]`).
+
+When a rule requests both a calendar event and a move, Mailoo reads the event from the source folder first. Automatic calendar processing skips cancellations and replies to invitations. A Message-ID lets the same account recognize a processed invitation after it moves to another folder.
 
 #### Alerts
 
@@ -742,7 +775,7 @@ allow_private_webhooks = false  # default; true allows a LAN, VPN, or tailnet ta
 
 Details: [docs/configuration.md](docs/configuration.md#settingshooksalertsallow_private_webhooks).
 
-**Supported platforms:** macOS (Notification Center via `osascript`), Linux (`notify-send`), Windows (PowerShell toast). Zero npm dependencies — uses native OS commands.
+**Supported platforms:** macOS (Notification Center via `osascript`), Linux (`notify-send`), Windows (PowerShell toast; `sound` has no effect there). Zero npm dependencies — uses native OS commands.
 
 **Notification setup by platform:**
 
@@ -799,8 +832,12 @@ Uses PowerShell toast notifications (built-in):
 {
   "event": "email.urgent",
   "account": "work",
+  "uid": "4711",
+  "messageId": "<q4-review@example.com>",
+  "folder": "INBOX",
   "sender": { "name": "John CEO", "address": "ceo@example.com" },
   "subject": "Q4 Review Due Today",
+  "hasAttachments": false,
   "priority": "urgent",
   "labels": ["VIP"],
   "rule": "VIP Contacts",
@@ -842,12 +879,24 @@ Only new mail in `source_folders` (default `INBOX`) that no static rule handled 
 
 Not sent: To, Cc, and Bcc addresses, `Message-ID`, other raw headers, attachment contents, and the body while `include_body` is false.
 
-Mailoo remembers the last 5000 messages it classified and does not send them again. A message that reaches two of your accounts is classified once in each. A message whose request, or whose header read, failed is not remembered, so the next notice of it tries again.
+While running, Mailoo remembers the last 5000 messages it classified.
+A message that reaches two of your accounts is classified once in each.
+A failed classification or header read leaves the message eligible for another attempt on the next notice.
 
-For each filing the audit log records flag and move outcomes separately. An incomplete
-filing is logged as an error. Repeated notices within the in-memory history return
-the incomplete result without repeating an uncertain move. Check both folders before
-acting again, since a server may have copied the message before reporting failure.
+#### Interrupted filing
+
+Before System One flags or moves mail, it reserves the source UID in
+`$XDG_STATE_HOME/mailoo/pending-filings/`. A missing UIDVALIDITY, a failed
+reservation or an existing record blocks the writes. The audit log records
+the outcome of each step. A partial filing is an error. A record is cleared
+after success or when all requested steps were definitively refused.
+
+After a crash or an uncertain result, the record holds further automatic
+writes for that account, folder, UIDVALIDITY and UID across restarts using
+the same state directory. A server may have copied the message before losing
+the reply. Stop automatic filing, check both folders and the `mail_arrival`
+audit entry, and complete only the missing action. Move the reviewed record
+out of the directory before restarting. Moving a record does not replay mail.
 
 `auto_move` and `auto_flag` are independent and default to false. Filing destinations come from `folders[].path` (validated against IMAP LIST), not a live listing of every mailbox.
 
@@ -858,12 +907,22 @@ include_body = false
 auto_move = false
 auto_flag = false
 
+[settings.system_one.thresholds]  # defaults
+folder_fit_min = 0.85             # fit a folder needs before mail moves there
+spam_high = 0.72                  # logs a warning from here
+spam_uncertain_low = 0.4          # mail scored between these two is left alone
+spam_uncertain_high = 0.6
+injection_high = 0.75             # mail is left alone from here
+importance_flag_min = 3           # importance score that flags mail
+importance_min_confidence = 0.7   # confidence that score needs
+is_critical_min = 0.85            # flags mail on its own
+
 [[settings.system_one.folders]]
 path = "Receipts"
 description = "Invoices, receipts, and payment confirmations."
 ```
 
-`on_new_email = "notify"` or `"triage"` both feed System One when it is on. `none` stays off.
+`on_new_email = "notify"` or `"triage"` both feed System One when it is on. `none` stays off. Mail that no static rule handled then goes to System One instead of MCP sampling, so `preset`, `auto_label`, `auto_calendar` and the `auto_flag` under `[settings.hooks]` do not apply to it.
 
 ## Capabilities & data flows
 
@@ -876,11 +935,9 @@ Outbound calls, child processes, files, and environment variables below are what
 | Configured IMAP host and port | Reads, writes, IDLE | `src/connections/manager.ts`, `src/services/watcher.service.ts` |
 | Configured SMTP host and port | Sends | `src/connections/manager.ts` |
 | ManageSieve host (IMAP host if unset) port 4190 by default (`sieve_port` / `MCP_EMAIL_SIEVE_PORT`) | Filter scripts | `src/services/sieve.service.ts` |
-| `https://oauth2.googleapis.com/token` | Google token refresh and code exchange | `src/services/oauth.service.ts` |
-| `https://accounts.google.com/o/oauth2/v2/auth` | Authorization URL for the operator's browser; the process does not fetch it | `src/services/oauth.service.ts` |
-| `https://login.microsoftonline.com/common/oauth2/v2.0/token` | Microsoft token refresh and code exchange | `src/services/oauth.service.ts` |
-| `https://login.microsoftonline.com/common/oauth2/v2.0/authorize` | Authorization URL for the operator's browser; the process does not fetch it | `src/services/oauth.service.ts` |
-| Custom `token_url` / `auth_url` | Same split when `oauth2.provider` is `custom`. Config validation requires `https`; plain `http` is accepted only for `localhost`, `127.0.0.0/8`, or `::1` (`src/config/schema.ts`) | `src/services/oauth.service.ts` |
+| `https://oauth2.googleapis.com/token` | Google token refresh | `src/services/oauth.service.ts` |
+| `https://login.microsoftonline.com/common/oauth2/v2.0/token` | Microsoft token refresh | `src/services/oauth.service.ts` |
+| Custom `token_url` | Token refresh when `oauth2.provider` is `custom`. `auth_url` has to be set too, but Mailoo never calls it. Config validation requires `https` for both; plain `http` is accepted only for `localhost`, `127.0.0.0/8`, or `::1` (`src/config/schema.ts`) | `src/services/oauth.service.ts` |
 | Configured webhook URL (`http` or `https` POST) | Alerts, after a DNS lookup of that host | `src/services/notifier.service.ts`, `src/safety/validation.ts` |
 | `https://api.typesafe.ai` (or `TYPESAFE_BASE_URL`) | System One classification, only when that integration is on. Fields sent: [System One](#system-one-opt-in-typed-filing) | `src/services/mail-arrival/index.ts` |
 | `MAILOO_INSTALL_COUNTER_URL` when `MAILOO_INSTALL_COUNTER` is on | One POST after the stdio or HTTP server starts. No request when either variable is unset. Fields: [Install count](#install-count) | `src/services/install-count.ts` |
@@ -940,19 +997,20 @@ Paths follow the XDG defaults in `src/config/xdg.ts` unless `XDG_CONFIG_HOME`, `
 |---|---|---|
 | `$XDG_CONFIG_HOME/mailoo/config.toml` (mode `0600`) | Accounts and settings, including passwords and OAuth secrets | `src/config/loader.ts`; `configure_alerts` with `save` through `src/services/alerts-config.ts` |
 | `$XDG_DATA_HOME/mailoo/audit.log` | Append-only audit lines. File and directory modes: [SECURITY.md](SECURITY.md#security-considerations) | `src/safety/audit.ts` |
-| `$XDG_STATE_HOME/mailoo/` (mode `0700`) | The directory for the state files below. Whatever creates it (the writer lease, the scheduler, calendar state, the install count) gives it mode `0700`, and every `stdio` and `http` server start, read-only included, and every writable scheduler check (`mailoo scheduler check` from cron), sets an existing one to `0700` when group or others have access. A read-only start does not create it, except when the install count is switched on, which writes its marker there. Only this directory is changed: a parent that already existed keeps its mode, and a symlinked directory is left as it is | `src/utils/private-dir.ts`, `src/config/state-dir.ts` |
+| `$XDG_STATE_HOME/mailoo/pending-filings/` | [Interrupted filing](#interrupted-filing) records contain the account, source folder, UIDVALIDITY, UID, requested flag and optional destination. No message content. | `src/services/mail-arrival/pending.ts` |
+| `$XDG_STATE_HOME/mailoo/` (mode `0700`) | The directory for the state files below. Whatever creates it (the writer lease, the scheduler, calendar state, the install count) gives it mode `0700`, and every `stdio` and `http` server start, read-only included, and each queue access from the scheduler CLI, sets an existing one to `0700` when group or others have access. A read-only start does not create it, except when the install count is switched on, which writes its marker there. Only this directory is changed: a parent that already existed keeps its mode, and a symlinked directory is left as it is | `src/utils/private-dir.ts`, `src/config/state-dir.ts` |
 | `$XDG_STATE_HOME/mailoo/scheduled/` and `scheduled/sent/` | Scheduled-send JSON records (mode `0600`), replaced through a temp file and rename, in directories created owner-only. See [queue checks and platform limits](SECURITY.md#security-considerations) | `src/services/scheduler.service.ts` |
 | `$XDG_DATA_HOME/mailoo/calendar-attachments/` (mode `0700`, files `0600`) | Attachment files saved for a calendar event. The directory is created, or an existing one set to `0700`, before a per-message folder is written. A per-message folder that is a symlink or belongs to another user is refused, and each file is written without following a symlink | `src/services/imap.service.ts` |
 | `$XDG_STATE_HOME/mailoo/mailbox-writers.lock` (mode `0600`) | Which `stdio` server runs hooks, the watcher and the scheduler. The holder refreshes it and deletes it on shutdown; timings in [configuration](docs/configuration.md#one-mailbox-writer-per-machine) | `src/safety/writer-lease.ts` |
 | `$XDG_STATE_HOME/mailoo/install-count` (mode `0600`) | The digit `1`, written before the install count request and kept whatever the answer. No identity. Absent until an opted-in server first tries to count | `src/services/install-count.ts` |
-| `$XDG_STATE_HOME/mailoo/calendar-processed.json` (mode `0600`) and `.lock` | Which messages already had an automatic event added, found, or declined in the dialog, with each email's subject, replaced through a temp file and rename. A failed or timed-out add is not recorded, so the email stays eligible. A damaged file stops automatic calendar processing, and makes `analyze_email_for_scheduling` report an error, instead of starting over | `src/utils/calendar-state.ts` |
+| `$XDG_STATE_HOME/mailoo/calendar-processed.json` (mode `0600`) and `.lock` | Which messages already had an automatic event added, found, or declined in the dialog, keyed by account, folder and UID. Mailoo records the subject, UIDVALIDITY when available and a second key for the Message-ID when present. Updates use a temporary file and rename. A failed or timed-out add is not recorded, so the email stays eligible. A damaged file stops automatic calendar processing, and makes `analyze_email_for_scheduling` report an error, instead of starting over | `src/utils/calendar-state.ts` |
 | `savePath` under the working directory | `download_attachment` or `export_email` when that argument is set | `src/tools/attachments.tool.ts`, `src/tools/export.tool.ts` |
 | OS temp directory, `mailoo-event-*.ics` | Linux calendar file passed to `xdg-open` | `src/services/local-calendar.service.ts` |
 | `~/Library/LaunchAgents/com.bitfloo.mailoo.scheduler.plist` | macOS scheduler agent. Its stdout and stderr are `/tmp/mailoo-scheduler.log` | `src/cli/scheduler-install.ts`, `src/cli/scheduler.ts` |
 | User crontab | One Mailoo line on Linux | `src/cli/scheduler-install.ts` |
 | MCP client config (Claude, Cursor, Windsurf) | `mailoo install` merges the launch entry and replaces the file through a temp file and rename (mode `0600`). A file that is not a JSON object (for example JSON with comments) is left unchanged and the command stops | `src/cli/install-commands.ts`, `src/cli/client-config.ts` |
 
-Templates under `$XDG_CONFIG_HOME/mailoo/templates/` are read, not written by the server.
+Templates under `$XDG_CONFIG_HOME/mailoo/templates/` are read, not written by the server. Each is a `.toml` file with `name`, `subject`, `body`, `variables` (string array) and an optional `description`. `{{variable}}` placeholders in the subject and body are replaced. A file that does not match is skipped.
 
 ### Environment
 
@@ -995,7 +1053,7 @@ Single-account setup reads `MCP_EMAIL_*` (`src/config/loader.ts`). The HTTP list
 | `search_emails` | Search by keyword; `since`/`before` (aliases `start_date`/`end_date`) |
 | `download_attachment` | Download an attachment (base64, or `savePath` to disk — not a read-only write) |
 | `export_email` | Export one message as its raw RFC 822 `.eml` source (base64, or `savePath` to disk); flags unchanged |
-| `find_email_folder` | Discover the real folder(s) an email resides in (resolves virtual folders) |
+| `find_email_folder` | Discover the real folder(s) an email resides in, with its email ID in each (resolves virtual folders) |
 | `extract_contacts` | Extract unique contacts from recent email headers |
 | `get_thread` | Reconstruct a conversation thread via References/In-Reply-To |
 | `list_templates` | List available email templates |
@@ -1098,7 +1156,7 @@ A prompt is listed only when the toolset registers the tools it calls: `summariz
 | Accounts | `email://accounts` | List of configured accounts |
 | Mailboxes | `email://{account}/mailboxes` | Folder tree for an account |
 | Unread | `email://{account}/unread` | Unread email summary |
-| Templates | `email://templates` | Available email templates |
+| Templates | `email://templates/{name}` | One email template |
 | Stats | `email://{account}/stats` | Email statistics snapshot |
 | Scheduled | `email://scheduled` | Pending scheduled emails |
 
@@ -1106,14 +1164,16 @@ A prompt is listed only when the toolset registers the tools it calls: `summariz
 
 | Provider | Domains |
 |----------|---------|
-| Gmail | gmail.com |
-| Outlook / Hotmail | outlook.com, hotmail.com, live.com |
-| Yahoo Mail | yahoo.com, ymail.com |
+| Gmail | gmail.com, googlemail.com |
+| Outlook / Hotmail | outlook.com, hotmail.com, live.com, outlook.de, outlook.co.uk |
+| Yahoo Mail | yahoo.com, yahoo.co.uk, yahoo.de, ymail.com |
 | iCloud | icloud.com, me.com, mac.com |
-| Fastmail | fastmail.com |
-| ProtonMail Bridge | proton.me, protonmail.com |
-| Zoho Mail | zoho.com |
-| GMX | gmx.com, gmx.de, gmx.net |
+| Fastmail | fastmail.com, fastmail.fm |
+| ProtonMail Bridge | proton.me, protonmail.com, protonmail.ch, pm.me |
+| Zoho Mail | zoho.com, zohomail.com |
+| GMX | gmx.com, gmx.de, gmx.net, gmx.at, gmx.ch |
+
+The ProtonMail Bridge preset connects to `127.0.0.1` and saves `verify_ssl = false` for IMAP and SMTP. Every other preset keeps certificate checks on. When you change a host manually in `mailoo account edit`, verification is enabled for the new host before the connection test.
 
 ### Architecture
 
@@ -1128,6 +1188,7 @@ src/
 │   ├── test.ts            — Connection tester
 │   ├── config-commands.ts — Config management (show, edit, path, init)
 │   ├── install-commands.ts — MCP client registration (install, status, remove)
+│   ├── notify.ts          — Desktop notification test and status
 │   ├── providers.ts       — Provider auto-detection (IMAP/SMTP presets)
 │   └── scheduler.ts       — Scheduler CLI
 ├── config/                — Configuration layer
@@ -1148,10 +1209,14 @@ src/
 │   ├── oauth.service.ts   — OAuth2 token management (experimental)
 │   ├── mail-services.ts   — IMAP/SMTP services from the config, for the servers and the scheduler CLI
 │   ├── calendar.service.ts — ICS/iCalendar parsing
+│   ├── local-calendar.service.ts — Local calendar events (macOS Calendar, xdg-open on Linux)
+│   ├── reminders.service.ts — macOS Reminders
 │   ├── scheduler.service.ts — Email scheduling queue
 │   ├── watcher.service.ts — IMAP IDLE real-time watcher with auto-reconnect
+│   ├── mail-arrival/      — System One classification and filing
 │   ├── hooks.service.ts   — AI triage via MCP sampling + static rules + auto-labeling/flagging
 │   ├── notifier.service.ts — Multi-channel notification dispatcher (desktop/sound/webhook)
+│   ├── install-count.ts   — Opt-in install count
 │   ├── presets.ts         — Built-in hook presets (inbox-zero, gtd, priority-focus, etc.)
 │   └── event-bus.ts       — Typed EventEmitter for internal email events
 ├── tools/                 — MCP tool definitions (57)

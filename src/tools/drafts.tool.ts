@@ -13,8 +13,11 @@ import {
   accountParam,
   draftIdInputFields,
   dryRunParam,
+  errorResult,
+  refusedNote,
   resolveDraftId,
   structuredToolResult,
+  textResult,
 } from './schema-helpers.js';
 
 export default function registerDraftTools(
@@ -76,28 +79,13 @@ export default function registerDraftTools(
           attachments,
         });
 
-        await audit.log('save_draft', accountInput, { to, subject }, 'ok');
+        await audit.log('save_draft', accountInput, { to, cc, bcc, subject }, 'ok');
 
-        return {
-          content: [
-            {
-              type: 'text' as const,
-              text: `📝 Draft saved (ID: ${result.id}, folder: ${result.mailbox}).`,
-            },
-          ],
-        };
+        return textResult(`📝 Draft saved (ID: ${result.id}, folder: ${result.mailbox}).`);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        await audit.log('save_draft', accountInput, { to, subject }, 'error', errMsg);
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text' as const,
-              text: `Failed to save draft: ${errMsg}`,
-            },
-          ],
-        };
+        await audit.log('save_draft', accountInput, { to, cc, bcc, subject }, 'error', errMsg);
+        return errorResult(`Failed to save draft: ${errMsg}`);
       }
     },
   );
@@ -145,32 +133,24 @@ export default function registerDraftTools(
         }
         const result = await smtpService.sendDraft(accountInput, resolvedId, mailbox);
 
-        await audit.log('send_draft', accountInput, { id: resolvedId, mailbox }, 'ok');
+        await audit.log(
+          'send_draft',
+          accountInput,
+          { id: resolvedId, mailbox, rejected: result.rejected },
+          'ok',
+        );
 
-        return {
-          content: [
-            {
-              type: 'text' as const,
-              text: `✅ Draft sent (Message-ID: ${result.messageId}). ${
-                result.draftDeleted === false
-                  ? 'Removing the draft failed, so it is still in Drafts: delete it instead of sending it again.'
-                  : 'Draft removed from folder.'
-              }`,
-            },
-          ],
-        };
+        return textResult(
+          `✅ Draft sent (Message-ID: ${result.messageId}). ${
+            result.draftDeleted === false
+              ? 'Removing the draft failed, so it is still in Drafts: delete it instead of sending it again.'
+              : 'Draft removed from folder.'
+          }${refusedNote(result.rejected)}`,
+        );
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         await audit.log('send_draft', accountInput, { id, mailbox }, 'error', errMsg);
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text' as const,
-              text: `Failed to send draft: ${errMsg}`,
-            },
-          ],
-        };
+        return errorResult(`Failed to send draft: ${errMsg}`);
       }
     },
   );

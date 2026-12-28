@@ -371,7 +371,7 @@ describe('mailoo account edit', () => {
     ]);
   });
 
-  it('should keep oauth2, sieve and verify_ssl when the server hosts are edited', async () => {
+  it('should keep oauth2 and sieve but verify new servers after leaving a local bridge', async () => {
     await fs.writeFile(sandbox.configFile, CONFIG_WITH_UNPROMPTED, { mode: 0o600 });
     wizard.overrides.set(EDIT_PERSONAL, 'servers');
 
@@ -389,6 +389,7 @@ describe('mailoo account edit', () => {
           host: 'imap.example.com',
           port: 993,
           tls: true,
+          verify_ssl: true,
           starttls: false,
         },
         smtp: {
@@ -396,11 +397,26 @@ describe('mailoo account edit', () => {
           host: 'smtp.example.com',
           port: 465,
           tls: true,
+          verify_ssl: true,
           starttls: false,
           pool: { enabled: false, max_connections: 1, max_messages: 100 },
         },
       },
     ]);
+  });
+
+  it('should preserve the local exception only on the host that did not change', async () => {
+    await fs.writeFile(sandbox.configFile, CONFIG_WITH_UNPROMPTED, { mode: 0o600 });
+    wizard.overrides.set(EDIT_PERSONAL, 'servers');
+    wizard.overrides.set('IMAP host', '127.0.0.1');
+    wizard.overrides.set('Test connections with updated settings?', true);
+
+    await (await sandbox.entryPoint('account edit', 'personal'))();
+
+    expect({
+      imap: probes.testImap.mock.lastCall?.[0].imap.verifySsl,
+      smtp: probes.testSmtp.mock.lastCall?.[0].smtp.verifySsl,
+    }).toEqual({ imap: false, smtp: true });
   });
 
   it('should save the new credentials and keep the rest when the credentials are edited', async () => {
@@ -596,6 +612,20 @@ describe('mailoo account edit', () => {
           },
         },
         askedForServers: false,
+      });
+    });
+
+    // An account moved off a local bridge kept verify_ssl = false against the new remote host.
+    it('should turn certificate checks back on when the detected provider has them on', async () => {
+      await fs.writeFile(sandbox.configFile, CONFIG_WITH_UNPROMPTED, { mode: 0o600 });
+      wizard.overrides.set('Use detected settings?', true);
+
+      await (await sandbox.entryPoint('account edit', 'personal', EXAMPLE_PROVIDER))();
+
+      const [saved] = (await savedAccounts()) as Record<'imap' | 'smtp', { verify_ssl: boolean }>[];
+      expect({ imap: saved?.imap.verify_ssl, smtp: saved?.smtp.verify_ssl }).toEqual({
+        imap: true,
+        smtp: true,
       });
     });
 

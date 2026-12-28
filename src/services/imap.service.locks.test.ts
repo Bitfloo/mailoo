@@ -96,11 +96,6 @@ const SITES: Record<string, LockSite> = {
     call: async (svc) => svc.moveEmail('test', '42', 'Archive', 'Receipts'),
     fails: 'messageMove',
   },
-  'deleteEmail permanent': {
-    method: 'deleteEmail',
-    call: async (svc) => svc.deleteEmail('test', '9', 'Archive', true),
-    fails: 'messageDelete',
-  },
   'deleteEmail to Trash': {
     method: 'deleteEmail',
     call: async (svc) => svc.deleteEmail('test', '9', 'Archive', false),
@@ -143,6 +138,20 @@ const SITES: Record<string, LockSite> = {
     call: async (svc) => svc.getArrivalData('test', '9', 'Archive', { includeBody: true }),
     serve: (c) => c.fetchOne.mockResolvedValue({ uid: 9, headers, bodyStructure: plainBody }),
     fails: 'fetchOne',
+    readOnly: true,
+  },
+  fetchDraft: {
+    method: 'fetchDraft',
+    call: async (svc) => svc.fetchDraft('test', 9, 'Archive'),
+    serve: (c) => {
+      c.fetchOne.mockResolvedValue({
+        ...message,
+        bodyStructure: attachmentNode('1', 'offer.pdf'),
+        source: Buffer.from('Subject: x\r\n\r\n'),
+      });
+      downloadReturnsPartName(c);
+    },
+    fails: 'download',
     readOnly: true,
   },
   deleteDraft: {
@@ -197,6 +206,16 @@ const SITES: Record<string, LockSite> = {
   },
 };
 
+// Both deletion commands share a lock site, but either command can fail under that lock.
+const lockCases = Object.entries<LockSite>({
+  ...SITES,
+  'deleteEmail permanent': {
+    method: 'deleteEmail',
+    call: async (svc) => svc.deleteEmail('test', '9', 'Archive', true),
+    fails: 'messageDelete',
+  },
+});
+
 describe('ImapService', () => {
   let client: ReturnType<typeof createMockImapClient>;
   let connections: ReturnType<typeof createMockConnectionManager>;
@@ -221,7 +240,24 @@ describe('ImapService', () => {
   // A UID names a message only within the selected mailbox: a lock on INBOX
   // would read, move, flag or expunge the INBOX messages that carry these UIDs.
   describe('locked mailbox', () => {
-    it.each(Object.entries(SITES))(
+    it.each([false, true])(
+      'should reject a reused UID after selecting the mailbox (permanent=%s)',
+      async (permanent) => {
+        Object.assign(client, { mailbox: { path: 'Drafts', uidValidity: 7n } });
+        client.getMailboxLock.mockImplementation(async () => {
+          Object.assign(client, { mailbox: { path: 'Drafts', uidValidity: 8n } });
+          return { release: client._releaseFn };
+        });
+
+        await expect(service.deleteEmail('test', '42', 'Drafts', permanent, '7')).rejects.toThrow(
+          /UIDVALIDITY/,
+        );
+        expect([client.messageMove.mock.calls, client.messageDelete.mock.calls]).toEqual([[], []]);
+        expect(client._releaseFn).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each(lockCases)(
       'should lock the requested mailbox, not INBOX, for %s',
       async (_site, site) => {
         site.serve?.(client);
@@ -240,18 +276,15 @@ describe('ImapService', () => {
 
   // A lock left held makes every later call on the account wait out the lock timeout.
   describe('lock release', () => {
-    it.each(Object.entries(SITES))(
-      'should release each lock once when %s succeeds',
-      async (_site, site) => {
-        site.serve?.(client);
+    it.each(lockCases)('should release each lock once when %s succeeds', async (_site, site) => {
+      site.serve?.(client);
 
-        await site.call(service);
+      await site.call(service);
 
-        expect(client._releaseFn).toHaveBeenCalledTimes(site.locks ?? 1);
-      },
-    );
+      expect(client._releaseFn).toHaveBeenCalledTimes(site.locks ?? 1);
+    });
 
-    it.each(Object.entries(SITES))(
+    it.each(lockCases)(
       'should release each lock once when the server fails a command in %s',
       async (_site, site) => {
         site.serve?.(client);

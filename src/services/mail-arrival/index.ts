@@ -6,17 +6,17 @@ import type { EntryType, Questions } from '@typesafe-ai/sdk';
 import { mcpLog } from '../../logging.js';
 import audit from '../../safety/audit.js';
 import type { AccountConfig, SystemOneConfig } from '../../types/index.js';
+import { mailboxIdentity, messageUidKey } from '../../utils/mailbox-identity.js';
 import type ImapService from '../imap.service.js';
 import { ImapWriteRefused } from '../imap-writes.js';
 import { buildFolderSpecs, probeAccountFolders } from './folders.js';
+import { clearFiling, reserveFiling, warnAboutPending } from './pending.js';
 import type { FolderSpec, MailAction, MailAnswers } from './policy.js';
 import { composeSpamRisk, decideMailAction } from './policy.js';
 import { buildQuestionMap } from './questions.js';
 import type { ArrivalEmail, MailState } from './state.js';
 import { buildMailState } from './state.js';
 
-export type { MailAction, MailNoopReason } from './policy.js';
-export { decideMailAction } from './policy.js';
 export type { ArrivalEmail } from './state.js';
 
 function noulValue(answers: Record<string, unknown>, id: string): number | undefined {
@@ -112,12 +112,12 @@ export const SEEN_LIMIT = 5_000;
 
 // Per account: a message sent to two of the user's addresses is one arrival in each.
 function seenKey({ account, mailbox, uidValidity, meta }: ArrivalEmail): string {
-  return JSON.stringify(
-    meta.messageId ? [account, meta.messageId] : [account, mailbox, uidValidity, meta.id],
-  );
+  return meta.messageId
+    ? JSON.stringify([account, meta.messageId])
+    : messageUidKey(account, mailbox, uidValidity, meta.id);
 }
 
-type Step = 'ok' | 'refused' | 'unknown' | 'skipped';
+type Step = 'ok' | 'refused' | 'unknown' | 'skipped' | 'held';
 interface IncompleteFiling {
   kind: 'incomplete';
   steps: { flag: Step; move: Step };
@@ -133,6 +133,18 @@ async function writeStep(write: () => Promise<void>): Promise<Step> {
   }
 }
 
+async function finishFiling(
+  file: string | undefined,
+  steps: IncompleteFiling['steps'],
+): Promise<boolean> {
+  if (!file) return false;
+  const attempted = Object.values(steps).filter((step) => step !== 'skipped');
+  const complete = attempted.every((step) => step === 'ok');
+  // A partial or unknown result has to survive a restart until the user checks both folders.
+  if (complete || attempted.every((step) => step === 'refused')) await clearFiling(file);
+  return complete;
+}
+
 async function applyMailAction(
   imap: ImapService,
   { account, mailbox, uidValidity, meta: { id: uid } }: ArrivalEmail,
@@ -140,16 +152,26 @@ async function applyMailAction(
 ): Promise<MailAction | IncompleteFiling> {
   if (action.kind === 'noop') return action;
   const { flag, destinationMailbox: destination } = action;
-  // MOVE can change the UID. Both writes use the original UID, in this order.
+  const intent = { account, mailbox, uidValidity, uid, flag, destination };
+  const file = await reserveFiling(intent);
   const steps: IncompleteFiling['steps'] = {
-    flag: flag
-      ? await writeStep(async () => imap.setFlags(account, uid, mailbox, 'flag', uidValidity))
-      : 'skipped',
-    move: destination
-      ? await writeStep(async () => imap.moveEmail(account, uid, mailbox, destination, uidValidity))
-      : 'skipped',
+    flag: flag ? 'held' : 'skipped',
+    move: destination ? 'held' : 'skipped',
   };
-  const complete = Object.values(steps).every((step) => step === 'ok' || step === 'skipped');
+  if (file) {
+    // MOVE can change the UID. Both writes use the original UID, in this order.
+    if (flag) {
+      steps.flag = await writeStep(async () => {
+        await imap.setFlags(account, uid, mailbox, 'flag', uidValidity);
+      });
+    }
+    if (destination) {
+      steps.move = await writeStep(async () => {
+        await imap.moveEmail(account, uid, mailbox, destination, uidValidity);
+      });
+    }
+  }
+  const complete = await finishFiling(file, steps);
   try {
     await audit.log(
       'mail_arrival',
@@ -210,6 +232,7 @@ export class MailArrival {
       folderSpecs,
       opts.moveToPaths ?? [],
     );
+    if (config.autoFlag || config.autoMove) await warnAboutPending();
     return new MailArrival(client, imap, config, foldersByAccount);
   }
 
@@ -218,7 +241,11 @@ export class MailArrival {
     const previous = this.seen.get(key);
     if (previous !== undefined) return previous ?? { kind: 'noop', reason: 'already_seen' };
 
-    if (!this.config.sourceFolders.includes(email.mailbox)) {
+    if (
+      !this.config.sourceFolders.some(
+        (folder) => mailboxIdentity(folder) === mailboxIdentity(email.mailbox),
+      )
+    ) {
       return { kind: 'noop', reason: 'not_in_source' };
     }
 

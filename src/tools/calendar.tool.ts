@@ -16,20 +16,33 @@ import { z } from 'zod';
 import audit from '../safety/audit.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import type CalendarService from '../services/calendar.service.js';
+import { isCancellation, isInvitation, meetingTimes } from '../services/calendar.service.js';
 import type ImapService from '../services/imap.service.js';
 import {
   LIST_EVENTS_DAYS_AHEAD,
   LIST_EVENTS_DAYS_BACK,
 } from '../services/local-calendar.macos-read.js';
 import type LocalCalendarService from '../services/local-calendar.service.js';
-import type { AddEventStatus } from '../services/local-calendar.service.js';
+import type {
+  AddEventResult,
+  AddEventStatus,
+  LocalCalendarEventInput,
+  SavedAttachment,
+} from '../services/local-calendar.service.js';
 import { ADD_EVENT_STATUSES, isSettledAddStatus } from '../services/local-calendar.service.js';
 import type RemindersService from '../services/reminders.service.js';
+import type { CalendarEvent, Email, EmailAddress } from '../types/index.js';
 import prepareCalendarAttachmentDir from '../utils/calendar-attachments.js';
 import { buildCalendarNotes } from '../utils/calendar-notes.js';
 import { extractConferenceDetails } from '../utils/conference-details.js';
 import { extractMeetingUrl } from '../utils/meeting-url.js';
-import { accountParam, emailIdInputFields, resolveEmailId } from './schema-helpers.js';
+import {
+  accountParam,
+  emailIdInputFields,
+  errorResult,
+  resolveEmailId,
+  textResult,
+} from './schema-helpers.js';
 
 // Keywords that suggest an action item / reminder rather than a calendar event
 const REMINDER_KEYWORDS =
@@ -62,6 +75,198 @@ async function auditedSchedulingWrite<T extends { status: AddEventStatus; messag
     failed ? result.message : undefined,
   );
   return result;
+}
+
+function calendarToolError(action: string, err: unknown) {
+  const text = `Failed to ${action}: ${err instanceof Error ? err.message : String(err)}`;
+  return errorResult(text);
+}
+
+function formatAddress({ name, address }: EmailAddress): string {
+  return name ? `${name} <${address}>` : address;
+}
+
+function delimitOptional(value: string | undefined): string | undefined {
+  return value === undefined ? undefined : delimitUntrusted(value);
+}
+
+function schedulingText({ bodyText = '', bodyHtml = '' }: Email) {
+  const body = bodyText || bodyHtml;
+  return { body, combined: `${bodyText}\n${bodyHtml}`, conference: extractConferenceDetails(body) };
+}
+
+function eventFromEmail(
+  email: Email,
+  source: CalendarEvent | undefined,
+  savedAttachments: SavedAttachment[],
+  alarmMinutes: number,
+): LocalCalendarEventInput {
+  const { body, combined, conference = {} } = schedulingText(email);
+  const { url, label: urlLabel } = extractMeetingUrl(combined) ?? {};
+  const { organizer, attendees = [], location, uid: icsUid } = source ?? {};
+  const details = {
+    dialIn: conference.dialIn,
+    meetingId: conference.meetingId,
+    passcode: conference.passcode,
+    conferenceProvider: conference.provider,
+    savedAttachments,
+  };
+  const notes = buildCalendarNotes({
+    ...details,
+    emailFrom: formatAddress(email.from),
+    emailSubject: email.subject,
+    emailDate: new Date(email.date).toLocaleString('en', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+    organizer: organizer && formatAddress(organizer),
+    attendees: attendees.map(formatAddress),
+    meetingUrl: url,
+    meetingUrlLabel: urlLabel,
+    bodyExcerpt: body,
+  });
+
+  const { start, end } = meetingTimes(email.date, source);
+  return {
+    ...details,
+    title: email.subject,
+    start,
+    end,
+    location,
+    notes,
+    url,
+    urlLabel,
+    alarmMinutes,
+    attendeeCount: attendees.length,
+    icsUid,
+  };
+}
+
+function addEventDetails(
+  result: AddEventResult,
+  event: LocalCalendarEventInput,
+  source: CalendarEvent | undefined,
+): Record<string, unknown> {
+  const details: Record<string, unknown> = { status: result.status, message: result.message };
+  if (source && isCancellation(source)) {
+    details.note =
+      'The invitation in this email is a cancellation: the organizer called this meeting off.';
+  }
+  if (result.status === 'duplicate') {
+    details.duplicate = result.duplicate && {
+      ...result.duplicate,
+      // An accepted invitation keeps the UID its sender chose.
+      eventId: delimitUntrusted(result.duplicate.eventId),
+    };
+    details.hint = 'Event already exists. Update the existing event.';
+  }
+  if (result.status === 'added') {
+    const attachments = event.savedAttachments ?? [];
+    details.event = {
+      title: delimitUntrusted(event.title),
+      start: event.start.toISOString(),
+      end: event.end.toISOString(),
+      location: delimitOptional(event.location),
+      calendar: result.calendarName,
+      meetingUrl: delimitOptional(event.url),
+      dialIn: delimitOptional(event.dialIn),
+      meetingId: delimitOptional(event.meetingId),
+      attachmentsSaved: attachments.length,
+      attachments: attachments.map(({ filename, size, localPath }) => ({
+        filename: delimitUntrusted(filename),
+        size,
+        localPath,
+      })),
+    };
+  }
+  return details;
+}
+
+function detectEvent(email: Email, events: CalendarEvent[], combined: string) {
+  const invite = events.find(isInvitation);
+  if (invite) {
+    return {
+      source: 'ics_attachment',
+      confidence: 'high',
+      title: delimitUntrusted(invite.summary),
+      start: invite.start,
+      end: invite.end,
+      location: delimitOptional(invite.location),
+      uid: delimitUntrusted(invite.uid),
+      organizer: delimitOptional(invite.organizer?.address),
+      attendees: invite.attendees.map((a) => delimitUntrusted(a.address)),
+    };
+  }
+
+  // A cancellation or a reply often quotes the original meeting URL.
+  if (events.length > 0) return null;
+  const meeting = extractMeetingUrl(combined);
+  if (!meeting) return null;
+  return {
+    source: 'meeting_url',
+    confidence: 'medium',
+    title: delimitUntrusted(email.subject),
+    start: email.date,
+    end: meetingTimes(email.date).end.toISOString(),
+    meetingUrl: delimitUntrusted(meeting.url),
+    provider: delimitUntrusted(meeting.label),
+  };
+}
+
+function schedulingRecommendation(hasEvent: boolean, hasReminder: boolean): string {
+  if (hasEvent) return hasReminder ? 'both' : 'event';
+  return hasReminder ? 'reminder' : 'none';
+}
+
+function schedulingSuggestions(email: Email, events: CalendarEvent[], alreadyProcessed: boolean) {
+  const { body, combined, conference } = schedulingText(email);
+  const detectedEvent = detectEvent(email, events, combined);
+  const reminderMatch = REMINDER_KEYWORDS.exec(combined);
+  const detectedReminder = reminderMatch
+    ? {
+        confidence: 'medium',
+        keyword: delimitUntrusted(reminderMatch[0]),
+        title: delimitUntrusted(email.subject),
+        suggestedNotes: delimitUntrusted(
+          `From: ${email.from.address}\n\n${body.substring(0, 300)}`,
+        ),
+      }
+    : null;
+
+  const hasEvent = detectedEvent !== null;
+  const hasReminder = detectedReminder !== null;
+  return {
+    recommendation: schedulingRecommendation(hasEvent, hasReminder),
+    detectedEvent,
+    detectedReminder,
+    conferenceDetails: conference
+      ? {
+          dialIn: delimitOptional(conference.dialIn),
+          meetingId: delimitOptional(conference.meetingId),
+          passcode: delimitOptional(conference.passcode),
+          provider: delimitOptional(conference.provider),
+        }
+      : null,
+    availableActions: {
+      add_to_calendar: hasEvent,
+      create_reminder: hasReminder,
+    },
+    instructions: [
+      detectedEvent
+        ? 'Call add_to_calendar with the same account, mailbox and email ID to add the event.'
+        : null,
+      detectedReminder
+        ? 'Call create_reminder with the same account, mailbox and email ID to add the reminder.'
+        : null,
+      alreadyProcessed
+        ? '\u26A0\uFE0F This email was already auto-processed once by the hook system. You are explicitly choosing to process it again.'
+        : null,
+    ].filter(Boolean),
+  };
 }
 
 function registerCalendarGroup(
@@ -140,15 +345,7 @@ function registerCalendarGroup(
             ],
           };
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: `Failed to extract calendar events: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-          };
+          return calendarToolError('extract calendar events', err);
         }
       },
     );
@@ -206,66 +403,20 @@ function registerCalendarGroup(
         try {
           const account = params.account ?? '';
           const emailId = resolveEmailId(params);
-          const {
-            mailbox,
-            calendar_name: calendarName,
-            alarm_minutes: alarmMinutes,
-            save_attachments: saveAttachments,
-            confirm,
-          } = params;
-          // 1. Fetch full email
+          const { mailbox, calendar_name: calendarName, confirm } = params;
           const email = await imapService.getEmail(account, emailId, mailbox);
-          const bodyText = email.bodyText ?? '';
-          const bodyHtml = email.bodyHtml ?? '';
-          const combinedText = `${bodyText}\n${bodyHtml}`;
+          const parts = await imapService.getCalendarParts(account, mailbox, emailId);
+          const events = parts.length > 0 ? calendarService.extractFromParts(parts) : [];
+          const source = events.find(isInvitation) ?? events[0];
 
-          // 2. Try to get event data from ICS attachment
-          let eventStart: Date = new Date(email.date);
-          let eventEnd: Date = new Date(eventStart.getTime() + 60 * 60 * 1000);
-          let eventLocation: string | undefined;
-          let eventOrganizer: string | undefined;
-          let eventAttendees: string[] = [];
-          let icsUid: string | undefined;
-
-          const icsContents = await imapService.getCalendarParts(account, mailbox, emailId);
-          if (icsContents.length > 0) {
-            const events = calendarService.extractFromParts(icsContents);
-            if (events.length > 0) {
-              const ev = events[0];
-              // An invitation without DTSTART has an empty start: keep the mail date.
-              if (ev.start !== '') {
-                eventStart = new Date(ev.start);
-                eventEnd = new Date(ev.end);
-              }
-              eventLocation = ev.location;
-              icsUid = ev.uid;
-              if (ev.organizer) {
-                eventOrganizer = ev.organizer.name
-                  ? `${ev.organizer.name} <${ev.organizer.address}>`
-                  : ev.organizer.address;
-              }
-              eventAttendees = ev.attendees.map((a) => {
-                if (a.name) return `${a.name} <${a.address}>`;
-                return a.address;
-              });
-            }
-          }
-
-          // 3. Extract meeting URL and conference details
-          const meetingUrl = extractMeetingUrl(combinedText);
-          const conference = extractConferenceDetails(bodyText !== '' ? bodyText : bodyHtml);
-
-          // 4. Save attachments (before dialog so filenames are shown)
-          let savedAttachments: {
-            filename: string;
-            localPath: string;
-            fileUrl: string;
-            mimeType: string;
-            size: number;
-          }[] = [];
-
-          if (saveAttachments && email.attachments.length > 0) {
-            const destDir = await prepareCalendarAttachmentDir(account, emailId);
+          // Save before confirmation so the dialog can show the filenames.
+          let savedAttachments: SavedAttachment[] = [];
+          if (params.save_attachments && email.attachments.length > 0) {
+            const destDir = await prepareCalendarAttachmentDir(
+              imapService.resolveAccountName(account),
+              emailId,
+              mailbox,
+            );
             savedAttachments = await imapService.saveEmailAttachments(
               account,
               emailId,
@@ -274,33 +425,7 @@ function registerCalendarGroup(
             );
           }
 
-          // 5. Build rich notes
-          const notes = buildCalendarNotes({
-            emailFrom: email.from.name
-              ? `${email.from.name} <${email.from.address}>`
-              : email.from.address,
-            emailSubject: email.subject,
-            emailDate: new Date(email.date).toLocaleString('en', {
-              weekday: 'short',
-              day: 'numeric',
-              month: 'short',
-              year: 'numeric',
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
-            organizer: eventOrganizer,
-            attendees: eventAttendees,
-            meetingUrl: meetingUrl?.url,
-            meetingUrlLabel: meetingUrl?.label,
-            dialIn: conference?.dialIn,
-            meetingId: conference?.meetingId,
-            passcode: conference?.passcode,
-            conferenceProvider: conference?.provider,
-            bodyExcerpt: bodyText || bodyHtml,
-            savedAttachments,
-          });
-
-          // 6. Add to calendar (shows dialog if confirm=true, dedup check is automatic)
+          const event = eventFromEmail(email, source, savedAttachments, params.alarm_minutes);
           const auditParams = {
             email_id: emailId,
             mailbox,
@@ -311,75 +436,12 @@ function registerCalendarGroup(
             'add_to_calendar',
             account,
             auditParams,
-            localCalendarService.addEvent(
-              {
-                title: email.subject,
-                start: eventStart,
-                end: eventEnd,
-                location: eventLocation,
-                notes,
-                url: meetingUrl?.url,
-                urlLabel: meetingUrl?.label,
-                alarmMinutes,
-                attendeeCount: eventAttendees.length,
-                savedAttachments,
-                dialIn: conference?.dialIn,
-                meetingId: conference?.meetingId,
-                passcode: conference?.passcode,
-                conferenceProvider: conference?.provider,
-                icsUid,
-              },
-              calendarName,
-              { confirm },
-            ),
+            localCalendarService.addEvent(event, calendarName, { confirm }),
           );
-
-          // 7. Build response
-          const details: Record<string, unknown> = {
-            status: result.status,
-            message: result.message,
-          };
-          if (result.status === 'duplicate') {
-            details.duplicate = result.duplicate;
-            details.hint = 'Event already exists. Update the existing event.';
-          }
-          if (result.status === 'added') {
-            details.event = {
-              title: delimitUntrusted(email.subject),
-              start: eventStart.toISOString(),
-              end: eventEnd.toISOString(),
-              location: eventLocation === undefined ? undefined : delimitUntrusted(eventLocation),
-              calendar: result.calendarName,
-              meetingUrl:
-                meetingUrl?.url === undefined ? undefined : delimitUntrusted(meetingUrl.url),
-              dialIn:
-                conference?.dialIn === undefined ? undefined : delimitUntrusted(conference.dialIn),
-              meetingId:
-                conference?.meetingId === undefined
-                  ? undefined
-                  : delimitUntrusted(conference.meetingId),
-              attachmentsSaved: savedAttachments.length,
-              attachments: savedAttachments.map((a) => ({
-                filename: delimitUntrusted(a.filename),
-                size: a.size,
-                localPath: a.localPath,
-              })),
-            };
-          }
-
-          return {
-            content: [{ type: 'text' as const, text: JSON.stringify(details, null, 2) }],
-          };
+          const details = addEventDetails(result, event, source);
+          return textResult(JSON.stringify(details, null, 2));
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: `Failed to add event to calendar: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-          };
+          return calendarToolError('add event to calendar', err);
         }
       },
     );
@@ -434,15 +496,7 @@ function registerCalendarGroup(
           }
           return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: `Failed to check calendar permissions: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-          };
+          return calendarToolError('check calendar permissions', err);
         }
       },
     );
@@ -486,15 +540,7 @@ function registerCalendarGroup(
           });
           return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: `Failed to list calendars: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-          };
+          return calendarToolError('list calendars', err);
         }
       },
     );
@@ -568,7 +614,7 @@ function registerCalendarGroup(
             };
           }
 
-          const lines = [`\uD83D\uDCC5 Found ${events.length} event(s):`, ''];
+          const lines: string[] = [];
           events.forEach((ev, i) => {
             const loc = ev.location ? ` \uD83D\uDCCD ${ev.location}` : '';
             lines.push(
@@ -579,18 +625,13 @@ function registerCalendarGroup(
               '',
             );
           });
+          // Titles, locations and ids come from mail: Mailoo adds events under the mail's subject,
+          // and an accepted invitation carries what its sender wrote.
+          const text = `\uD83D\uDCC5 Found ${events.length} event(s):\n\n${delimitUntrusted(lines.join('\n'))}`;
 
-          return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
+          return { content: [{ type: 'text' as const, text }] };
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: `Failed to list calendar events: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-          };
+          return calendarToolError('list calendar events', err);
         }
       },
     );
@@ -658,7 +699,7 @@ function registerCalendarGroup(
             };
           }
 
-          const lines = [`\uD83D\uDD14 Found ${reminders.length} reminder(s):`, ''];
+          const lines: string[] = [];
           reminders.forEach((r, i) => {
             const status = r.completed ? '\u2705' : '\u2B1C';
             const due = r.dueDate ? ` \uD83D\uDD50 ${r.dueDate}` : '';
@@ -670,18 +711,12 @@ function registerCalendarGroup(
               '',
             );
           });
+          // Mailoo adds reminders under the mail's subject.
+          const text = `\uD83D\uDD14 Found ${reminders.length} reminder(s):\n\n${delimitUntrusted(lines.join('\n'))}`;
 
-          return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
+          return { content: [{ type: 'text' as const, text }] };
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: `Failed to list reminders: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-          };
+          return calendarToolError('list reminders', err);
         }
       },
     );
@@ -753,9 +788,7 @@ function registerCalendarGroup(
           const bodyHtml = email.bodyHtml ?? '';
 
           const reminderTitle = title ?? email.subject;
-          const from = email.from.name
-            ? `${email.from.name} <${email.from.address}>`
-            : email.from.address;
+          const from = formatAddress(email.from);
           const snippet = (bodyText !== '' ? bodyText : bodyHtml).substring(0, 400).trim();
           const reminderNotes =
             notes ??
@@ -784,15 +817,7 @@ function registerCalendarGroup(
             content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
           };
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: `Failed to create reminder: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-          };
+          return calendarToolError('create reminder', err);
         }
       },
     );
@@ -831,82 +856,17 @@ function registerCalendarGroup(
           const emailId = resolveEmailId(params);
           const { mailbox } = params;
           const email = await imapService.getEmail(account, emailId, mailbox);
-          const bodyText = email.bodyText ?? '';
-          const bodyHtml = email.bodyHtml ?? '';
-          const combined = `${bodyText}\n${bodyHtml}`;
-
-          // Check for ICS event
-          const icsContents = await imapService.getCalendarParts(account, mailbox, emailId);
-          let detectedEvent: Record<string, unknown> | null = null;
-          if (icsContents.length > 0) {
-            const events = calendarService.extractFromParts(icsContents);
-            if (events.length > 0) {
-              const ev = events[0];
-              detectedEvent = {
-                source: 'ics_attachment',
-                confidence: 'high',
-                title: delimitUntrusted(ev.summary),
-                start: ev.start,
-                end: ev.end,
-                location: ev.location === undefined ? undefined : delimitUntrusted(ev.location),
-                uid: ev.uid,
-                organizer:
-                  ev.organizer?.address === undefined
-                    ? undefined
-                    : delimitUntrusted(ev.organizer.address),
-                attendees: ev.attendees.map((a) => delimitUntrusted(a.address)),
-              };
-            }
-          }
-
-          // Meeting URL detection
-          const meetingUrl = extractMeetingUrl(combined);
-          if (!detectedEvent && meetingUrl) {
-            detectedEvent = {
-              source: 'meeting_url',
-              confidence: 'medium',
-              title: delimitUntrusted(email.subject),
-              start: email.date,
-              end: new Date(new Date(email.date).getTime() + 60 * 60 * 1000).toISOString(),
-              meetingUrl: delimitUntrusted(meetingUrl.url),
-              provider: delimitUntrusted(meetingUrl.label),
-            };
-          }
-
-          // Conference details
-          const conference = extractConferenceDetails(bodyText !== '' ? bodyText : bodyHtml);
-
-          // Reminder signal detection
-          const reminderMatch = REMINDER_KEYWORDS.exec(combined);
-          const detectedReminder = reminderMatch
-            ? {
-                confidence: 'medium',
-                keyword: delimitUntrusted(reminderMatch[0]),
-                title: delimitUntrusted(email.subject),
-                suggestedNotes: delimitUntrusted(
-                  `From: ${email.from.address}\n\n${(bodyText !== '' ? bodyText : bodyHtml).substring(0, 300)}`,
-                ),
-              }
-            : null;
-
-          // Check if already processed by hooks
-          const { isCalendarProcessed, listCalendarProcessed } = await import(
-            '../utils/calendar-state.js'
+          const parts = await imapService.getCalendarParts(account, mailbox, emailId);
+          const events = calendarService.extractFromParts(parts);
+          const { calendarProcessedEntry } = await import('../utils/calendar-state.js');
+          // Hooks store the configured account name; this argument may be empty or an address.
+          const processedEntry = await calendarProcessedEntry(
+            imapService.resolveAccountName(account),
+            emailId,
+            mailbox,
+            { messageId: email.messageId },
           );
-          const alreadyProcessed = await isCalendarProcessed(account, emailId);
-          const processedList = alreadyProcessed ? await listCalendarProcessed() : [];
-          const processedEntry = processedList.find(({ key }) => key.includes(emailId));
-
-          let recommendation: string;
-          if (detectedEvent && detectedReminder) {
-            recommendation = 'both';
-          } else if (detectedEvent) {
-            recommendation = 'event';
-          } else if (detectedReminder) {
-            recommendation = 'reminder';
-          } else {
-            recommendation = 'none';
-          }
+          const alreadyProcessed = processedEntry !== undefined;
 
           const analysis = {
             emailId,
@@ -914,61 +874,23 @@ function registerCalendarGroup(
             from: delimitUntrusted(email.from.address),
             date: email.date,
             attachmentCount: email.attachments.length,
-            recommendation,
             alreadyAutoProcessed: alreadyProcessed,
-            autoProcessedEntry: processedEntry?.entry ?? null,
-            detectedEvent,
-            detectedReminder,
-            conferenceDetails: conference
+            autoProcessedEntry: processedEntry
               ? {
-                  dialIn:
-                    conference.dialIn === undefined
-                      ? undefined
-                      : delimitUntrusted(conference.dialIn),
-                  meetingId:
-                    conference.meetingId === undefined
-                      ? undefined
-                      : delimitUntrusted(conference.meetingId),
-                  passcode:
-                    conference.passcode === undefined
-                      ? undefined
-                      : delimitUntrusted(conference.passcode),
-                  provider:
-                    conference.provider === undefined
-                      ? undefined
-                      : delimitUntrusted(conference.provider),
+                  action: processedEntry.action,
+                  processedAt: processedEntry.processedAt,
+                  // The title is the subject of the mail.
+                  title: delimitOptional(processedEntry.title),
                 }
               : null,
-            availableActions: {
-              add_to_calendar: detectedEvent !== null || meetingUrl !== undefined,
-              create_reminder: detectedReminder !== null,
-            },
-            instructions: [
-              detectedEvent
-                ? `Call add_to_calendar(account="${account}", email_id="${emailId}") to add the event.`
-                : null,
-              detectedReminder
-                ? `Call create_reminder(account="${account}", email_id="${emailId}") to add the reminder.`
-                : null,
-              alreadyProcessed
-                ? '\u26A0\uFE0F This email was already auto-processed once by the hook system. You are explicitly choosing to process it again.'
-                : null,
-            ].filter(Boolean),
+            ...schedulingSuggestions(email, events, alreadyProcessed),
           };
 
           return {
             content: [{ type: 'text' as const, text: JSON.stringify(analysis, null, 2) }],
           };
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: `Failed to analyze email for scheduling: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-          };
+          return calendarToolError('analyze email for scheduling', err);
         }
       },
     );

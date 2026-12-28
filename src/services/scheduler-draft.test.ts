@@ -7,21 +7,18 @@ import { createService } from '../test-support/scheduler-fixtures.js';
 const SEND_AT = '2028-01-16T00:00:00.000Z';
 const HTML_BODY = { body: '<p>The figures are attached.</p>', html: true };
 
-/**
- * Schedules one email with `content` as its body and html flag, IMAP accepting the draft
- * as message 42 in Drafts, then runs `body` after its send time. schedule() refuses a send
- * time that is not in the future, so the clock sits a day before the send time while scheduling.
- */
+/** schedule() requires a future send time, so advance the clock only after it queues the email. */
 async function withScheduledDraft(
   content: { body: string; html?: boolean },
   body: (under: ReturnType<typeof createService>) => Promise<void>,
+  draft: { id: number; uidValidity?: string } = { id: 42, uidValidity: '123' },
 ): Promise<void> {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2028-01-15T00:00:00.000Z'));
   const queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-draft-'));
   try {
     const under = createService(queueDir);
-    under.imap.saveDraft.mockResolvedValue({ id: 42, mailbox: 'Drafts' });
+    under.imap.saveDraft.mockResolvedValue({ ...draft, mailbox: '[Gmail]/Drafts' });
     await under.service.schedule('personal', {
       to: ['to@example.com'],
       cc: ['cc@example.com'],
@@ -76,15 +73,42 @@ describe('scheduled email IMAP draft', () => {
     });
   });
 
-  it('should delete the draft from the mailbox IMAP saved it in once the email is sent', async () => {
+  it('should persist the APPEND identity in the pending queue', async () => {
+    await withScheduledDraft(HTML_BODY, async ({ service }) => {
+      expect(await service.list()).toMatchObject([
+        { draftMessageId: '42', draftMailbox: '[Gmail]/Drafts', draftUidValidity: '123' },
+      ]);
+    });
+  });
+
+  it('should use the UIDVALIDITY saved at APPEND when deleting a sent draft', async () => {
     await withScheduledDraft(HTML_BODY, async ({ imap, smtp, service }) => {
       await service.checkAndSend();
       expect({
         sends: smtp.sendEmail.mock.calls.length,
         deletes: imap.deleteEmail.mock.calls,
-      }).toEqual({ sends: 1, deletes: [['personal', '42', 'Drafts']] });
+      }).toEqual({ sends: 1, deletes: [['personal', '42', '[Gmail]/Drafts', false, '123']] });
     });
   });
+
+  it.each([{ id: 0 }, { id: 42 }, { id: 42, uidValidity: '0' }, { id: 0, uidValidity: '123' }])(
+    'should send once and keep the draft when APPEND lacks a usable identity (%j)',
+    async (draft) => {
+      await withScheduledDraft(
+        HTML_BODY,
+        async ({ imap, smtp, service }) => {
+          const first = await service.checkAndSend();
+          const second = await service.checkAndSend();
+          expect({
+            sent: [first.sent, second.sent],
+            sends: smtp.sendEmail.mock.calls.length,
+            deletes: imap.deleteEmail.mock.calls,
+          }).toEqual({ sent: [1, 0], sends: 1, deletes: [] });
+        },
+        draft,
+      );
+    },
+  );
 
   it('should count the email sent and not send it again when deleting its draft fails', async () => {
     await withScheduledDraft(HTML_BODY, async ({ imap, smtp, service }) => {

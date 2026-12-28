@@ -193,32 +193,6 @@ describe('Email Management Operations', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // find_email_folder
-  // ---------------------------------------------------------------------------
-
-  describe('findEmailFolder', () => {
-    it('should find which folder an email belongs to', async () => {
-      await seedEmail({ subject: 'Find folder test' });
-      await waitForDelivery('Find folder test');
-
-      const list = await services.imapService.listEmails(TEST_ACCOUNT_NAME, {
-        subject: 'Find folder test',
-      });
-      const emailId = list.items[0].id;
-
-      const result = await services.imapService.findEmailFolder(
-        TEST_ACCOUNT_NAME,
-        emailId,
-        'INBOX',
-      );
-
-      expect(result).toBeDefined();
-      expect(result.folders).toBeInstanceOf(Array);
-      expect(result.folders.length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  // ---------------------------------------------------------------------------
   // bulk operations
   // ---------------------------------------------------------------------------
 
@@ -334,6 +308,40 @@ describe('Email Management Operations', () => {
       expect({ folder: await uidsIn(folder), inbox: await uidsIn('INBOX') }).toEqual({
         folder: [],
         inbox: inboxBefore,
+      });
+    });
+  });
+
+  // The server answers OK to a change of a UID that is gone, as after a move by another client.
+  describe('a message that is no longer in the mailbox', () => {
+    async function movedAway(): Promise<string> {
+      const subject = 'Gone before a bulk move';
+      await seedEmail({ subject });
+      await waitForDelivery(subject);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+      await services.imapService.moveEmail(TEST_ACCOUNT_NAME, items[0].id, 'INBOX', 'Trash');
+      return items[0].id;
+    }
+
+    it('should count as failed in a bulk move that moves the others', async () => {
+      const gone = Number(await movedAway());
+      const subject = 'Still here for a bulk move';
+      await seedEmail({ subject });
+      await waitForDelivery(subject);
+      const { items } = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { subject });
+
+      const result = await services.imapService.bulkMove(
+        TEST_ACCOUNT_NAME,
+        [gone, Number(items[0].id)],
+        'INBOX',
+        'Trash',
+      );
+
+      expect(result).toEqual({
+        total: 2,
+        succeeded: 1,
+        failed: 1,
+        errors: [`UIDs missing before write: ${gone}`],
       });
     });
   });

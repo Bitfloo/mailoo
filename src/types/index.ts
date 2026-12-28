@@ -5,6 +5,7 @@
 import type { ToolsetProfile } from './config.js';
 
 export type { ToolsetProfile } from './config.js';
+export type { ScheduledEmail } from './scheduled-email.js';
 
 // ---------------------------------------------------------------------------
 // Address
@@ -254,6 +255,8 @@ export interface OutgoingAttachment {
 export interface Email extends EmailMeta {
   cc?: EmailAddress[];
   bcc?: EmailAddress[];
+  /** Where the sender asks replies to go. Absent when that is the From address. */
+  replyTo?: EmailAddress[];
   bodyText?: string;
   bodyHtml?: string;
   messageId: string;
@@ -272,6 +275,10 @@ export interface SendResult {
   status: 'sent' | 'failed';
   /** False when SMTP succeeded but IMAP APPEND to Sent failed. */
   savedToSent: boolean;
+  /** Recipients the server refused while it took the mail for the others. Absent when none. */
+  rejected?: string[];
+  /** reply_email only: who the reply was addressed to, worked out from the original. */
+  recipients?: string[];
   /** send_draft only: false when the mail was sent but the draft could not be removed. */
   draftDeleted?: boolean;
 }
@@ -412,30 +419,4 @@ export interface LabelInfo {
   name: string;
   path?: string;
   strategy: LabelStrategyType;
-}
-
-// ---------------------------------------------------------------------------
-// Scheduling
-// ---------------------------------------------------------------------------
-
-export interface ScheduledEmail {
-  id: string;
-  account: string;
-  to: string[];
-  cc?: string[];
-  bcc?: string[];
-  subject: string;
-  body: string;
-  html: boolean;
-  sendAt: string;
-  createdAt: string;
-  status: 'pending' | 'sending' | 'sent' | 'failed';
-  attempts: number;
-  lastError?: string;
-  draftMessageId?: string;
-  draftMailbox?: string;
-  inReplyTo?: string;
-  references?: string[];
-  sentAt?: string;
-  sentMessageId?: string;
 }

@@ -5,7 +5,8 @@
  */
 
 import { join } from 'node:path';
-import type { FetchMessageObject, ImapFlow } from 'imapflow';
+import type { FetchMessageObject, ImapFlow, ListResponse } from 'imapflow';
+import { z } from 'zod';
 import type { IConnectionManager } from '../connections/types.js';
 import { sanitizeAttachmentFilename } from '../safety/local-paths.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
@@ -46,7 +47,11 @@ import formatSize from '../utils/format-size.js';
 import toIsoDate from '../utils/iso-date.js';
 import compileRfc822 from '../utils/mail-compose.js';
 import MAX_MIME_DEPTH from '../utils/mime-depth.js';
-import ensurePrivateDir, { assertOwnDirectory, writePrivateFile } from '../utils/private-dir.js';
+import ensurePrivateDir, {
+  assertOwnDirectory,
+  tightenFilesIn,
+  writePrivateFile,
+} from '../utils/private-dir.js';
 import {
   checkUidValidity,
   fetchPresentUids,
@@ -121,6 +126,28 @@ async function searchUids(
   }
 }
 
+// imapflow can omit invalid dates. Date alone also normalizes 30 February into March.
+const searchDateInput = z.union([z.iso.date(), z.iso.datetime({ offset: true, local: true })]);
+
+function searchDate(name: 'since' | 'before', value: string | undefined): Date | undefined {
+  if (value === undefined) return undefined;
+  const date = new Date(value);
+  if (!searchDateInput.safeParse(value).success || Number.isNaN(date.getTime())) {
+    throw new Error(`${name} must be an ISO 8601 date such as 2026-10-01, got "${value}"`);
+  }
+  return date;
+}
+
+// IMAP compares whole bytes strictly. Rounding to nearest would drop an
+// eligible message just below a fractional upper bound or just above a lower one.
+function searchSize(kind: 'larger' | 'smaller', kib: number): number {
+  const bytes = kib * 1024;
+  const limit = kind === 'larger' ? Math.floor(bytes) : Math.ceil(bytes);
+  if (!Number.isSafeInteger(limit)) throw new Error('Invalid IMAP search size');
+  // imapflow omits zero. SMALLER 1 excludes every nonempty message.
+  return Math.max(kind === 'larger' ? 0 : 1, limit);
+}
+
 function parseAddress(addr: { name?: string; address?: string } | undefined): EmailAddress {
   return {
     name: addr?.name ?? undefined,
@@ -131,6 +158,18 @@ function parseAddress(addr: { name?: string; address?: string } | undefined): Em
 function parseAddresses(addrs: { name?: string; address?: string }[] | undefined): EmailAddress[] {
   if (!addrs) return [];
   return addrs.map(parseAddress);
+}
+
+/** IMAP servers repeat From as the ENVELOPE reply-to when the message has no Reply-To header. */
+function replyToOf(
+  envelope: Record<string, unknown>,
+  from: EmailAddress,
+): EmailAddress[] | undefined {
+  const replyTo = parseAddresses(
+    (envelope.replyTo as Record<string, string>[] | undefined)?.filter((a) => a.address),
+  );
+  const isFrom = replyTo.every((a) => a.address.toLowerCase() === from.address.toLowerCase());
+  return isFrom ? undefined : replyTo;
 }
 
 function hasAttachments(bodyStructure: unknown, depth = 0): boolean {
@@ -246,6 +285,30 @@ function attachmentMeta({
   // Quoted-printable keeps the reported size: unlike base64, its overhead depends on the content.
   if (encoding !== 'base64') return { filename, mimeType, size };
   return { filename, mimeType, size: decodedBase64Size(size), sizeIsEstimate: true };
+}
+
+/** A file of a draft, in the shape nodemailer attaches it. */
+export interface DraftFile {
+  filename: string | false;
+  contentType: string;
+  contentDisposition: 'attachment' | 'inline';
+  /** What the HTML names in `cid:`; without it an inline image shows as a broken one. */
+  cid?: string;
+  content: Buffer;
+}
+
+/** Every part of a message that holds no other part. An attached message counts as one file. */
+function leafParts(
+  bodyStructure: unknown,
+  depth = 0,
+): (Record<string, unknown> & { part: string })[] {
+  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return [];
+  const bs = bodyStructure as Record<string, unknown>;
+  if (mimeTypeOf(bs).startsWith('multipart/')) {
+    return ((bs.childNodes ?? []) as unknown[]).flatMap((child) => leafParts(child, depth + 1));
+  }
+  // imapflow gives the only part of a message no number; RFC 3501 calls it 1.
+  return [{ ...bs, part: typeof bs.part === 'string' && bs.part ? bs.part : '1' }];
 }
 
 function extractAttachments(bodyStructure: unknown): AttachmentMeta[] {
@@ -458,30 +521,100 @@ function decodeLeafText(octets: Buffer, leaf: TextMimeLeaf): string {
 export const TEXT_PART_MAX_BYTES = 4 * MAX_HTML_INPUT_CHARS;
 export const TEXT_PART_TRUNCATED_NOTE = `\n\n… (text part cut at ${TEXT_PART_MAX_BYTES} bytes when downloaded)`;
 
+/** The text of one leaf up to the ceiling, or undefined when the server sent nothing to read. */
+async function readTextLeaf(
+  client: ImapFlow,
+  uid: number,
+  leaf: TextMimeLeaf,
+): Promise<{ text: string; cut: boolean } | undefined> {
+  const { wholeMessage } = leaf;
+  const downloaded = await downloadPart(
+    client,
+    String(uid),
+    leaf.part,
+    wholeMessage ? EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES : TEXT_PART_MAX_BYTES,
+  );
+  if (!downloaded) return undefined;
+  const octets = wholeMessage ? messageBody(downloaded.content) : downloaded.content;
+  if (!octets) return undefined;
+  const kept = octets.subarray(0, TEXT_PART_MAX_BYTES);
+  return {
+    text: wholeMessage ? decodeLeafText(kept, leaf) : kept.toString('utf-8'),
+    cut: downloaded.truncated || octets.length > TEXT_PART_MAX_BYTES,
+  };
+}
+
 async function downloadMimePart(
   client: ImapFlow,
   uid: number,
   leaf: TextMimeLeaf,
 ): Promise<string | undefined> {
   try {
-    const { wholeMessage } = leaf;
-    const downloaded = await downloadPart(
-      client,
-      String(uid),
-      leaf.part,
-      wholeMessage ? EMBEDDED_HEADERS_MAX_BYTES + TEXT_PART_MAX_BYTES : TEXT_PART_MAX_BYTES,
-    );
-    if (!downloaded) return undefined;
-    const octets = wholeMessage ? messageBody(downloaded.content) : downloaded.content;
-    if (!octets) return undefined;
-    const cut = downloaded.truncated || octets.length > TEXT_PART_MAX_BYTES;
-    const kept = octets.subarray(0, TEXT_PART_MAX_BYTES);
-    const text = wholeMessage ? decodeLeafText(kept, leaf) : kept.toString('utf-8');
-    if (looksLikeRawMime(text)) return undefined;
-    return cut ? `${text}${TEXT_PART_TRUNCATED_NOTE}` : text;
+    const read = await readTextLeaf(client, uid, leaf);
+    if (!read || looksLikeRawMime(read.text)) return undefined;
+    return read.cut ? `${read.text}${TEXT_PART_TRUNCATED_NOTE}` : read.text;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The text of one leaf for a mail that is about to be sent. What is missing here is missing from
+ * the sent mail, and a sent draft is deleted, so a part that cannot be read in full is an error.
+ */
+async function downloadWholeMimePart(
+  client: ImapFlow,
+  uid: number,
+  leaf: TextMimeLeaf,
+): Promise<string> {
+  const read = await readTextLeaf(client, uid, leaf);
+  if (read && !read.cut) return read.text;
+  // Some servers answer NIL for an empty part.
+  if (!read && leaf.node.size === 0) return '';
+  throw new Error(
+    read
+      ? `The text of email ${uid} is over ${TEXT_PART_MAX_BYTES} bytes and would be sent cut`
+      : `The server returned no content for text part ${leaf.part} of email ${uid}`,
+  );
+}
+
+/** What a draft holds besides the text parts that become the body of the sent mail. */
+async function fetchDraftFiles(
+  client: ImapFlow,
+  uid: string,
+  msg: FetchMessageObject,
+  maxBytes: number,
+): Promise<DraftFile[]> {
+  const text = Object.values(findTextMimeParts(msg.bodyStructure));
+  // An attached message can share its number with the text read out of it, and is still a file.
+  const others = leafParts(msg.bodyStructure).filter(
+    (bs) => !(text.includes(bs.part) && mimeTypeOf(bs).startsWith('text/')),
+  );
+  const files: DraftFile[] = [];
+  let remaining = maxBytes;
+  // eslint-disable-next-line no-restricted-syntax -- one download at a time per connection
+  for (const bs of others) {
+    const { filename, name } = partParameters(bs);
+    // eslint-disable-next-line no-await-in-loop
+    const read = await downloadPart(client, uid, bs.part, remaining);
+    if (read?.truncated) {
+      throw new Error(
+        `Part ${bs.part} of draft ${uid} exceeds the ${maxBytes} byte attachment budget`,
+      );
+    }
+    if (!read || (read.content.length === 0 && bs.size !== 0)) {
+      throw new Error(`The server returned no content for part ${bs.part} of draft ${uid}`);
+    }
+    remaining -= read.content.length;
+    files.push({
+      filename: filename ?? name ?? false,
+      contentType: mimeTypeOf(bs) || 'application/octet-stream',
+      contentDisposition: bs.disposition === 'attachment' ? 'attachment' : 'inline',
+      ...(typeof bs.id === 'string' && bs.id ? { cid: bs.id.replace(/^<|>$/g, '') } : {}),
+      content: read.content,
+    });
+  }
+  return files;
 }
 
 /** Default per-attachment limit for saveEmailAttachments. */
@@ -503,6 +636,7 @@ async function writeAttachmentParts(
   await assertOwnDirectory(destDir, 'calendar attachments directory');
   await ensurePrivateDir(destDir);
   await assertOwnDirectory(destDir, 'calendar attachments directory');
+  await tightenFilesIn(destDir);
   const saved: SavedAttachment[] = [];
   const usedNames = new Set<string>();
   // eslint-disable-next-line no-restricted-syntax
@@ -537,6 +671,12 @@ async function writeAttachmentParts(
 
 /** get_thread fetches each message in full; a mailing-list thread can run to hundreds. */
 export const MAX_THREAD_MESSAGES = 50;
+
+/**
+ * The sender chooses how many ids a References header names, and each costs three SEARCHes with
+ * the mailbox locked. Twice the messages leaves room for parents the mailbox does not hold.
+ */
+export const MAX_THREAD_IDS = 2 * MAX_THREAD_MESSAGES;
 
 const THREAD_HEADERS = ['Message-ID', 'References', 'In-Reply-To'];
 
@@ -577,33 +717,38 @@ async function collectThreadIds(client: ImapFlow, uids: number[], ids: Set<strin
 }
 
 /**
- * UIDs of the thread around messageId, at most max. A reply may name only the
- * message it answers, in In-Reply-To, so the ids of every message found are
- * searched in turn until no new message turns up.
+ * UIDs of the thread around messageId. A reply may name only the message it
+ * answers, in In-Reply-To, so the ids of every message found are searched in
+ * turn until no new message turns up. `truncated` says that a cap ended the
+ * search first, so the thread may have more messages.
  */
-async function findThreadUids(client: ImapFlow, messageId: string, max: number): Promise<number[]> {
+async function findThreadUids(
+  client: ImapFlow,
+  messageId: string,
+): Promise<{ uids: number[]; truncated: boolean }> {
   const ids = new Set([messageId]);
   const searched = new Set<string>();
   const found = new Set<number>();
   const read = new Set<number>();
-  let unread: number[] = [];
-  do {
+  while (searched.size < ids.size) {
     for (const id of [...ids].filter((known) => !searched.has(known))) {
-      if (found.size >= max) break;
+      if (found.size >= MAX_THREAD_MESSAGES || searched.size >= MAX_THREAD_IDS) break;
       searched.add(id);
       for (const uid of await searchThreadHeaders(client, id)) found.add(uid);
     }
-    unread = [...found].filter((uid) => !read.has(uid));
-    if (unread.length > 0 && found.size < max) {
-      for (const uid of unread) read.add(uid);
-      await collectThreadIds(client, unread, ids);
-    }
-  } while (unread.length > 0 && found.size < max);
-  return [...found].slice(0, max);
+    const unread = [...found].filter((uid) => !read.has(uid));
+    if (!unread.length || found.size >= MAX_THREAD_MESSAGES) break;
+    for (const uid of unread) read.add(uid);
+    await collectThreadIds(client, unread, ids);
+  }
+  return {
+    uids: [...found].slice(0, MAX_THREAD_MESSAGES),
+    truncated: found.size >= MAX_THREAD_MESSAGES || searched.size < ids.size,
+  };
 }
 /* eslint-enable no-await-in-loop, no-restricted-syntax */
 
-const FALLBACK_SOURCE_MAX_BYTES = 65_536;
+export const FALLBACK_SOURCE_MAX_BYTES = 65_536;
 export const FALLBACK_SOURCE_TRUNCATED_NOTE = `\n\n… (message source cut at ${FALLBACK_SOURCE_MAX_BYTES} bytes when downloaded)`;
 const PREVIEW_MAX_CHARS = 200;
 /**
@@ -617,7 +762,9 @@ const PREVIEW_PART_MAX_BYTES = 4096;
 // In-Reply-To rides along because some servers (GreenMail among them) leave it out of ENVELOPE.
 const MESSAGE_HEADER_FIELDS = ['references', 'in-reply-to', 'content-type'];
 
-function parseHeaderBlock(headerBlock: string): Record<string, string> {
+function parseHeaderBlock(raw: unknown): Record<string, string> {
+  const headerBlock = Buffer.isBuffer(raw) ? raw.toString('utf-8') : raw;
+  if (typeof headerBlock !== 'string') return {};
   const headers: Record<string, string> = {};
   const unfolded = headerBlock.replace(/\r?\n[ \t]+/g, ' ');
   unfolded.split(/\r?\n/).forEach((line) => {
@@ -635,27 +782,11 @@ function parseHeaderBlock(headerBlock: string): Record<string, string> {
 
 export function extractReferences(
   msg: Record<string, unknown>,
-  parsedHeaders?: Record<string, string>,
+  parsedHeaders = parseHeaderBlock(msg.headers),
 ): string[] | undefined {
-  if (parsedHeaders?.references) {
+  if (parsedHeaders.references) {
     const refs = parsedHeaders.references.split(/\s+/).filter(Boolean);
     if (refs.length > 0) return refs;
-  }
-
-  if (msg.headers) {
-    let rawHeaders = '';
-    if (Buffer.isBuffer(msg.headers)) {
-      rawHeaders = msg.headers.toString('utf-8');
-    } else if (typeof msg.headers === 'string') {
-      rawHeaders = msg.headers;
-    }
-    if (rawHeaders) {
-      const hdrs = parseHeaderBlock(rawHeaders);
-      if (hdrs.references) {
-        const refs = hdrs.references.split(/\s+/).filter(Boolean);
-        if (refs.length > 0) return refs;
-      }
-    }
   }
 
   if (msg.source && Buffer.isBuffer(msg.source)) {
@@ -937,88 +1068,104 @@ async function pageMatches(
   };
 }
 
+interface EmailReadOptions {
+  /** Fail when the text cannot be read in full, instead of returning what there is of it. */
+  wholeText?: boolean;
+  expectedUidValidity?: string;
+}
+
+async function fetchMessage(
+  client: ImapFlow,
+  uid: string,
+  mailbox: string,
+): Promise<FetchMessageObject> {
+  const msg = await client.fetchOne(
+    uid,
+    { uid: true, envelope: true, flags: true, bodyStructure: true, headers: MESSAGE_HEADER_FIELDS },
+    { uid: true },
+  );
+  if (!msg) throw new Error(`Email ${uid} not found in ${mailbox}`);
+  return msg;
+}
+
+async function fallbackSource(client: ImapFlow, uid: number, wholeText: boolean) {
+  try {
+    const message = await client.fetchOne(
+      String(uid),
+      { uid: true, source: { start: 0, maxLength: FALLBACK_SOURCE_MAX_BYTES } },
+      { uid: true },
+    );
+    // A refused FETCH resolves false. Sending this draft as empty would lose its text.
+    if (!message || !Buffer.isBuffer(message.source)) {
+      throw new Error(`The server returned no source for email ${uid}`);
+    }
+    return message.source;
+  } catch (error) {
+    if (wholeText) throw error;
+    return undefined;
+  }
+}
+
+function sourceBody(
+  source: Buffer,
+  uid: number,
+  headers: Record<string, string>,
+  { wholeText, partial, needBody }: { wholeText: boolean; partial: boolean; needBody: boolean },
+): Pick<Email, 'headers' | 'bodyText' | 'bodyHtml'> {
+  // A server can ignore a partial FETCH and send the full message up to the literal cap.
+  const cut = partial && source.length > FALLBACK_SOURCE_MAX_BYTES;
+  const raw = (cut ? source.subarray(0, FALLBACK_SOURCE_MAX_BYTES) : source).toString('utf-8');
+  const headerEnd = raw.indexOf('\r\n\r\n');
+  if (headerEnd < 0) return { headers };
+  const merged = { ...parseHeaderBlock(raw.slice(0, headerEnd)), ...headers };
+  const contentType = (merged['content-type'] ?? '').toLowerCase();
+  if (!needBody || contentType.includes('multipart/')) return { headers: merged };
+  // A full window is all a server that honours the partial FETCH shows of a longer source.
+  if (wholeText && source.length >= FALLBACK_SOURCE_MAX_BYTES) {
+    throw new Error(
+      `Email ${uid} is over ${FALLBACK_SOURCE_MAX_BYTES} bytes and its text could not be located, so it would be sent cut`,
+    );
+  }
+  const body = `${raw.slice(headerEnd + 4)}${cut ? FALLBACK_SOURCE_TRUNCATED_NOTE : ''}`;
+  return contentType.includes('text/html')
+    ? { headers: merged, bodyHtml: body }
+    : { headers: merged, bodyText: body };
+}
+
 async function messageToEmail(
   msg: Record<string, unknown>,
   client: ImapFlow,
   uid: number,
+  { wholeText = false }: EmailReadOptions = {},
 ): Promise<Email> {
   const meta = messageToEmailMeta(msg);
   const envelope = (msg.envelope ?? {}) as Record<string, unknown>;
 
-  let bodyText: string | undefined;
-  let bodyHtml: string | undefined;
-  let headers: Record<string, string> = {};
-
-  if (msg.headers) {
-    let rawHeaders = '';
-    if (Buffer.isBuffer(msg.headers)) {
-      rawHeaders = msg.headers.toString('utf-8');
-    } else if (typeof msg.headers === 'string') {
-      rawHeaders = msg.headers;
-    }
-    if (rawHeaders) {
-      headers = parseHeaderBlock(rawHeaders);
-    }
-  }
-
+  const parsed = parseHeaderBlock(msg.headers);
   const parts = findTextMimeLeaves(msg.bodyStructure);
-  if (parts.plain) {
-    const plain = await downloadMimePart(client, uid, parts.plain);
-    if (plain !== undefined) bodyText = plain;
-  }
-  if (parts.html) {
-    const html = await downloadMimePart(client, uid, parts.html);
-    if (html !== undefined) bodyHtml = html;
-  }
-
-  let sourceBuffer = Buffer.isBuffer(msg.source) ? msg.source : undefined;
-  let sourceCut = false;
-  if (!parts.plain && !parts.html && !sourceBuffer) {
-    try {
-      const fallbackMsg = await client.fetchOne(
-        String(uid),
-        { uid: true, source: { start: 0, maxLength: FALLBACK_SOURCE_MAX_BYTES } },
-        { uid: true },
-      );
-      if (fallbackMsg && typeof fallbackMsg === 'object' && 'source' in fallbackMsg) {
-        const fbSource = (fallbackMsg as unknown as Record<string, unknown>).source;
-        if (Buffer.isBuffer(fbSource)) {
-          // A server that ignores the partial FETCH sends the whole message, up to the literal cap.
-          sourceCut = fbSource.length > FALLBACK_SOURCE_MAX_BYTES;
-          sourceBuffer = sourceCut ? fbSource.subarray(0, FALLBACK_SOURCE_MAX_BYTES) : fbSource;
-        }
-      }
-    } catch {
-      // Ignore fallback fetch errors
-    }
-  }
-
-  if (sourceBuffer) {
-    const raw = sourceBuffer.toString('utf-8');
-    const headerEnd = raw.indexOf('\r\n\r\n');
-    if (headerEnd >= 0) {
-      const parsedFromSource = parseHeaderBlock(raw.slice(0, headerEnd));
-      headers = { ...parsedFromSource, ...headers };
-
-      if (bodyText === undefined && bodyHtml === undefined) {
-        const body = `${raw.slice(headerEnd + 4)}${sourceCut ? FALLBACK_SOURCE_TRUNCATED_NOTE : ''}`;
-        const contentType = (headers['content-type'] ?? '').toLowerCase();
-        if (contentType.includes('multipart/')) {
-          // Container — leaf parts are downloaded above.
-        } else if (contentType.includes('text/html')) {
-          bodyHtml = body;
-        } else {
-          bodyText = body;
-        }
-      }
-    }
-  }
+  const download = wholeText ? downloadWholeMimePart : downloadMimePart;
+  const plain = parts.plain ? await download(client, uid, parts.plain) : undefined;
+  const html = parts.html ? await download(client, uid, parts.html) : undefined;
+  let source = Buffer.isBuffer(msg.source) ? msg.source : undefined;
+  const partial = !source && !parts.plain && !parts.html;
+  if (partial) source = await fallbackSource(client, uid, wholeText);
+  const fallback = source
+    ? sourceBody(source, uid, parsed, {
+        wholeText,
+        partial,
+        needBody: plain === undefined && html === undefined,
+      })
+    : undefined;
+  const headers = fallback?.headers ?? parsed;
+  const bodyText = plain ?? fallback?.bodyText;
+  const bodyHtml = html ?? fallback?.bodyHtml;
 
   return {
     ...meta,
     preview: bodyText ? cleanPreviewCandidate(bodyText) : undefined,
     cc: parseAddresses(envelope.cc as Record<string, string>[]),
     bcc: parseAddresses(envelope.bcc as Record<string, string>[]),
+    replyTo: replyToOf(envelope, meta.from),
     bodyText,
     bodyHtml,
     messageId: (envelope.messageId as string) ?? '',
@@ -1192,6 +1339,8 @@ export default class ImapService {
       answered?: boolean;
     } = {},
   ): Promise<PaginatedResult<EmailMeta>> {
+    const since = searchDate('since', options.since);
+    const before = searchDate('before', options.before);
     const client = await this.connections.getImapClient(accountName);
     const mailbox = sanitizeMailboxName(options.mailbox ?? 'INBOX');
 
@@ -1199,8 +1348,8 @@ export default class ImapService {
     try {
       // Build search criteria
       const search: Record<string, unknown> = {};
-      if (options.since) search.since = new Date(options.since);
-      if (options.before) search.before = new Date(options.before);
+      if (since) search.since = since;
+      if (before) search.before = before;
       if (options.from) search.from = options.from;
       if (options.subject) search.subject = options.subject;
       if (options.seen !== undefined) search.seen = options.seen;
@@ -1217,7 +1366,12 @@ export default class ImapService {
   // Get single email
   // -------------------------------------------------------------------------
 
-  async getEmail(accountName: string, emailId: string, mailbox = 'INBOX'): Promise<Email> {
+  async getEmail(
+    accountName: string,
+    emailId: string,
+    mailbox = 'INBOX',
+    options: EmailReadOptions = {},
+  ): Promise<Email> {
     const uidText = parseMessageUid(emailId);
     const uid = Number(uidText);
     const safeMailbox = sanitizeMailboxName(mailbox);
@@ -1225,23 +1379,9 @@ export default class ImapService {
 
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      const msg = await client.fetchOne(
-        uidText,
-        {
-          uid: true,
-          envelope: true,
-          flags: true,
-          bodyStructure: true,
-          headers: MESSAGE_HEADER_FIELDS,
-        },
-        { uid: true },
-      );
-
-      if (!msg) {
-        throw new Error(`Email ${emailId} not found in ${mailbox}`);
-      }
-
-      return await messageToEmail(msg as unknown as Record<string, unknown>, client, uid);
+      checkUidValidity(client, options.expectedUidValidity);
+      const msg = await fetchMessage(client, uidText, safeMailbox);
+      return await messageToEmail(msg as unknown as Record<string, unknown>, client, uid, options);
     } finally {
       lock.release();
     }
@@ -1360,6 +1500,8 @@ export default class ImapService {
       before?: string;
     } = {},
   ): Promise<PaginatedResult<EmailMeta>> {
+    const since = searchDate('since', options.since);
+    const before = searchDate('before', options.before);
     const client = await this.connections.getImapClient(accountName);
     const mailbox = sanitizeMailboxName(options.mailbox ?? 'INBOX');
     const sanitizedQuery = query ? sanitizeSearchQuery(query) : '';
@@ -1378,22 +1520,18 @@ export default class ImapService {
         andConditions.push({ to: options.to });
       }
       if (options.largerThan !== undefined) {
-        andConditions.push({ larger: options.largerThan * 1024 });
+        andConditions.push({ larger: searchSize('larger', options.largerThan) });
       }
       if (options.smallerThan !== undefined) {
-        andConditions.push({ smaller: options.smallerThan * 1024 });
+        andConditions.push({ smaller: searchSize('smaller', options.smallerThan) });
       }
       if (options.answered === true) {
         andConditions.push({ answered: true });
       } else if (options.answered === false) {
         andConditions.push({ answered: false });
       }
-      if (options.since) {
-        andConditions.push({ since: new Date(options.since) });
-      }
-      if (options.before) {
-        andConditions.push({ before: new Date(options.before) });
-      }
+      if (since) andConditions.push({ since });
+      if (before) andConditions.push({ before });
 
       // Use the combined criteria or just the base
       const searchCriteria =
@@ -1464,8 +1602,13 @@ export default class ImapService {
 
   private static readonly VIRTUAL_SPECIAL_USE = new Set(['\\All', '\\Flagged']);
 
-  private static async assertRealMailbox(client: ImapFlow, mailboxPath: string): Promise<void> {
+  private static async trashForMove(client: ImapFlow, source: string): Promise<string> {
     const mailboxes = await client.list();
+    ImapService.assertRealMailbox(mailboxes, source);
+    return mailboxes.find((mb) => mb.specialUse === '\\Trash')?.path ?? 'Trash';
+  }
+
+  private static assertRealMailbox(mailboxes: ListResponse[], mailboxPath: string): void {
     const mb = mailboxes.find((m) => m.path === mailboxPath);
     if (!mb) return; // unknown — let the server reject if invalid
     const virtualFlag = [...ImapService.VIRTUAL_SPECIAL_USE].find(
@@ -1487,7 +1630,7 @@ export default class ImapService {
     accountName: string,
     emailId: string,
     sourceMailbox: string,
-  ): Promise<{ folders: string[]; messageId?: string }> {
+  ): Promise<{ folders: { path: string; emailIds: string[] }[]; messageId?: string }> {
     const uidText = parseMessageUid(emailId);
     const safeSource = sanitizeMailboxName(sourceMailbox);
     const client = await this.connections.getImapClient(accountName);
@@ -1526,7 +1669,7 @@ export default class ImapService {
     });
 
     // 3. Search each real mailbox for the Message-ID (sequential — each needs its own lock)
-    const folders: string[] = [];
+    const folders: { path: string; emailIds: string[] }[] = [];
     const searchMailbox = async (mbPath: string): Promise<void> => {
       try {
         const lock = await lockMailbox(client, mbPath);
@@ -1536,7 +1679,8 @@ export default class ImapService {
             { uid: true },
           );
           if (results && Array.isArray(results) && results.length > 0) {
-            folders.push(mbPath);
+            // A UID counts within one mailbox, so the caller's ID may name another message here.
+            folders.push({ path: mbPath, emailIds: results.map(String) });
           }
         } finally {
           lock.release();
@@ -1569,7 +1713,7 @@ export default class ImapService {
     const safeSource = sanitizeMailboxName(sourceMailbox);
     const safeDest = sanitizeMailboxName(destinationMailbox);
     const client = await this.connections.getImapClient(accountName);
-    await ImapService.assertRealMailbox(client, safeSource);
+    ImapService.assertRealMailbox(await client.list(), safeSource);
     const lock = await lockMailbox(client, safeSource);
     try {
       checkUidValidity(client, expectedUidValidity);
@@ -1589,40 +1733,27 @@ export default class ImapService {
     emailId: string,
     mailbox = 'INBOX',
     permanent = false,
+    expectedUidValidity?: string,
   ): Promise<void> {
     const uidText = parseMessageUid(emailId);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
-
-    if (permanent) {
-      const lock = await lockMailbox(client, safeMailbox);
-      try {
-        requireSelectiveRemoval(client, 'delete');
-        await requireMessage(client, uidText, safeMailbox);
-        const ok = await client.messageDelete(uidText, { uid: true });
-        if (!ok) {
-          throw new Error('IMAP server rejected the delete operation.');
-        }
-      } finally {
-        lock.release();
+    const trashPath = permanent ? undefined : await ImapService.trashForMove(client, safeMailbox);
+    const lock = await lockMailbox(client, safeMailbox);
+    try {
+      checkUidValidity(client, expectedUidValidity);
+      requireSelectiveRemoval(client, permanent ? 'delete' : 'move');
+      await requireMessage(client, uidText, safeMailbox);
+      const ok =
+        trashPath === undefined
+          ? await client.messageDelete(uidText, { uid: true })
+          : await client.messageMove(uidText, trashPath, { uid: true });
+      if (!ok) {
+        const action = permanent ? 'delete operation' : 'move to Trash';
+        throw new Error(`IMAP server rejected the ${action}.`);
       }
-    } else {
-      await ImapService.assertRealMailbox(client, safeMailbox);
-      const mailboxes = await client.list();
-      const trash = mailboxes.find((mb) => mb.specialUse === '\\Trash');
-      const trashPath = trash?.path ?? 'Trash';
-
-      const lock = await lockMailbox(client, safeMailbox);
-      try {
-        requireSelectiveRemoval(client, 'move');
-        await requireMessage(client, uidText, safeMailbox);
-        const ok = await client.messageMove(uidText, trashPath, { uid: true });
-        if (!ok) {
-          throw new Error('IMAP server rejected the move to Trash.');
-        }
-      } finally {
-        lock.release();
-      }
+    } finally {
+      lock.release();
     }
   }
 
@@ -1705,7 +1836,7 @@ export default class ImapService {
     const safeMailbox = sanitizeMailboxName(mailbox);
     const safeDest = sanitizeMailboxName(destination);
     const client = await this.connections.getImapClient(accountName);
-    await ImapService.assertRealMailbox(client, safeMailbox);
+    ImapService.assertRealMailbox(await client.list(), safeMailbox);
     const lock = await lockMailbox(client, safeMailbox);
     try {
       requireSelectiveRemoval(client, 'move');
@@ -1744,9 +1875,7 @@ export default class ImapService {
       }
     }
 
-    await ImapService.assertRealMailbox(client, safeMailbox);
-    const mailboxes = await client.list();
-    const trash = mailboxes.find((mb) => mb.specialUse === '\\Trash')?.path ?? 'Trash';
+    const trash = await ImapService.trashForMove(client, safeMailbox);
     const lock = await lockMailbox(client, safeMailbox);
     try {
       requireSelectiveRemoval(client, 'move');
@@ -1777,7 +1906,7 @@ export default class ImapService {
       inReplyTo?: string;
       attachments?: OutgoingAttachment[];
     },
-  ): Promise<{ id: number; mailbox: string }> {
+  ): Promise<{ id: number; mailbox: string; uidValidity?: string }> {
     const nodemailerAttachments = await resolveOutgoingAttachments(options.attachments);
 
     const client = await this.connections.getImapClient(accountName);
@@ -1788,7 +1917,7 @@ export default class ImapService {
     const draftsPath = drafts?.path ?? 'Drafts';
     await createMissingMailbox(client, draftsPath, mailboxes);
 
-    const rawMessage = await compileRfc822({
+    const draft = {
       from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
       to: options.to.join(', '),
       cc: options.cc?.join(', '),
@@ -1799,13 +1928,17 @@ export default class ImapService {
       disableFileAccess: true,
       disableUrlAccess: true,
       ...(options.html ? { html: options.body } : { text: options.body }),
-    });
+    };
+    // send_draft reads the recipients back from the stored draft, so a dropped Bcc is never sent.
+    const rawMessage = await compileRfc822(draft, { keepBcc: true });
 
     const appendResult = await client.append(draftsPath, rawMessage, ['\\Draft', '\\Seen']);
 
+    if (!appendResult) throw new Error('IMAP APPEND did not confirm the draft save.');
     return {
-      id: (appendResult as unknown as { uid?: number }).uid ?? 0,
+      id: appendResult.uid ?? 0,
       mailbox: draftsPath,
+      uidValidity: appendResult.uidValidity?.toString(),
     };
   }
 
@@ -1899,15 +2032,19 @@ export default class ImapService {
 
   /**
    * Fetch a draft message for sending.
-   * Returns the parsed draft with recipients and content.
+   * Returns the parsed draft with recipients and content, and everything else in it as files:
+   * the draft is deleted once it is sent, so a part left out here would be lost.
    */
   async fetchDraft(
     accountName: string,
     emailId: number,
     mailbox?: string,
+    maxFileBytes = SAVED_ATTACHMENT_MAX_BYTES,
   ): Promise<{
     email: Email;
     mailbox: string;
+    files: DraftFile[];
+    uidValidity?: string;
   }> {
     const uidText = parseMessageUid(String(emailId));
     const requestedMailbox = mailbox === undefined ? undefined : sanitizeMailboxName(mailbox);
@@ -1921,17 +2058,37 @@ export default class ImapService {
       draftsPath = draftsFolder?.path ?? 'Drafts';
     }
 
-    const email = await this.getEmail(accountName, uidText, draftsPath);
-    return { email, mailbox: draftsPath };
+    // A second selection could bind the UID to a different draft between the text and file reads.
+    const lock = await lockMailbox(client, draftsPath, { readOnly: true });
+    try {
+      const uidValidity = client.mailbox ? client.mailbox.uidValidity?.toString() : undefined;
+      const msg = await fetchMessage(client, uidText, draftsPath);
+      const email = await messageToEmail(
+        msg as unknown as Record<string, unknown>,
+        client,
+        emailId,
+        { wholeText: true },
+      );
+      const files = await fetchDraftFiles(client, uidText, msg, maxFileBytes);
+      return { email, mailbox: draftsPath, files, uidValidity };
+    } finally {
+      lock.release();
+    }
   }
 
   /** Delete a draft after it has been sent. */
-  async deleteDraft(accountName: string, emailId: number, mailbox: string): Promise<void> {
+  async deleteDraft(
+    accountName: string,
+    emailId: number,
+    mailbox: string,
+    expectedUidValidity?: string,
+  ): Promise<void> {
     const uidText = parseMessageUid(String(emailId));
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
+      checkUidValidity(client, expectedUidValidity);
       requireSelectiveRemoval(client, 'delete');
       await requireMessage(client, uidText, safeMailbox);
       if (!(await client.messageDelete(uidText, { uid: true }))) {
@@ -2129,8 +2286,9 @@ export default class ImapService {
    * Download and save all non-ICS attachments from an email to a local directory.
    * Returns metadata including the saved file paths and file:// URLs.
    *
-   * Callers must prepare a trusted, owner-only parent for destDir. Only the
-   * destination itself belongs to this operation, so a custom parent keeps its mode.
+   * Only destDir is made owner-only here. Callers must secure the parent first,
+   * as prepareCalendarAttachmentDir does. Otherwise another writer can replace
+   * destDir with a symlink before the check.
    *
    * Attachments with no valid reported size, an encoded size over maxSizeBytes, or more
    * downloaded bytes than maxSizeBytes are skipped.
@@ -2140,13 +2298,17 @@ export default class ImapService {
     emailId: string,
     mailbox: string,
     destDir: string,
-    maxSizeBytes = SAVED_ATTACHMENT_MAX_BYTES,
+    {
+      maxSizeBytes = SAVED_ATTACHMENT_MAX_BYTES,
+      expectedUidValidity,
+    }: { maxSizeBytes?: number; expectedUidValidity?: string } = {},
   ): Promise<SavedAttachment[]> {
     const uidText = parseMessageUid(emailId);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
+      checkUidValidity(client, expectedUidValidity);
       const msg = await client.fetchOne(uidText, { uid: true, bodyStructure: true }, { uid: true });
       if (!msg) return [];
       // biome-ignore format: line too long; eslint implicit-arrow-linebreak prevents multi-line implicit return
@@ -2161,7 +2323,8 @@ export default class ImapService {
   /**
    * Reconstruct an email thread by following References / In-Reply-To chains.
    * Searches by Message-ID header for each reference and returns messages in
-   * chronological order. Caps at MAX_THREAD_MESSAGES to prevent runaway chains.
+   * chronological order. Caps at MAX_THREAD_MESSAGES messages and MAX_THREAD_IDS
+   * ids looked up; `truncated` says one of them was reached.
    */
   async getThread(
     accountName: string,
@@ -2172,18 +2335,20 @@ export default class ImapService {
     messages: Email[];
     participants: EmailAddress[];
     messageCount: number;
+    truncated: boolean;
   }> {
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      const uidList = await findThreadUids(client, messageId, MAX_THREAD_MESSAGES);
+      const { uids: uidList, truncated } = await findThreadUids(client, messageId);
       if (uidList.length === 0) {
         return {
           threadId: messageId,
           messages: [],
           participants: [],
           messageCount: 0,
+          truncated,
         };
       }
 
@@ -2233,6 +2398,7 @@ export default class ImapService {
         messages,
         participants: Array.from(participantMap.values()),
         messageCount: messages.length,
+        truncated,
       };
     } finally {
       lock.release();
@@ -2484,13 +2650,19 @@ export default class ImapService {
   // -------------------------------------------------------------------------
 
   /* eslint-disable no-await-in-loop, no-restricted-syntax -- Sequential IMAP fetch required */
-  async getCalendarParts(accountName: string, mailbox: string, emailId: string): Promise<string[]> {
+  async getCalendarParts(
+    accountName: string,
+    mailbox: string,
+    emailId: string,
+    expectedUidValidity?: string,
+  ): Promise<string[]> {
     const uidText = parseMessageUid(emailId);
     const safeMailbox = sanitizeMailboxName(mailbox);
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
 
     try {
+      checkUidValidity(client, expectedUidValidity);
       const icsContents: string[] = [];
 
       const msg = await client.fetchOne(uidText, { uid: true, bodyStructure: true }, { uid: true });

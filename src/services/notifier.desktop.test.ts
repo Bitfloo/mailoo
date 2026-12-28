@@ -18,6 +18,16 @@ vi.mock('node:child_process', () => ({
   execFile: execFileMock,
 }));
 
+function desktopNotifier() {
+  return new NotifierService({
+    desktop: true,
+    sound: false,
+    urgencyThreshold: 'low',
+    webhookUrl: '',
+    webhookEvents: [],
+  });
+}
+
 describe('desktop notification commands', () => {
   it.each(['darwin', 'win32'] as const)(
     'keeps notification text out of the %s command script',
@@ -201,13 +211,7 @@ describe('desktop notification commands', () => {
     const subject = 'zażółć ’quote’';
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
     execFileMock.mockClear();
-    const notifier = new NotifierService({
-      desktop: true,
-      sound: false,
-      urgencyThreshold: 'low',
-      webhookUrl: '',
-      webhookEvents: [],
-    });
+    const notifier = desktopNotifier();
     try {
       await notifier.alert({
         account: 'work',
@@ -235,13 +239,7 @@ describe('desktop notification commands', () => {
 
   it('does not place the message subject inside the desktop command script', async () => {
     execFileMock.mockClear();
-    const notifier = new NotifierService({
-      desktop: true,
-      sound: false,
-      urgencyThreshold: 'low',
-      webhookUrl: '',
-      webhookEvents: [],
-    });
+    const notifier = desktopNotifier();
     await notifier.alert({
       account: 'work',
       sender: { address: 'ada@example.com' },
@@ -263,5 +261,64 @@ describe('desktop notification commands', () => {
       expect(carried).toContain('ZZMARKER');
     });
     notifier.stop();
+  });
+});
+
+describe('sendTestNotification', () => {
+  let notifier: NotifierService;
+
+  beforeEach(() => {
+    execFileMock.mockClear();
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    notifier = desktopNotifier();
+  });
+
+  afterEach(() => {
+    notifier.stop();
+    execFileMock.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  /** `which` finds every tool, and notify-send exits non-zero, as it does without a display. */
+  function failNotifySend(): void {
+    execFileMock.mockImplementation((file, _args, options, callback) => {
+      const cb = typeof options === 'function' ? options : callback;
+      cb?.(file === 'notify-send' ? new Error('Cannot autolaunch D-Bus without X11') : null);
+    });
+  }
+
+  async function alertOnce(): Promise<void> {
+    await notifier.alert({
+      account: 'work',
+      sender: { address: 'ada@example.com' },
+      subject: 'Board pack',
+      priority: 'urgent',
+    });
+  }
+
+  it('should report a failure with the reason when the desktop command fails', async () => {
+    failNotifySend();
+    expect(await notifier.sendTestNotification()).toEqual({
+      success: false,
+      message:
+        'Notification failed: Cannot autolaunch D-Bus without X11. Check platform setup instructions.',
+    });
+  });
+
+  it('should report a failure when the notification limit of the minute is used up', async () => {
+    await Promise.all(Array.from({ length: NotifierService.MAX_DESKTOP_PER_MIN }, alertOnce));
+    expect(await notifier.sendTestNotification()).toEqual({
+      success: false,
+      message: `Notification failed: the limit of ${NotifierService.MAX_DESKTOP_PER_MIN} desktop notifications a minute is reached. Check platform setup instructions.`,
+    });
+  });
+
+  it('should report success when the desktop command exits cleanly', async () => {
+    expect((await notifier.sendTestNotification()).success).toBe(true);
+  });
+
+  it('should still settle an email alert when the desktop command fails', async () => {
+    failNotifySend();
+    await expect(alertOnce()).resolves.toBeUndefined();
   });
 });

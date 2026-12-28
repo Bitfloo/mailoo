@@ -1,16 +1,13 @@
 import type { SdkReply } from '../../test-support/mail-arrival-harness.js';
 import {
-  account,
   arrivalEmail,
   createArrival,
   mockImap,
   sdkAnswers,
-  systemOneConfig,
   systemOneMock,
+  twoAccountArrival,
 } from '../../test-support/mail-arrival-harness.js';
-import type ImapService from '../imap.service.js';
-import type { ArrivalEmail } from './index.js';
-import { MailArrival } from './index.js';
+import type { ArrivalEmail, MailArrival } from './index.js';
 
 vi.mock(
   '@typesafe-ai/sdk',
@@ -25,11 +22,21 @@ vi.mock('../../safety/audit.js', () => ({
   default: { log: vi.fn().mockResolvedValue(undefined), AUDIT_LOG_PATH: '/tmp/mailoo-audit.log' },
 }));
 
-async function handleMany(arrival: MailArrival, count: number, prefix: string): Promise<void> {
+function answersWith(overrides: Partial<SdkReply['answers']>): SdkReply {
+  const reply = sdkAnswers();
+  return { ...reply, answers: { ...reply.answers, ...overrides } as SdkReply['answers'] };
+}
+
+async function handleMany(arrival: MailArrival, count: number): Promise<void> {
+  // No-op classifications fill the same cache without thousands of unrelated disk writes.
+  systemOneMock.mockResolvedValue(
+    answersWith({ contains_prompt_injection: { type: 'noul', noul: 1 } }),
+  );
   for (let n = 0; n < count; n += 1) {
     // eslint-disable-next-line no-await-in-loop
-    await arrival.handle(arrivalEmail(`${prefix}-${n}`));
+    await arrival.handle(arrivalEmail(String(n + 2)));
   }
+  systemOneMock.mockResolvedValue(sdkAnswers());
 }
 
 const filedAsReceipt = { kind: 'apply', destinationMailbox: 'Receipts', flag: true };
@@ -37,24 +44,6 @@ const filedAsReceipt = { kind: 'apply', destinationMailbox: 'Receipts', flag: tr
 /** Mail from some automated senders carries no Message-ID header. */
 function withoutMessageId(email: ArrivalEmail): ArrivalEmail {
   return { ...email, meta: { ...email.meta, messageId: undefined } };
-}
-
-const work = { ...account, name: 'work', email: 'work@example.com', username: 'work@example.com' };
-
-async function twoAccountArrival(): Promise<MailArrival> {
-  const arrival = await MailArrival.tryCreate({
-    config: systemOneConfig({ sourceFolders: ['INBOX', 'Support'] }),
-    imap: mockImap() as unknown as ImapService,
-    apiKey: 'test-key',
-    accounts: [account, work],
-  });
-  if (!arrival) throw new Error('expected MailArrival instance');
-  return arrival;
-}
-
-function answersWith(overrides: Partial<SdkReply['answers']>): SdkReply {
-  const reply = sdkAnswers();
-  return { ...reply, answers: { ...reply.answers, ...overrides } as SdkReply['answers'] };
 }
 
 describe('MailArrival.handle repeat notices', () => {
@@ -184,18 +173,18 @@ describe('MailArrival.handle repeat notices', () => {
 
   it('should still remember a message after 4999 newer ones', async () => {
     const arrival = await createArrival(mockImap());
-    await arrival.handle(arrivalEmail('first'));
-    await handleMany(arrival, 4999, 'newer');
-    expect(await arrival.handle(arrivalEmail('first'))).toEqual({
+    await arrival.handle(arrivalEmail('1'));
+    await handleMany(arrival, 4999);
+    expect(await arrival.handle(arrivalEmail('1'))).toEqual({
       kind: 'noop',
       reason: 'already_seen',
     });
   });
 
-  it('should forget the oldest message once 5000 newer ones were filed', async () => {
+  it('should forget the oldest message once 5000 newer ones were classified', async () => {
     const arrival = await createArrival(mockImap());
-    await arrival.handle(arrivalEmail('first'));
-    await handleMany(arrival, 5000, 'newer');
-    expect(await arrival.handle(arrivalEmail('first'))).toEqual(filedAsReceipt);
+    await arrival.handle(arrivalEmail('1'));
+    await handleMany(arrival, 5000);
+    expect(await arrival.handle(arrivalEmail('1'))).toEqual(filedAsReceipt);
   });
 });

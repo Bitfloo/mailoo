@@ -21,7 +21,8 @@ export default function registerLocateTools(server: McpServer, imapService: Imap
       description:
         'Find which real mailbox folder(s) an email belongs to. ' +
         'Required before move_email or delete_email when the email was found in a virtual folder ' +
-        '(e.g., "All Mail", "Starred"). Returns the real folder path to use as sourceMailbox.',
+        '(e.g., "All Mail", "Starred"). Returns each real folder path with the email ID the message has there. ' +
+        'Pass both: an email ID is valid only in its own folder.',
       inputSchema: {
         account: accountParam,
         ...emailIdInputFields('Email ID (UID) from list_emails'),
@@ -61,9 +62,10 @@ export default function registerLocateTools(server: McpServer, imapService: Imap
 
         const lines = [
           `📁 Email ${emailId} found in ${folders.length} folder(s):`,
-          ...folders.map((f) => `  • ${f}`),
+          ...folders.map(({ path, emailIds }) => `  • ${path} — emailId ${emailIds.join(', ')}`),
           '',
-          `Use the first folder as sourceMailbox for move_email or delete_email.`,
+          'For move_email or delete_email, pass a folder together with an emailId listed next to it. ' +
+            'An ID from another folder can name a different message.',
         ];
         if (messageId) {
           lines.push(delimitUntrusted(`Message-ID: ${messageId}`));

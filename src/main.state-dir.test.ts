@@ -7,8 +7,8 @@
 
 import type { ChildProcess } from 'node:child_process';
 import { chmod, mkdir, stat } from 'node:fs/promises';
-import http from 'node:http';
 import path from 'node:path';
+import freeLoopbackPort from './test-support/free-loopback-port.js';
 import { SPAWN_TEST_MS, startMailoo, withinMs } from './test-support/install-count-child.js';
 
 const ENTRY_CONFIG = `
@@ -82,18 +82,6 @@ async function printed(child: ChildProcess, stream: 'stdout' | 'stderr', text: s
     START_WAIT_MS,
     `the server's ${text}`,
   );
-}
-
-async function freeLoopbackPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = http.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      probe.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
 }
 
 async function startedStdio(existing: number | undefined): Promise<string> {

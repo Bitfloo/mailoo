@@ -19,8 +19,22 @@ export async function fetchPresentUids(
   client: ImapFlow,
   ids: readonly number[],
 ): Promise<Set<number>> {
-  const rows = await client.fetchAll(ids.join(','), { uid: true }, { uid: true });
-  return new Set(rows.map(({ uid }) => uid));
+  const read = async () => {
+    const rows = await client.fetchAll(ids.join(','), { uid: true }, { uid: true });
+    return new Set(rows.map(({ uid }) => uid));
+  };
+  const { mailbox } = client;
+  const epoch = mailbox ? mailbox.uidValidity?.toString() : undefined;
+  const next = mailbox ? mailbox.uidNext : undefined;
+  const present = await read();
+  // The IDLE connection can announce mail before this connection learns of it.
+  // Refresh only for new UIDs, and never retry a write.
+  if (epoch && next && ids.some((id) => id >= next && !present.has(id))) {
+    await client.noop();
+    checkUidValidity(client, epoch);
+    return read();
+  }
+  return present;
 }
 
 export async function requireMessage(

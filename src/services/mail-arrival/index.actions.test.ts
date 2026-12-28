@@ -57,7 +57,7 @@ describe('MailArrival.handle actions', () => {
   it('should flag a message before moving it', async () => {
     const imap = mockImap();
     const writes = recordWrites(imap);
-    await (await createArrival(imap)).handle({ ...arrivalEmail('10'), uidValidity: '71' });
+    await (await createArrival(imap)).handle(arrivalEmail('10'));
     expect(writes).toEqual([
       ['setFlags', 'personal', '10', 'INBOX', 'flag', '71'],
       ['moveEmail', 'personal', '10', 'INBOX', 'Receipts', '71'],
@@ -69,7 +69,7 @@ describe('MailArrival.handle actions', () => {
     const imap = mockImap();
     const writes = recordWrites(imap);
     await (await createArrival(imap)).handle(arrivalEmail('10'));
-    expect(writes).toEqual([['moveEmail', 'personal', '10', 'INBOX', 'Receipts', undefined]]);
+    expect(writes).toEqual([['moveEmail', 'personal', '10', 'INBOX', 'Receipts', '71']]);
   });
 
   it('should flag a message without moving it when the verdict only flags it', async () => {
@@ -77,7 +77,7 @@ describe('MailArrival.handle actions', () => {
     const imap = mockImap();
     const writes = recordWrites(imap);
     await (await createArrival(imap)).handle(arrivalEmail('10'));
-    expect(writes).toEqual([['setFlags', 'personal', '10', 'INBOX', 'flag', undefined]]);
+    expect(writes).toEqual([['setFlags', 'personal', '10', 'INBOX', 'flag', '71']]);
   });
 
   it('should write no audit record when the verdict leaves the message alone', async () => {
@@ -105,7 +105,7 @@ describe('MailArrival.handle actions', () => {
     const imap = mockImap();
     if (flag === 'unknown') imap.setFlags.mockRejectedValue(new Error('STORE disconnected'));
     if (move === 'unknown') imap.moveEmail.mockRejectedValue(new Error('MOVE disconnected'));
-    await (await createArrival(imap)).handle({ ...arrivalEmail('10'), uidValidity: '71' });
+    await (await createArrival(imap)).handle(arrivalEmail('10'));
     expect(vi.mocked(audit.log).mock.calls).toEqual([
       [
         'mail_arrival',

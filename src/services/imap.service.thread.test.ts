@@ -6,7 +6,7 @@ import {
   rejectCommandsDuringFetch,
   requireUidRange,
 } from '../test-support/imap-client-fake.js';
-import ImapService, { MAX_THREAD_MESSAGES } from './imap.service.js';
+import ImapService, { MAX_THREAD_IDS, MAX_THREAD_MESSAGES } from './imap.service.js';
 
 describe('ImapService', () => {
   let client: ReturnType<typeof createMockImapClient>;
@@ -212,6 +212,39 @@ describe('ImapService', () => {
       expect(result.messages).toHaveLength(MAX_THREAD_MESSAGES);
     });
 
+    /** `count` ids of messages the mailbox does not hold. */
+    const strangers = (count: number) =>
+      Array.from({ length: count }, (_, i) => `<stranger-${i}@example.test>`);
+
+    // A sender may write any number of ids into References, and each is looked up in turn.
+    it('should send no more than three SEARCHes for each of MAX_THREAD_IDS ids', async () => {
+      const { search } = client;
+      serveThread([threadMessage(1, strangers(3_000))]);
+
+      await service.getThread('test', '<thread-1@example.test>');
+
+      expect(search.mock.calls.length).toBeLessThanOrEqual(3 * MAX_THREAD_IDS);
+    });
+
+    // An id that the thread holds is looked up as well, so the message itself takes one place.
+    it.each([
+      ['every id was looked up', [threadMessage(1, strangers(MAX_THREAD_IDS - 1))], false],
+      ['an id was left out', [threadMessage(1, strangers(MAX_THREAD_IDS))], true],
+      [
+        'the message cap was reached',
+        Array.from({ length: MAX_THREAD_MESSAGES + 1 }, (_, i) =>
+          threadMessage(i + 1, i === 0 ? [] : ['<thread-1@example.test>']),
+        ),
+        true,
+      ],
+    ])('should say whether the thread may be cut when %s', async (_case, messages, truncated) => {
+      serveThread(messages);
+
+      const result = await service.getThread('test', '<thread-1@example.test>');
+
+      expect(result.truncated).toBe(truncated);
+    });
+
     it('should still find the thread when the server fails a References search', async () => {
       const { search } = client;
       serveThread(thread);
@@ -263,6 +296,7 @@ describe('ImapService', () => {
         messages: [],
         participants: [],
         messageCount: 0,
+        truncated: false,
       });
     });
 

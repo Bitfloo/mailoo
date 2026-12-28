@@ -1,40 +1,18 @@
-import { chmod, mkdir, rm, stat } from 'node:fs/promises';
-import path from 'node:path';
+import { chmod, mkdir, stat } from 'node:fs/promises';
 import type { MockInstance } from 'vitest';
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
 import { calendarImap, hooksConfig, invitation, meta } from '../test-support/hooks-harness.js';
 import type { Email } from '../types/index.js';
+import { calendarAttachmentFolder } from '../utils/calendar-attachments.js';
 import eventBus from './event-bus.js';
 import HooksService from './hooks.service.js';
 import type ImapService from './imap.service.js';
+import { ImapWriteRefused } from './imap-writes.js';
 import LocalCalendarService from './local-calendar.service.js';
 
-const { stateHome, dataHome, previousStateHome, previousDataHome } = await vi.hoisted(async () => {
-  const { mkdtemp } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const previousState = process.env.XDG_STATE_HOME;
-  const previousData = process.env.XDG_DATA_HOME;
-  const state = await mkdtemp(join(tmpdir(), 'mailoo-hooks-state-'));
-  const data = await mkdtemp(join(tmpdir(), 'mailoo-hooks-data-'));
-  // Set before config/xdg loads: calendar-state and calendar-attachments must never write under HOME.
-  process.env.XDG_STATE_HOME = state;
-  process.env.XDG_DATA_HOME = data;
-  return {
-    stateHome: state,
-    dataHome: data,
-    previousStateHome: previousState,
-    previousDataHome: previousData,
-  };
-});
-
-afterAll(async () => {
-  if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
-  else process.env.XDG_STATE_HOME = previousStateHome;
-  if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME;
-  else process.env.XDG_DATA_HOME = previousDataHome;
-  await rm(stateHome, { recursive: true, force: true });
-  await rm(dataHome, { recursive: true, force: true });
+await vi.hoisted(async () => {
+  const { default: pinCalendarHome } = await import('../test-support/calendar-home.js');
+  return pinCalendarHome();
 });
 
 vi.mock('../logging.js', () => ({
@@ -95,6 +73,7 @@ describe('HooksService calendar auto-add', () => {
     eventBus.emit('email:new', {
       account: 'work',
       mailbox: 'Projects',
+      uidValidity: '23',
       emails: [meta({ id: email.id })],
     });
     await (hooks as unknown as { flushBatch: () => Promise<void> }).flushBatch();
@@ -111,10 +90,16 @@ describe('HooksService calendar auto-add', () => {
       getCalendarParts: imap.getCalendarParts.mock.calls,
       saveEmailAttachments: imap.saveEmailAttachments.mock.calls,
     }).toEqual({
-      getEmail: [['work', '7', 'Projects']],
-      getCalendarParts: [['work', 'Projects', '7']],
+      getEmail: [['work', '7', 'Projects', { expectedUidValidity: '23' }]],
+      getCalendarParts: [['work', 'Projects', '7', '23']],
       saveEmailAttachments: [
-        ['work', '7', 'Projects', path.join(CALENDAR_ATTACHMENTS_DIR, 'work-7')],
+        [
+          'work',
+          '7',
+          'Projects',
+          calendarAttachmentFolder('work', '7', 'Projects'),
+          { expectedUidValidity: '23' },
+        ],
       ],
     });
   });
@@ -126,7 +111,13 @@ describe('HooksService calendar auto-add', () => {
       await chmod(CALENDAR_ATTACHMENTS_DIR, 0o775);
       const imap = await autoAdd({ ...invitation('70'), attachments: [AGENDA] }, () => {});
       expect(imap.saveEmailAttachments.mock.calls).toEqual([
-        ['work', '70', 'Projects', path.join(CALENDAR_ATTACHMENTS_DIR, 'work-70')],
+        [
+          'work',
+          '70',
+          'Projects',
+          calendarAttachmentFolder('work', '70', 'Projects'),
+          { expectedUidValidity: '23' },
+        ],
       ]);
       // eslint-disable-next-line no-bitwise
       expect((await stat(CALENDAR_ATTACHMENTS_DIR)).mode & 0o777).toBe(0o700);
@@ -142,6 +133,13 @@ describe('HooksService calendar auto-add', () => {
       start: new Date('2026-09-21T00:00:00.000Z'),
       end: new Date('2026-09-21T01:00:00.000Z'),
     });
+  });
+
+  it('should not use the mail date when the UID changed identity during the calendar read', async () => {
+    await autoAdd(invitation('80'), (imap) => {
+      imap.getCalendarParts.mockRejectedValue(new ImapWriteRefused('UIDVALIDITY changed'));
+    });
+    expect(addEvent.mock.calls).toEqual([]);
   });
 
   it.each([

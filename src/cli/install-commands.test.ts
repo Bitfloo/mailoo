@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { confirm, note, select } from '@clack/prompts';
+import { confirm, log, note, select } from '@clack/prompts';
 
 import { useInstallHome } from '../test-support/cli-wizard.js';
 import { permissionBits } from '../test-support/config-sandbox.js';
@@ -73,17 +73,16 @@ describe('mailoo install', () => {
     await expect(runInstallCommand()).rejects.not.toThrow(/sk-secret/);
   });
 
-  it('should reject a client config that is a JSON array', async () => {
-    await fs.writeFile(sandbox.cursorConfig, '[]\n');
+  it.each(['[]', 'null'])(
+    'should reject a non-object client config containing %s',
+    async (json) => {
+      await fs.writeFile(sandbox.cursorConfig, `${json}\n`);
 
-    await expect(runInstallCommand()).rejects.toThrow(`${sandbox.cursorConfig} is not valid JSON`);
-  });
-
-  it('should reject a client config that is the JSON literal null', async () => {
-    await fs.writeFile(sandbox.cursorConfig, 'null\n');
-
-    await expect(runInstallCommand()).rejects.toThrow(`${sandbox.cursorConfig} is not valid JSON`);
-  });
+      await expect(runInstallCommand()).rejects.toThrow(
+        `${sandbox.cursorConfig} is not valid JSON`,
+      );
+    },
+  );
 
   // root bypasses file permission bits
   it.skipIf(process.getuid?.() === 0)(
@@ -121,6 +120,62 @@ describe('mailoo install', () => {
         mailoo: { command: 'npx', args: ['-y', '@bitfloo/mailoo@latest', 'stdio'] },
       },
     });
+  });
+
+  // docs/getting-started.md has the user add read-only overrides to this entry by hand; a second
+  // install dropped them and the next start was writable.
+  it('should keep the env and other keys the user added when mailoo is registered again', async () => {
+    const env = { MCP_EMAIL_READ_ONLY: 'true', MCP_EMAIL_TOOLSET: 'core' };
+    await fs.writeFile(
+      sandbox.cursorConfig,
+      JSON.stringify({
+        mcpServers: {
+          mailoo: { command: 'mailoo', args: ['stdio'], env, autoApprove: ['list_accounts'] },
+        },
+      }),
+    );
+
+    await runInstallCommand();
+
+    expect(JSON.parse(await fs.readFile(sandbox.cursorConfig, 'utf-8')).mcpServers.mailoo).toEqual({
+      command: 'npx',
+      args: ['-y', '@bitfloo/mailoo@latest', 'stdio'],
+      env,
+      autoApprove: ['list_accounts'],
+    });
+  });
+
+  // An entry for a running HTTP server has no command; keeping its url beside one names two servers.
+  it('should replace an entry that has a url instead of a command', async () => {
+    await fs.writeFile(
+      sandbox.cursorConfig,
+      JSON.stringify({ mcpServers: { mailoo: { url: 'http://127.0.0.1:8080/mcp' } } }),
+    );
+
+    await runInstallCommand();
+
+    expect(JSON.parse(await fs.readFile(sandbox.cursorConfig, 'utf-8')).mcpServers.mailoo).toEqual({
+      command: 'npx',
+      args: ['-y', '@bitfloo/mailoo@latest', 'stdio'],
+    });
+  });
+
+  it('should print no env value of the entry it keeps', async () => {
+    await fs.writeFile(
+      sandbox.cursorConfig,
+      JSON.stringify({
+        mcpServers: {
+          mailoo: { command: 'mailoo', args: ['stdio'], env: { MCP_EMAIL_PASSWORD: 'pw-fake-7' } },
+        },
+      }),
+    );
+
+    await runInstallCommand();
+
+    const printed = [note, log.success, log.info, log.warn].map((print) =>
+      JSON.stringify(vi.mocked(print).mock.calls),
+    );
+    expect(printed.join('\n')).not.toContain('pw-fake-7');
   });
 
   // The node entry points at the script install ran from, Vitest's own here; pinned.
@@ -175,25 +230,18 @@ describe('mailoo install', () => {
     });
   });
 
-  it('should register into a client config file that is empty', async () => {
-    await fs.writeFile(sandbox.cursorConfig, '');
+  it.each(['', '\n  \n'])(
+    'should register into a blank client config containing %j',
+    async (content) => {
+      await fs.writeFile(sandbox.cursorConfig, content);
 
-    await runInstallCommand();
+      await runInstallCommand();
 
-    expect(
-      Object.keys(JSON.parse(await fs.readFile(sandbox.cursorConfig, 'utf-8')).mcpServers),
-    ).toEqual(['mailoo']);
-  });
-
-  it('should register into a client config file that holds only whitespace', async () => {
-    await fs.writeFile(sandbox.cursorConfig, '\n  \n');
-
-    await runInstallCommand();
-
-    expect(
-      Object.keys(JSON.parse(await fs.readFile(sandbox.cursorConfig, 'utf-8')).mcpServers),
-    ).toEqual(['mailoo']);
-  });
+      expect(
+        Object.keys(JSON.parse(await fs.readFile(sandbox.cursorConfig, 'utf-8')).mcpServers),
+      ).toEqual(['mailoo']);
+    },
+  );
 
   // An in-place truncate-and-write keeps the inode; a crash mid-write left a
   // truncated client config.
@@ -266,68 +314,54 @@ describe('mailoo install', () => {
     );
   });
 
+  async function statusOutput() {
+    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await runInstallCommand('status');
+      return stdout.mock.calls.flat().join('\n');
+    } finally {
+      stdout.mockRestore();
+    }
+  }
+
   it('should print "registered (npx @bitfloo/mailoo stdio)" for Cursor in status when mailoo is registered', async () => {
     await fs.writeFile(sandbox.cursorConfig, CURSOR_CONFIG_REGISTERED);
-    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    await runInstallCommand('status');
-
-    expect(stdout.mock.calls.flat().join('\n')).toContain(
+    expect(await statusOutput()).toContain(
       `Cursor — registered (npx @bitfloo/mailoo stdio)\n     ${sandbox.cursorConfig}`,
     );
-    stdout.mockRestore();
+  });
+
+  it.each([
+    ['a url', { url: 'http://127.0.0.1:8080/mcp?key=sk-secret' }, 'no launch command'],
+    ['a command and no args', { command: 'mailoo-wrapper' }, 'mailoo-wrapper'],
+  ])('should report a registered entry with %s in status', async (_label, entry, shown) => {
+    await fs.writeFile(sandbox.cursorConfig, JSON.stringify({ mcpServers: { mailoo: entry } }));
+    expect(await statusOutput()).toContain(`Cursor — registered (${shown})\n`);
   });
 
   it('should print "not registered" for Cursor in status when the config has only other servers', async () => {
     await fs.writeFile(sandbox.cursorConfig, CURSOR_CONFIG);
-    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    await runInstallCommand('status');
-
-    expect(stdout.mock.calls.flat().join('\n')).toContain(
-      `Cursor — not registered\n     ${sandbox.cursorConfig}`,
-    );
-    stdout.mockRestore();
+    expect(await statusOutput()).toContain(`Cursor — not registered\n     ${sandbox.cursorConfig}`);
   });
 
   it('should print "config not found" for a client whose config file is missing in status', async () => {
-    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    await runInstallCommand('status');
-
-    expect(stdout.mock.calls.flat().join('\n')).toContain('Cursor — config not found');
-    stdout.mockRestore();
+    expect(await statusOutput()).toContain('Cursor — config not found');
   });
 
   it('should print "No supported MCP clients detected" in status when no client config exists', async () => {
-    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    await runInstallCommand('status');
-
-    expect(stdout.mock.calls.flat().join('\n')).toContain('No supported MCP clients detected.');
-    stdout.mockRestore();
+    expect(await statusOutput()).toContain('No supported MCP clients detected.');
   });
 
   it('should not print "No supported MCP clients detected" in status when one client config exists', async () => {
     await fs.writeFile(sandbox.cursorConfig, CURSOR_CONFIG);
-    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    await runInstallCommand('status');
-
-    expect(stdout.mock.calls.flat().join('\n')).not.toContain('No supported MCP clients detected');
-    stdout.mockRestore();
+    expect(await statusOutput()).not.toContain('No supported MCP clients detected');
   });
 
   it('should report a client config that is not valid JSON in status', async () => {
     await fs.writeFile(sandbox.cursorConfig, CURSOR_CONFIG_WITH_COMMENT);
-    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-
-    await runInstallCommand('status');
-
-    expect(stdout.mock.calls.flat().join('\n')).toContain(
+    expect(await statusOutput()).toContain(
       `Cursor — config is not valid JSON\n     ${sandbox.cursorConfig}`,
     );
-    stdout.mockRestore();
   });
 
   // Only a parse failure is reported in the table; an unreadable file read as

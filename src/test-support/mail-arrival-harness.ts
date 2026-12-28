@@ -4,10 +4,26 @@
  * `vi.mock('@typesafe-ai/sdk', async () => (await import(...)).typesafeSdkStub)`.
  */
 
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { xdg } from '../config/xdg.js';
 import type ImapService from '../services/imap.service.js';
 import type { ArrivalEmail } from '../services/mail-arrival/index.js';
 import { MailArrival } from '../services/mail-arrival/index.js';
 import type { AccountConfig, SystemOneConfig } from '../types/index.js';
+
+// The integration suite imports MailArrival before the harness. XDG was already resolved.
+beforeEach(async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'mailoo-filing-'));
+  const original = xdg.state;
+  Object.assign(xdg, { state: path.join(home, 'mailoo') });
+  return async () => {
+    Object.assign(xdg, { state: original });
+    await rm(home, { recursive: true, force: true });
+  };
+});
 
 type MockFn = ReturnType<typeof vi.fn>;
 
@@ -122,6 +138,7 @@ export function arrivalEmail(id: string, accountName = 'personal'): ArrivalEmail
   return {
     account: accountName,
     mailbox: 'INBOX',
+    uidValidity: '71',
     meta: {
       id,
       subject: 'Invoice',
@@ -141,13 +158,24 @@ export function arrivalEmail(id: string, accountName = 'personal'): ArrivalEmail
 export async function createArrival(
   imap: ImapStub,
   overrides: Partial<SystemOneConfig> = {},
+  accounts = [account],
 ): Promise<MailArrival> {
   const arrival = await MailArrival.tryCreate({
     config: systemOneConfig(overrides),
     imap: imap as unknown as ImapService,
     apiKey: 'test-key',
-    accounts: [account],
+    accounts,
   });
   if (!arrival) throw new Error('expected MailArrival instance');
   return arrival;
+}
+
+export async function twoAccountArrival(imap = mockImap()): Promise<MailArrival> {
+  const work = {
+    ...account,
+    name: 'work',
+    email: 'work@example.com',
+    username: 'work@example.com',
+  };
+  return createArrival(imap, { sourceFolders: ['INBOX', 'Support'] }, [account, work]);
 }

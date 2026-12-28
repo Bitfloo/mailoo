@@ -1,4 +1,4 @@
-import { readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { MockInstance } from 'vitest';
 import { mcpLog } from '../logging.js';
@@ -15,32 +15,9 @@ import HooksService from './hooks.service.js';
 import type ImapService from './imap.service.js';
 import LocalCalendarService from './local-calendar.service.js';
 
-const { stateHome, dataHome, previousStateHome, previousDataHome } = await vi.hoisted(async () => {
-  const { mkdtemp } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const previousState = process.env.XDG_STATE_HOME;
-  const previousData = process.env.XDG_DATA_HOME;
-  const state = await mkdtemp(join(tmpdir(), 'mailoo-hooks-state-'));
-  const data = await mkdtemp(join(tmpdir(), 'mailoo-hooks-data-'));
-  // Set before config/xdg loads: calendar-state and calendar-attachments must never write under HOME.
-  process.env.XDG_STATE_HOME = state;
-  process.env.XDG_DATA_HOME = data;
-  return {
-    stateHome: state,
-    dataHome: data,
-    previousStateHome: previousState,
-    previousDataHome: previousData,
-  };
-});
-
-afterAll(async () => {
-  if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
-  else process.env.XDG_STATE_HOME = previousStateHome;
-  if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME;
-  else process.env.XDG_DATA_HOME = previousDataHome;
-  await rm(stateHome, { recursive: true, force: true });
-  await rm(dataHome, { recursive: true, force: true });
+const { stateHome } = await vi.hoisted(async () => {
+  const { default: pinCalendarHome } = await import('../test-support/calendar-home.js');
+  return pinCalendarHome();
 });
 
 vi.mock('../logging.js', () => ({
@@ -65,94 +42,11 @@ describe('HooksService calendar auto-add state', () => {
       .mockResolvedValue({ status: 'added', message: 'added' });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     hooks?.stop();
     hooks = undefined;
     vi.restoreAllMocks();
-  });
-
-  it('should leave the email unprocessed when fetching it for the calendar fails', async () => {
-    hooks = new HooksService(
-      hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
-      calendarImap(new Error('IMAP connection lost')) as unknown as ImapService,
-    );
-    hooks.start({} as never, { sampling: false });
-
-    await runBatch(hooks, [meta({ id: '101' })]);
-
-    await expect(isCalendarProcessed('personal', '101')).resolves.toBe(false);
-  });
-
-  it.each([
-    ['added', true, '110'],
-    ['duplicate', true, '111'],
-    ['cancelled', true, '112'],
-    ['timed_out', false, '113'],
-    ['no_display', false, '114'],
-  ] as const)(
-    'when a static-rule add reports %s, should mark it processed: %s',
-    async (status, marked, id) => {
-      addEvent.mockResolvedValue({ status, message: status });
-      hooks = new HooksService(
-        hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
-        calendarImap(invitation(id)) as unknown as ImapService,
-      );
-      hooks.start({} as never, { sampling: false });
-
-      await runBatch(hooks, [meta({ id })]);
-
-      await expect(isCalendarProcessed('personal', id)).resolves.toBe(marked);
-    },
-  );
-
-  it('should leave the email unprocessed when a triage-requested add fails', async () => {
-    const createMessage = vi.fn().mockResolvedValue({
-      model: 'fast',
-      content: { type: 'text', text: JSON.stringify([{ add_to_calendar: true }]) },
-    });
-    hooks = new HooksService(
-      hooksConfig({ batchDelay: 3600, onNewEmail: 'triage' }),
-      calendarImap(new Error('IMAP connection lost')) as unknown as ImapService,
-    );
-    hooks.start({ createMessage } as never, { sampling: true });
-
-    await runBatch(hooks, [meta({ id: '121' })]);
-
-    await expect(isCalendarProcessed('personal', '121')).resolves.toBe(false);
-  });
-
-  it('should not add an email to the calendar again once it was processed', async () => {
-    hooks = new HooksService(
-      hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
-      calendarImap(invitation('130')) as unknown as ImapService,
-    );
-    hooks.start({} as never, { sampling: false });
-
-    await runBatch(hooks, [meta({ id: '130' })]);
-    await runBatch(hooks, [meta({ id: '130' })]);
-
-    expect(addEvent.mock.calls).toHaveLength(1);
-  });
-
-  it.each([
-    ['timed_out', 'warning', '140'],
-    ['no_display', 'warning', '141'],
-    ['added', 'info', '142'],
-  ] as const)('should log a calendar add that reports %s at %s', async (status, level, id) => {
-    addEvent.mockResolvedValue({ status, message: `Calendar reported ${status}` });
-    hooks = new HooksService(
-      hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
-      calendarImap(invitation(id)) as unknown as ImapService,
-    );
-    hooks.start({} as never, { sampling: false });
-
-    await runBatch(hooks, [meta({ id })]);
-
-    expect(
-      vi
-        .mocked(mcpLog)
-        .mock.calls.filter(([, , message]) => String(message).startsWith('Calendar: ')),
-    ).toEqual([[level, 'hooks', `Calendar: Calendar reported ${status}`]]);
+    await rm(path.join(stateHome, 'mailoo', 'calendar-processed.json'), { force: true });
   });
 
   function calendarLogs() {
@@ -161,19 +55,22 @@ describe('HooksService calendar auto-add state', () => {
       .mock.calls.filter(([, , message]) => String(message).startsWith('Calendar'));
   }
 
-  function startStatic(email: Email): HooksService {
-    const service = new HooksService(
-      hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
-      calendarImap(email) as unknown as ImapService,
+  function startRule(imap: ReturnType<typeof calendarImap>, rule: HookRule) {
+    hooks = new HooksService(
+      hooksConfig({ batchDelay: 3600, rules: [rule] }),
+      imap as unknown as ImapService,
     );
-    service.start({} as never, { sampling: false });
-    hooks = service;
-    return service;
+    hooks.start({} as never, { sampling: false });
+    return hooks;
+  }
+
+  function startStatic(email: Email | Error) {
+    return startRule(calendarImap(email), inviteRule);
   }
 
   /** Starts triage with a client whose sampling reply is `triage` for the one email. */
   function startTriage(
-    email: Email,
+    email: Email | Error,
     triage: Record<string, unknown>,
     config: Partial<HooksConfig> = {},
   ): HooksService {
@@ -189,6 +86,87 @@ describe('HooksService calendar auto-add state', () => {
     hooks = service;
     return service;
   }
+
+  it('should leave the email unprocessed when fetching it for the calendar fails', async () => {
+    const service = startStatic(new Error('IMAP connection lost'));
+
+    await runBatch(service, [meta({ id: '101' })]);
+
+    await expect(isCalendarProcessed('personal', '101')).resolves.toBe(false);
+  });
+
+  it.each([
+    ['added', true, '110'],
+    ['duplicate', true, '111'],
+    ['cancelled', true, '112'],
+    ['timed_out', false, '113'],
+    ['no_display', false, '114'],
+  ] as const)(
+    'when a static-rule add reports %s, should mark it processed: %s',
+    async (status, marked, id) => {
+      addEvent.mockResolvedValue({ status, message: status });
+      const service = startStatic(invitation(id));
+
+      await runBatch(service, [meta({ id })]);
+
+      await expect(isCalendarProcessed('personal', id)).resolves.toBe(marked);
+    },
+  );
+
+  it('should leave the email unprocessed when a triage-requested add fails', async () => {
+    const service = startTriage(new Error('IMAP connection lost'), { add_to_calendar: true });
+    await runBatch(service, [meta({ id: '121' })]);
+
+    await expect(isCalendarProcessed('personal', '121')).resolves.toBe(false);
+  });
+
+  // A rule's move_to folder can be watched too. The moved email arrives there as new mail.
+  it('should not add an email again when it arrives in another folder under a new UID', async () => {
+    const service = startStatic(invitation('135'));
+    const messageId = '<planning-135@example.com>';
+
+    await runBatch(service, [meta({ id: '135', messageId })]);
+    await runBatch(service, [meta({ id: '4', messageId })], 'personal', 'Meetings');
+
+    expect(addEvent.mock.calls).toHaveLength(1);
+  });
+
+  it.each(['INBOX', 'Projects'])(
+    'should skip a processed UID in %s on a later pass',
+    async (folder) => {
+      const service = startStatic(invitation('130'));
+      await runBatch(service, [meta({ id: '130' })], 'personal', folder);
+      await runBatch(service, [meta({ id: '130' })], 'personal', folder);
+      expect(addEvent.mock.calls).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['timed_out', 'warning', '140'],
+    ['no_display', 'warning', '141'],
+    ['added', 'info', '142'],
+  ] as const)('should log a calendar add that reports %s at %s', async (status, level, id) => {
+    addEvent.mockResolvedValue({ status, message: `Calendar reported ${status}` });
+    const service = startStatic(invitation(id));
+
+    await runBatch(service, [meta({ id })]);
+
+    expect(calendarLogs()).toEqual([[level, 'hooks', `Calendar: Calendar reported ${status}`]]);
+  });
+
+  it('should offer one event when two copies arrive in the same batch', async () => {
+    const service = startStatic(invitation('136'));
+    const messageId = '<plan-136@example.com>';
+    await runBatch(service, [meta({ id: '136', messageId }), meta({ id: '137', messageId })]);
+    expect(addEvent.mock.calls.map(([event]) => event.title)).toEqual(['Planning sync']);
+  });
+
+  it('should add mail with a reused UID after the watched folder is recreated', async () => {
+    const service = startStatic(invitation('138'));
+    await runBatch(service, [meta({ id: '138' })], 'personal', 'INBOX', '7');
+    await runBatch(service, [meta({ id: '138' })], 'personal', 'INBOX', '8');
+    expect(addEvent.mock.calls).toHaveLength(2);
+  });
 
   it('when a triage-requested add reports added, should mark it processed and skip it on a second pass', async () => {
     const service = startTriage(invitation('160'), { add_to_calendar: true });
@@ -298,4 +276,79 @@ describe('HooksService calendar auto-add state', () => {
       await expect(isCalendarProcessed('personal', id)).resolves.toBe(added);
     },
   );
+
+  it.each([
+    ['INBOX', 'Inbox', 1],
+    ['INBOX', 'Projects', 2],
+    ['Projects', 'projects', 2],
+    ['Projects', 'Projects', 1],
+  ] as const)(
+    'should treat concurrent copies of a UID in %s and %s as %i event(s)',
+    async (first, second, events) => {
+      const service = startStatic(invitation('210'));
+      await Promise.all(
+        [first, second].map(async (folder) =>
+          runBatch(service, [meta({ id: '210' })], 'personal', folder, '7'),
+        ),
+      );
+      expect(addEvent.mock.calls).toHaveLength(events);
+    },
+  );
+
+  describe('with a rule that also moves the email', () => {
+    const filingRule: HookRule = {
+      ...inviteRule,
+      actions: { addToCalendar: true, moveTo: 'Meetings' },
+    };
+
+    it('should finish a shared calendar dialog before moving either copy', async () => {
+      const imap = calendarImap(invitation('214'));
+      const service = startRule(imap, filingRule);
+      const order: string[] = [];
+      addEvent.mockImplementation(async () => {
+        await Promise.resolve();
+        order.push('added');
+        return { status: 'added', message: 'added' };
+      });
+      imap.moveEmail.mockImplementation(async (_, uid) => {
+        order.push(uid);
+      });
+      const messageId = '<plan-214@example.com>';
+      const copies = [meta({ id: '214', messageId }), meta({ id: '215', messageId })];
+      await runBatch(service, copies, 'personal', 'INBOX', '7');
+      expect([order[0], ...order.slice(1).sort()]).toEqual(['added', '214', '215']);
+    });
+
+    /** Like a real server: after the MOVE the UID is gone from the folder the mail came from. */
+    async function applyFilingRule(id: string) {
+      const imap = calendarImap(invitation(id));
+      imap.moveEmail.mockImplementation(async () => {
+        imap.getEmail.mockRejectedValue(new Error(`Email ${id} not found in INBOX`));
+      });
+      const service = startRule(imap, filingRule);
+      await runBatch(service, [meta({ id })], 'personal', 'INBOX', '7');
+      return imap;
+    }
+
+    it('should add the event', async () => {
+      await applyFilingRule('200');
+      expect(addEvent.mock.calls[0]?.[0].title).toBe('Planning sync');
+    });
+
+    it('should move the email', async () => {
+      const imap = await applyFilingRule('201');
+      expect(imap.moveEmail.mock.calls).toEqual([['personal', '201', 'INBOX', 'Meetings', '7']]);
+    });
+
+    it('should move the email and log the reason when the calendar state file is damaged', async () => {
+      const stateFile = path.join(stateHome, 'mailoo', 'calendar-processed.json');
+      await mkdir(path.dirname(stateFile), { recursive: true });
+      await writeFile(stateFile, '{ "processedEmails": {');
+      const imap = await applyFilingRule('202');
+      expect({ moves: imap.moveEmail.mock.calls.length, logs: calendarLogs() }).toEqual({
+        moves: 1,
+        logs: [['warning', 'hooks', expect.stringMatching(/calendar-processed\.json/)]],
+      });
+    });
+  });
 });

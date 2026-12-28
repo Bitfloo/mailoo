@@ -8,7 +8,8 @@ Reporting security issues: [SECURITY.md](../SECURITY.md).
 
 ## `download_attachment`
 
-Always registered (including `read_only`). Default response is base64,
+Registered in the `core` and `full` toolsets, including under `read_only`.
+Default response is base64,
 capped at **5 MB**. When `read_only` is true, `savePath` is rejected and
 no file is written. A 7bit, 8bit or binary attachment must fit once
 base64-encoded: at most 3.75 MB inline and 37.5 MB with `savePath`.
@@ -37,8 +38,7 @@ shows and the encoded one.
 An attachment is chosen by `filename`. When two or more attachments in the
 message carry that name, the call fails and the error lists their MIME
 parts instead of returning the first one. The same refusal applies to
-`send_email` attachments copied with `emailId` + `filename` and to
-`send_draft` on a draft whose attachments share a name.
+`send_email` attachments copied with `emailId` + `filename`.
 
 `add_to_calendar` with `save_attachments`, and the mail-arrival hook that
 adds events to the calendar, save the non-calendar attachments of the
@@ -94,7 +94,8 @@ it comes from:
   removed), starts with `http:`, `https:` or `mailto:`.
 
 A `maxLength` cap on an escaped plain part ends before an entity it would
-split, so the body never ends in a partial `&amp;`, `&lt;` or `&gt;`.
+split, so the body never ends in a partial `&amp;`, `&lt;` or `&gt;`. A cap on
+an HTML part ends before a tag it would split.
 
 The search for body, attachment and calendar parts goes at most 32 containers
 deep. Parts nested deeper are ignored. The source fallback that can then fill
@@ -149,7 +150,9 @@ partial-result warning.
 
 `search_emails` also accepts `start_date` / `end_date` as aliases
 (`since` / `before` win if both are set). `query` may be omitted for a
-filter-only search.
+filter-only search. Invalid calendar dates fail before SEARCH. The size filters
+compare strictly in units of 1,024 bytes. For a fractional threshold, the server
+receives the lower whole byte for `larger_than` and the upper one for `smaller_than`.
 
 ## `list_emails` / `search_emails` previews
 
@@ -192,8 +195,8 @@ mailbox-name rules of the other tools (no control characters or wildcards).
 
 Repeated UIDs count once. Before writing, Mailoo checks which UIDs are present.
 A missing UID or an incomplete server UID mapping counts as a failure. The tool
-returns the counts and errors, and marks a partial operation as an error in the
-response and audit log. Without a per-message mapping, a successful command
+returns counts and errors. A partial failure sets `isError` to `true` and
+`structuredContent.ok` to `false`. The audit entry records the failure. Without a per-message mapping, a successful command
 acknowledges the batch. Another client can still modify messages during the write.
 
 Moves (including Trash) require native MOVE or selective removal via UIDPLUS.
@@ -270,13 +273,28 @@ deadline. Exceeding a size or time limit closes the connection and reports an er
 
 Write tools are omitted when `read_only` is true.
 
+## Who a send reaches
+
+`reply_email` answers the message's `Reply-To` when it has one, and `From`
+otherwise. The sender can set `Reply-To` to a different address.
+`get_email` and `get_emails` show it when it differs from `From`, and the
+result of `reply_email` lists the addresses the reply went to. `replyAll` adds
+the original `To` and `Cc`, each address once, without the account's own.
+
+A server can refuse some recipients and take the mail for the others. The send
+then counts as sent, and the result and the audit entry name the refused
+addresses. Retry only the refused addresses to avoid mailing the others twice.
+
+`save_draft` keeps `bcc` in the stored draft, and `send_draft` sends to it. The
+delivered mail does not show it.
+
 ## Attachments on send and drafts
 
-`send_email` `attachments[]`: each item needs **`path`**, **`base64`**,
+`send_email` and `forward_email` `attachments[]`: each item needs **`path`**, **`base64`**,
 or **`emailId` + `filename`** (copy from an existing message; `mailbox`
 defaults to INBOX). Optional `contentType`. When two attachments of the
-message share the copied `filename`, the item is refused, and so is
-`send_draft` for such a draft; see [`download_attachment`](#download_attachment).
+message share the copied `filename`, the item is refused; see
+[`download_attachment`](#download_attachment).
 
 `path` must be a regular file under the process working directory or
 the user's home directory. A path segment that starts with `.` is
@@ -299,6 +317,19 @@ are RFC 2047 encoded**.
 it uses `Drafts`, creating that folder if it is missing. A refused creation
 is reported unless a fresh listing confirms another writer created it.
 
-`send_draft` removes the draft after the mail is sent. If that removal
-fails, the result still reports the mail as sent and says the draft is
-still in Drafts; delete it there instead of sending it again.
+`send_draft` sends every file in the draft, including inline images and
+files saved by another client. The combined size limit above also applies to
+these files. If Mailoo cannot read the complete text or any attachment, it
+leaves the draft in place and sends nothing.
+
+`send_draft` tries to remove the draft after SMTP acceptance. A change of
+UIDVALIDITY in the drafts folder prevents deletion because the UID could now
+refer to another message. If cleanup fails, the result still reports the send.
+Check Drafts before removing the original. Resending could create a duplicate.
+
+## `schedule_email`
+
+`send_at` must include a UTC offset or `Z` and be in the future, within 366 days.
+Each message can have up to 50 recipients across `to`, `cc` and `bcc` and a body
+of up to 5,000,000 characters. The queue holds up to 100 messages across
+`pending` and `sending`. Failed messages do not use a slot.

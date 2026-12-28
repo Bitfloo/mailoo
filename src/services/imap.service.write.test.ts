@@ -109,7 +109,6 @@ describe('ImapService', () => {
 
   describe('moveEmail', () => {
     it('moves email between mailboxes', async () => {
-      // assertRealMailbox calls client.list() internally
       client.list.mockResolvedValue([{ name: 'INBOX', path: 'INBOX', specialUse: '\\Inbox' }]);
 
       await service.moveEmail('test', '42', 'INBOX', 'Archive');
@@ -196,6 +195,7 @@ describe('ImapService', () => {
       await service.deleteEmail('test', '99', 'INBOX', false);
 
       expect(client.messageMove).toHaveBeenCalledWith('99', '[Gmail]/Trash', { uid: true });
+      expect(client.list).toHaveBeenCalledOnce();
       expect(client.messageDelete).not.toHaveBeenCalled();
     });
 
@@ -252,6 +252,7 @@ describe('ImapService', () => {
 
       expect(result).toEqual({ total: 2, succeeded: 2, failed: 0 });
       expect(client.messageMove).toHaveBeenCalledWith('3,5', '[Gmail]/Trash', { uid: true });
+      expect(client.list).toHaveBeenCalledOnce();
     });
 
     it('should move every id to Trash when no folder has the \\Trash role', async () => {

@@ -469,7 +469,7 @@ describe('Advanced Email Operations', () => {
           'INBOX',
         );
 
-        expect(result.folders).toContain('INBOX');
+        expect(result.folders.map(({ path }) => path)).toContain('INBOX');
       }
     });
   });

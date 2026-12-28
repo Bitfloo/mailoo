@@ -3,6 +3,7 @@
  * calendar and event listings, each one osascript run.
  */
 
+import parseLocalDate from '../utils/local-date.js';
 import type {
   CalendarEventSummary,
   CalendarInfo,
@@ -72,8 +73,8 @@ export async function listEventsMacOS(opts: ListEventsOptions): Promise<Calendar
   const defaultTo = new Date(now);
   defaultTo.setDate(defaultTo.getDate() + LIST_EVENTS_DAYS_AHEAD);
 
-  const fromDate = opts.from ? new Date(opts.from) : defaultFrom;
-  const toDate = opts.to ? new Date(opts.to) : defaultTo;
+  const fromDate = opts.from ? parseLocalDate(opts.from, 'from') : defaultFrom;
+  const toDate = opts.to ? parseLocalDate(opts.to, 'to', 'end') : defaultTo;
 
   const script = `${JSON_HANDLERS}
 set fromDate to current date

@@ -110,6 +110,16 @@ describe('Email Label Operations', () => {
       expect(flagsAfterRemove.labels).not.toContain('MyTag');
     });
 
+    // The server answers OK to a STORE of a UID it does not hold.
+    it.each(['addLabel', 'removeLabel'] as const)(
+      'should fail when %s names a message that is not in the folder',
+      async (method) => {
+        await expect(
+          services.imapService[method](TEST_ACCOUNT_NAME, '999999', 'INBOX', 'MyTag'),
+        ).rejects.toThrow('Email 999999 not found in INBOX');
+      },
+    );
+
     it('should refuse a keyword label that contains a quote and leave the keywords unchanged', async () => {
       // GreenMail would store a quoted keyword, but imapflow sends only atoms (RFC 9051).
       const list = await services.imapService.listEmails(TEST_ACCOUNT_NAME, {

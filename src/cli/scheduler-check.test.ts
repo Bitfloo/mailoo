@@ -19,7 +19,7 @@ vi.stubEnv('XDG_DATA_HOME', path.join(xdgRoot, 'data'));
 const { CONFIG_FILE, SCHEDULED_DIR } = await import('../config/xdg.js');
 const { loadConfig } = await import('../config/loader.js');
 const { default: ConnectionManager } = await import('../connections/manager.js');
-const { checkScheduledEmails, formatCheckResult, runCheck, runList } = await import(
+const { checkScheduledEmails, runCheck, runList } = await import(
   '../test-support/scheduler-home.js'
 );
 
@@ -73,7 +73,7 @@ describe('scheduler check command', () => {
     vi.stubEnv('MCP_EMAIL_READ_ONLY', undefined);
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-cli-check-'));
     [smtp, imap, token] = await Promise.all([
-      startFakeSmtp(),
+      startFakeSmtp(['gone@example.test', 'closed@example.test']),
       startFakeImap(),
       startTokenEndpoint(),
     ]);
@@ -172,6 +172,31 @@ describe('scheduler check command', () => {
       queueDir,
     );
     expect(lines).toEqual(['✅ Sent 1 scheduled email(s)']);
+  });
+
+  it('should report both refused recipients in check and list without mailing the others twice', async () => {
+    const config = await writeConfig({});
+    const queueDir = path.join(root, 'scheduled');
+    const [id] = DUE_IDS;
+    const to = ['recipient@example.test', 'gone@example.test', 'closed@example.test'];
+    await fs.mkdir(queueDir);
+    await fs.writeFile(path.join(queueDir, `${id}.json`), JSON.stringify(queued(id, { to })));
+    const first = await checkScheduledEmails(config, queueDir);
+    await checkScheduledEmails(config, queueDir);
+    const lines: string[] = [];
+    await runList(
+      async () => config,
+      (line) => {
+        lines.push(line);
+      },
+      queueDir,
+    );
+    const refused = 'sent, but the server refused gone@example.test, closed@example.test';
+    expect({ first, lines, recipients: smtp.recipients }).toEqual({
+      first: { sent: 1, failed: 0, deferred: 0, errors: [`${id}.json: ${refused}`] },
+      lines: ['\n✅ Sent (1):', expect.stringContaining(` | ${refused}`)],
+      recipients: to,
+    });
   });
 
   // cron and launchd run the command with its default config and queue.
@@ -286,34 +311,5 @@ describe('scheduler check command', () => {
     } finally {
       closeAll.mockRestore();
     }
-  });
-});
-
-describe('scheduler check output', () => {
-  const quiet = { sent: 0, failed: 0, deferred: 0, errors: [] };
-
-  it('should say nothing was due when a check sends, fails and holds back nothing', () => {
-    expect(formatCheckResult(quiet)).toEqual(['No overdue scheduled emails.']);
-  });
-
-  it('should report emails the rate limit held back instead of saying nothing was due', () => {
-    expect(formatCheckResult({ ...quiet, deferred: 2 })).toEqual([
-      '⏳ Held back by the rate limit: 2 (retried on the next check)',
-    ]);
-  });
-
-  it('should report failed sends with their errors', () => {
-    expect(formatCheckResult({ ...quiet, failed: 1, errors: ['x.json: 550'] })).toEqual([
-      '❌ Failed: 1',
-      '   x.json: 550',
-    ]);
-  });
-
-  it('should print the error of a delivered email whose record was not updated', () => {
-    const error = `${DUE_IDS[0]}.json: sent, but the queue record was not updated: EACCES`;
-    expect(formatCheckResult({ ...quiet, sent: 1, errors: [error] })).toEqual([
-      '✅ Sent 1 scheduled email(s)',
-      `   ${error}`,
-    ]);
   });
 });

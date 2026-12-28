@@ -8,7 +8,8 @@ export interface MeetingUrl {
 }
 
 const MEETING_PATTERNS: { re: RegExp; label: string }[] = [
-  { re: /https?:\/\/(?:\w+\.)?zoom\.us\/j\/[\w?=&%-]+/i, label: 'Zoom' },
+  // A Zoom passcode can end in ".1"; without the dot the link opens with a wrong passcode.
+  { re: /https?:\/\/(?:[\w-]+\.)*zoom\.us\/j\/[\w?=&%.~-]+/i, label: 'Zoom' },
   {
     re: /https?:\/\/teams\.microsoft\.com\/l\/meetup-join\/[\w/?=&%._~:-]+/i,
     label: 'Microsoft Teams',
@@ -32,5 +33,5 @@ export function extractMeetingUrl(text: string): MeetingUrl | undefined {
   const m = text.match(found.re);
   if (!m) return undefined;
 
-  return { url: m[0].replace(/[>)"'\s]+$/, ''), label: found.label };
+  return { url: m[0].replace(/[>)"'\s.]+$/, ''), label: found.label };
 }

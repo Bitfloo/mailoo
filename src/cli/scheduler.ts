@@ -131,8 +131,9 @@ export function formatScheduledList(emails: ScheduledEmail[]): string[] {
   if (sent.length > 0) {
     lines.push(`\n✅ Sent (${sent.length}):`);
     sent.forEach((e) => {
+      const warning = e.lastError ? ` | ${e.lastError}` : '';
       lines.push(
-        `  ${e.id.slice(0, 8)} | ${e.account} → ${e.to.join(', ')} | "${e.subject}" | sent ${e.sentAt}`,
+        `  ${e.id.slice(0, 8)} | ${e.account} → ${e.to.join(', ')} | "${e.subject}" | sent ${e.sentAt}${warning}`,
       );
     });
   }

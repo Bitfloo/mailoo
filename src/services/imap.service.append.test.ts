@@ -30,6 +30,32 @@ describe('ImapService', () => {
     service = new ImapService(connections);
   });
 
+  describe('saveDraft folder creation', () => {
+    it('should save when another writer creates Drafts between LIST and CREATE', async () => {
+      let exists = false;
+      client.list.mockImplementation(async () => (exists ? [{ path: 'Drafts' }] : []));
+      client.mailboxCreate.mockImplementation(async () => {
+        exists = true;
+        throw new Error('Mailbox already exists');
+      });
+      client.append.mockImplementation(async () => {
+        if (!exists) throw new Error('Mailbox does not exist');
+        return { uid: 41 };
+      });
+      await expect(service.saveDraft('test', draft)).resolves.toEqual({
+        id: 41,
+        mailbox: 'Drafts',
+      });
+    });
+
+    it('should report the server error when creating Drafts is refused and it remains absent', async () => {
+      client.list.mockResolvedValue([]);
+      client.mailboxCreate.mockRejectedValue(new Error('CREATE permission denied'));
+      client.append.mockRejectedValue(new Error('Mailbox does not exist'));
+      await expect(service.saveDraft('test', draft)).rejects.toThrow('CREATE permission denied');
+    });
+  });
+
   describe('appendSentMessage', () => {
     it('files the copy in the \\Sent SPECIAL-USE folder when no sent_mailbox is set', async () => {
       client.list.mockResolvedValue([{ name: 'Sent', path: 'Sent Items', specialUse: '\\Sent' }]);
@@ -70,6 +96,21 @@ describe('ImapService', () => {
   });
 
   describe('saveDraft folder and flags', () => {
+    it('should take the draft identity from APPENDUID even when another folder is selected', async () => {
+      Object.assign(client, { mailbox: { path: 'INBOX', uidValidity: 8n } });
+      client.append.mockResolvedValue({ destination: 'Drafts', uidValidity: 4294967295n, uid: 19 });
+      await expect(service.saveDraft('test', draft)).resolves.toEqual({
+        id: 19,
+        mailbox: 'Drafts',
+        uidValidity: '4294967295',
+      });
+    });
+
+    it('should reject a draft when APPEND did not succeed', async () => {
+      client.append.mockResolvedValue(false);
+      await expect(service.saveDraft('test', draft)).rejects.toThrow(/APPEND/);
+    });
+
     it('should append the draft to the \\Drafts folder flagged \\Draft and \\Seen', async () => {
       client.list.mockResolvedValue(gmailMailboxes());
 
@@ -160,9 +201,32 @@ describe('ImapService', () => {
 
       expect(client.messageDelete).toHaveBeenCalledWith('9', { uid: true });
     });
+
+    // send_draft tells the caller the draft is still there only when this rejects.
+    it('should reject when the server refuses to remove the draft', async () => {
+      client.fetchAll.mockResolvedValue([{ seq: 1, uid: 9 }]);
+      client.messageDelete.mockResolvedValue(false);
+
+      await expect(service.deleteDraft('test', 9, 'Drafts')).rejects.toThrow(
+        'IMAP draft deletion was not confirmed.',
+      );
+    });
   });
 
   describe('saveDraft', () => {
+    // send_draft takes the recipients from the stored draft.
+    it('should keep the Bcc recipients in the stored draft', async () => {
+      await service.saveDraft('test', {
+        to: ['a@example.com'],
+        bcc: ['hidden@example.com'],
+        subject: 'Hello',
+        body: 'World',
+      });
+
+      const [, raw] = client.append.mock.calls[0];
+      expect(raw.toString()).toMatch(/^Bcc: hidden@example\.com\r$/m);
+    });
+
     it('RFC-2047 encodes a non-ASCII subject', async () => {
       client.list.mockResolvedValue([{ name: 'Drafts', path: 'Drafts', specialUse: '\\Drafts' }]);
       await service.saveDraft('test', {

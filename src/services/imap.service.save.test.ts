@@ -29,34 +29,6 @@ describe('ImapService', () => {
     service = new ImapService(connections);
   });
 
-  describe('saveDraft folder creation', () => {
-    const draft = { to: ['reader@example.test'], subject: 'Review', body: 'Please review.' };
-
-    it('should save when another writer creates Drafts between LIST and CREATE', async () => {
-      let exists = false;
-      client.list.mockImplementation(async () => (exists ? [{ path: 'Drafts' }] : []));
-      client.mailboxCreate.mockImplementation(async () => {
-        exists = true;
-        throw new Error('Mailbox already exists');
-      });
-      client.append.mockImplementation(async () => {
-        if (!exists) throw new Error('Mailbox does not exist');
-        return { uid: 41 };
-      });
-      await expect(service.saveDraft('test', draft)).resolves.toEqual({
-        id: 41,
-        mailbox: 'Drafts',
-      });
-    });
-
-    it('should report the server error when creating Drafts is refused and it remains absent', async () => {
-      client.list.mockResolvedValue([]);
-      client.mailboxCreate.mockRejectedValue(new Error('CREATE permission denied'));
-      client.append.mockRejectedValue(new Error('Mailbox does not exist'));
-      await expect(service.saveDraft('test', draft)).rejects.toThrow('CREATE permission denied');
-    });
-  });
-
   describe('saveEmailAttachments', () => {
     let root: string;
 
@@ -148,7 +120,9 @@ describe('ImapService', () => {
       });
       downloadReturnsPartName(client);
 
-      const saved = await service.saveEmailAttachments('test', '9', 'INBOX', root, 16);
+      const saved = await service.saveEmailAttachments('test', '9', 'INBOX', root, {
+        maxSizeBytes: 16,
+      });
 
       expect(saved.map((s) => s.filename)).toEqual(['at-limit.txt']);
     });
@@ -286,6 +260,27 @@ describe('ImapService', () => {
         await fs.chmod(destDir, 0o755);
         await save(destDir);
         expect(await modeOf(destDir)).toBe(0o700);
+      });
+
+      it('should set a file an earlier version left readable in the destination to owner-only', async () => {
+        const destDir = path.join(root, 'out');
+        await fs.mkdir(destDir);
+        const earlier = path.join(destDir, 'earlier.pdf');
+        await fs.writeFile(earlier, 'old');
+        await fs.chmod(earlier, 0o644);
+        await save(destDir);
+        expect(await modeOf(earlier)).toBe(0o600);
+      });
+
+      it('should leave the target of a symlink in the destination as it was', async () => {
+        const destDir = path.join(root, 'out');
+        await fs.mkdir(destDir);
+        const target = path.join(root, 'outside.txt');
+        await fs.writeFile(target, 'other');
+        await fs.chmod(target, 0o644);
+        await fs.symlink(target, path.join(destDir, 'link.txt'));
+        await save(destDir);
+        expect(await modeOf(target)).toBe(0o644);
       });
 
       it('should create a missing parent of the destination for its owner only', async () => {

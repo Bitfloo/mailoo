@@ -395,6 +395,24 @@ describe('Email Read Operations', () => {
 
       expect(result.items).toHaveLength(0);
     });
+
+    // imapflow left the date out, so the answer held mail of every date.
+    it('should refuse a before it cannot read instead of answering without it', async () => {
+      const search = services.imapService.searchEmails(TEST_ACCOUNT_NAME, 'Flagged', {
+        before: '31.12.2020',
+      });
+
+      await expect(search).rejects.toThrow('before must be an ISO 8601 date');
+    });
+
+    // A server answers BAD to LARGER 10.24, which reads as no match.
+    it('should find a message by a size that is not a whole number of octets', async () => {
+      const result = await services.imapService.searchEmails(TEST_ACCOUNT_NAME, 'Flagged', {
+        largerThan: 0.01,
+      });
+
+      expect(result.total).toBe(1);
+    });
   });
 
   // ---------------------------------------------------------------------------
