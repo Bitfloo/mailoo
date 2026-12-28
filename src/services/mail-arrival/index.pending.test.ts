@@ -163,11 +163,18 @@ it('should block both writes when the private state directory is unusable', asyn
   ]).toEqual([held, [], [], 'occupied']);
 });
 
-it.each([undefined, '0', '4294967296'])(
-  'should refuse automatic writes without valid UIDVALIDITY (%s)',
-  async (uidValidity) => {
+it.each([
+  ['10', undefined],
+  ['10', '0'],
+  ['10', '4294967296'],
+  ['0', '71'],
+  ['4294967296', '71'],
+  ['1e2', '71'],
+] as const)(
+  'should refuse automatic writes for invalid UID %s or UIDVALIDITY %s',
+  async (uid, uidValidity) => {
     const imap = mockImap();
-    const result = await (await createArrival(imap)).handle({ ...arrivalEmail('10'), uidValidity });
+    const result = await (await createArrival(imap)).handle({ ...arrivalEmail(uid), uidValidity });
     expect([result, imap.moveEmail.mock.calls, imap.setFlags.mock.calls]).toEqual([held, [], []]);
   },
 );
