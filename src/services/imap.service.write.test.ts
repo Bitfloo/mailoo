@@ -20,10 +20,6 @@ describe('ImapService', () => {
     service = new ImapService(connections);
   });
 
-  // -----------------------------------------------------------------------
-  // moveEmail
-  // -----------------------------------------------------------------------
-
   it.each<[string, () => Promise<unknown>]>([
     ['move', async () => service.moveEmail('test', '42', 'INBOX', 'Archive')],
     ['trash', async () => service.deleteEmail('test', '42')],

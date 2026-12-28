@@ -841,6 +841,7 @@ async function indexMatches(
   // earlier page. Rank all matches before slicing, including very old UIDs.
   await fetchIndexMetadata(client, index, missing, { withAttachments: filter !== undefined });
   const incomplete = missing.some(needsMetadata);
+  // IMAP SEARCH has no portable attachment criterion. Check BODYSTRUCTURE before paging.
   const ordered = matches.filter((uid) => filter === undefined || attachments.get(uid) === filter);
   const time = (uid: number) => dates.get(uid) ?? -Infinity;
   ordered.sort((a, b) => time(b) - time(a) || b - a);
