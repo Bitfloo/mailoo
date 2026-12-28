@@ -20,6 +20,7 @@ afterEach(removeTmpDirs);
 describe('public git checker: built-in patterns', () => {
   describe('with git and checker variables set by the caller', () => {
     beforeEach(() => {
+      vi.stubEnv('UNRELATED_GIT_PATH', '/unrelated');
       vi.stubEnv('GIT_DIR', '/elsewhere');
       vi.stubEnv('GIT_CONFIG_COUNT', '1');
       vi.stubEnv('GIT_CONFIG_KEY_0', 'core.hooksPath');
@@ -33,7 +34,9 @@ describe('public git checker: built-in patterns', () => {
     });
 
     it('drops them and turns off the global and system git config', () => {
-      const gitEntries = Object.entries(cleanEnv({})).filter(([key]) => key.includes('GIT_'));
+      const gitEntries = Object.entries(cleanEnv({})).filter(([key]) =>
+        /^(?:PUBLIC_)?GIT_/.test(key),
+      );
       expect(Object.fromEntries(gitEntries)).toEqual({
         GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_CONFIG_NOSYSTEM: '1',
