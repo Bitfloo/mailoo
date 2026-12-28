@@ -47,9 +47,14 @@ describe('label mailbox selection', () => {
     ['ProtonMail', 'addLabel', protonStrategy],
   ] as const)('should refuse %s %s when the source UID is missing', async (_, method, setup) => {
     const { client, strategy } = await setup();
+    client.getMailboxLock.mockClear();
+    client.releaseFn.mockClear();
     await expect(
       strategy[method](client as unknown as ImapFlow, '42', 'Archive', 'Work'),
     ).rejects.toThrow('Email 42 not found in Archive');
+    expect(client.getMailboxLock.mock.calls.map(([path]) => path)).toEqual(['Archive']);
+    expect(client.getMailboxLock).toHaveBeenCalledBefore(client.fetchAll);
+    expect(client.fetchAll).toHaveBeenCalledBefore(client.releaseFn);
     expect([
       ...client.messageFlagsAdd.mock.calls,
       ...client.messageFlagsRemove.mock.calls,

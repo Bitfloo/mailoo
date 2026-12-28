@@ -5,6 +5,7 @@ import {
   gmailMailboxes,
 } from '../test-support/imap-client-fake.js';
 import ImapService from './imap.service.js';
+import { ImapWriteRefused } from './imap-writes.js';
 import { MAILBOX_LOCK_TIMEOUT_MS } from './mailbox-lock.js';
 
 describe('ImapService', () => {
@@ -23,24 +24,20 @@ describe('ImapService', () => {
   // moveEmail
   // -----------------------------------------------------------------------
 
-  it.each(['move', 'trash', 'delete', 'draft', 'bulkMove', 'bulkTrash', 'bulkDelete'])(
-    'should reject unsafe %s before a folder-wide expunge',
-    async (action) => {
-      client.capabilities.clear();
-      const writes: Record<string, () => Promise<unknown>> = {
-        move: async () => service.moveEmail('test', '42', 'INBOX', 'Archive'),
-        trash: async () => service.deleteEmail('test', '42'),
-        delete: async () => service.deleteEmail('test', '42', 'INBOX', true),
-        draft: async () => service.deleteDraft('test', 42, 'Drafts'),
-        bulkMove: async () => service.bulkMove('test', [3, 5], 'INBOX', 'Archive'),
-        bulkTrash: async () => service.bulkDelete('test', [3, 5], 'INBOX'),
-        bulkDelete: async () => service.bulkDelete('test', [3, 5], 'INBOX', true),
-      };
-      await expect(writes[action]()).rejects.toThrow(/UIDPLUS/);
-      expect(client.fetchAll.mock.calls).toEqual([]);
-      expect([client.messageMove.mock.calls, client.messageDelete.mock.calls]).toEqual([[], []]);
-    },
-  );
+  it.each<[string, () => Promise<unknown>]>([
+    ['move', async () => service.moveEmail('test', '42', 'INBOX', 'Archive')],
+    ['trash', async () => service.deleteEmail('test', '42')],
+    ['delete', async () => service.deleteEmail('test', '42', 'INBOX', true)],
+    ['draft', async () => service.deleteDraft('test', 42, 'Drafts')],
+    ['bulkMove', async () => service.bulkMove('test', [3, 5], 'INBOX', 'Archive')],
+    ['bulkTrash', async () => service.bulkDelete('test', [3, 5], 'INBOX')],
+    ['bulkDelete', async () => service.bulkDelete('test', [3, 5], 'INBOX', true)],
+  ])('should reject unsafe %s before a folder-wide expunge', async (_, write) => {
+    client.capabilities.clear();
+    await expect(write()).rejects.toThrow(/UIDPLUS/);
+    expect(client.fetchAll.mock.calls).toEqual([]);
+    expect([client.messageMove.mock.calls, client.messageDelete.mock.calls]).toEqual([[], []]);
+  });
 
   it.each<[string, () => Promise<void>]>([
     ['move', async () => service.moveEmail('test', '42', 'Archive', 'Receipts')],
@@ -53,7 +50,9 @@ describe('ImapService', () => {
     // An unsolicited FETCH for sequence 42 can describe a different UID.
     client.fetchAll.mockResolvedValue([{ seq: 42, uid: 43 }]);
 
-    await expect(write()).rejects.toThrow('Email 42 not found in Archive');
+    const attempt = write();
+    await expect(attempt).rejects.toThrow(ImapWriteRefused);
+    await expect(attempt).rejects.toThrow('Email 42 not found in Archive');
     expect([
       ...client.messageMove.mock.calls,
       ...client.messageDelete.mock.calls,
