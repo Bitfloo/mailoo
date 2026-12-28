@@ -17,12 +17,13 @@ import { INITIAL_BACKOFF_MS, nextBackoff, withJitter } from '../connections/back
 import { bindImapLifecycle, buildImapFlowOptions } from '../connections/manager.js';
 import type { AccessTokenSource } from '../connections/types.js';
 import { mcpLog } from '../logging.js';
-import type { AccountConfig, EmailMeta, WatcherConfig } from '../types/index.js';
-import toIsoDate from '../utils/iso-date.js';
-import MAX_MIME_DEPTH from '../utils/mime-depth.js';
+import type { AccountConfig, WatcherConfig } from '../types/index.js';
 import type { EmailEventBus } from './event-bus.js';
 import eventBus from './event-bus.js';
 import OAuthService from './oauth.service.js';
+import { batchEnds, FETCH_BATCH, fetchBatch } from './watcher-fetch.js';
+
+export { buildEmailMeta, type WatcherFetchMessage } from './watcher-fetch.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -51,63 +52,6 @@ export interface WatcherStatus {
 }
 
 // ---------------------------------------------------------------------------
-// System flags excluded from label extraction
-// ---------------------------------------------------------------------------
-
-const SYSTEM_FLAGS = new Set([
-  '\\Seen',
-  '\\Answered',
-  '\\Flagged',
-  '\\Deleted',
-  '\\Draft',
-  '\\Recent',
-  '\\*',
-]);
-
-export interface WatcherFetchMessage {
-  uid: number;
-  flags?: Set<string>;
-  envelope?: {
-    subject?: string;
-    from?: { name?: string; address?: string }[];
-    to?: { name?: string; address?: string }[];
-    /** imapflow keeps the header text when it cannot parse the Date header. */
-    date?: Date | string;
-    messageId?: string;
-  };
-  bodyStructure?: unknown;
-}
-
-function structureHasAttachments(bodyStructure: unknown, depth = 0): boolean {
-  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return false;
-  const bs = bodyStructure as { disposition?: string; childNodes?: unknown[] };
-  if (bs.disposition === 'attachment') return true;
-  return bs.childNodes?.some((child) => structureHasAttachments(child, depth + 1)) ?? false;
-}
-
-export function buildEmailMeta(msg: WatcherFetchMessage): EmailMeta {
-  const flags = msg.flags ?? new Set<string>();
-  const labels = [...flags].filter((f) => !SYSTEM_FLAGS.has(f));
-
-  const from = msg.envelope?.from?.[0];
-  const to = msg.envelope?.to ?? [];
-
-  return {
-    id: String(msg.uid),
-    subject: msg.envelope?.subject ?? '(no subject)',
-    from: { name: from?.name, address: from?.address ?? '' },
-    to: to.map((a) => ({ name: a.name, address: a.address ?? '' })),
-    date: toIsoDate(msg.envelope?.date),
-    seen: flags.has('\\Seen'),
-    flagged: flags.has('\\Flagged'),
-    answered: flags.has('\\Answered'),
-    hasAttachments: structureHasAttachments(msg.bodyStructure),
-    labels,
-    messageId: msg.envelope?.messageId,
-  };
-}
-
-// ---------------------------------------------------------------------------
 // WatcherService
 // ---------------------------------------------------------------------------
 
@@ -123,20 +67,6 @@ function closeQuietly(client: ImapFlow): void {
   } catch {
     /* already closed */
   }
-}
-
-// Limit the metadata fetched ahead of hooks. Small notices take a single round trip.
-const FETCH_BATCH = 100;
-
-async function batchEnds(client: ImapFlow, after: number): Promise<number[]> {
-  const uids: number[] = [];
-  // UID gaps can be arbitrarily large after expunges. Split on actual messages.
-  // eslint-disable-next-line no-restricted-syntax
-  for await (const { uid } of client.fetch(`${after + 1}:*`, { uid: true }, { uid: true })) {
-    if (uid > after) uids.push(uid);
-  }
-  uids.sort((a, b) => a - b);
-  return uids.filter((_, i) => (i + 1) % FETCH_BATCH === 0 || i === uids.length - 1).reverse();
 }
 
 export default class WatcherService {
@@ -253,6 +183,7 @@ export default class WatcherService {
     const state = this.idleStates.get(key);
     if (!state || state.stopped) return;
 
+    const label = `${state.account.name}/${state.folder}`;
     let client: ImapFlow | undefined;
     try {
       const auth = await buildImapAuth(state.account, this.tokens);
@@ -286,42 +217,37 @@ export default class WatcherService {
       const { uidNext, uidValidity } = await current.mailboxOpen(state.folder);
       if (state.stopped || state.client !== current) return;
       selected = true;
-      if (state.uidValidity !== uidValidity) {
-        state.generation.abort();
-        this.deferred.delete(key);
-        this.updateState(key, { generation: new AbortController(), ends: [] });
-      }
-      // A reconnect carries on after the last UID it reported, unless the server renumbered.
-      const resumeAfter = state.uidValidity === uidValidity ? state.lastSeenUid : uidNext - 1;
-
-      this.updateState(key, {
-        lastSeenUid: resumeAfter,
-        uidValidity,
-        // A successful SELECT alone does not mean a refused catch-up FETCH has recovered.
-        backoffMs: uidNext - 1 > resumeAfter ? state.backoffMs : INITIAL_BACKOFF_MS,
-      });
-
-      await mcpLog(
-        'info',
-        'watcher',
-        `IDLE started: ${state.account.name}/${state.folder} (uid > ${resumeAfter})`,
-      );
+      const catchUp = this.afterSelect(state, uidNext, uidValidity);
+      await mcpLog('info', 'watcher', `IDLE started: ${label} (uid > ${state.lastSeenUid})`);
 
       // Mail delivered while the connection was down raises no EXISTS on the new one.
-      if (uidNext - 1 > resumeAfter) {
-        this.handleNewEmails(key, uidNext - 1 - resumeAfter).catch(() => {});
-      }
+      if (catchUp > 0) this.handleNewEmails(key, catchUp).catch(() => {});
     } catch (err) {
       // imapflow leaves the socket open when SELECT is refused.
       if (client) closeQuietly(client);
       const errMsg = err instanceof Error ? err.message : String(err);
-      await mcpLog(
-        'warning',
-        'watcher',
-        `IDLE connect failed for ${state.account.name}/${state.folder}: ${errMsg}`,
-      );
+      await mcpLog('warning', 'watcher', `IDLE connect failed for ${label}: ${errMsg}`);
       this.scheduleRetry(key);
     }
+  }
+
+  private afterSelect(state: IdleState, uidNext: number, uidValidity: bigint): number {
+    const key = WatcherService.stateKey(state);
+    // A reconnect carries on after the last UID it reported, unless the server renumbered.
+    if (state.uidValidity !== uidValidity) {
+      state.generation.abort();
+      this.deferred.delete(key);
+      this.updateState(key, {
+        generation: new AbortController(),
+        ends: [],
+        lastSeenUid: uidNext - 1,
+        uidValidity,
+      });
+    }
+    const catchUp = uidNext - 1 - state.lastSeenUid;
+    // A successful SELECT alone does not mean a refused catch-up FETCH has recovered.
+    if (catchUp <= 0) this.updateState(key, { backoffMs: INITIAL_BACKOFF_MS });
+    return catchUp;
   }
 
   private scheduleRetry(key: string): void {
@@ -360,32 +286,17 @@ export default class WatcherService {
 
   private async handleNewEmails(key: string, count: number): Promise<void> {
     const state = this.idleStates.get(key);
-    const client = state?.client;
-    if (!state || !client) return;
+    if (!state?.client) return;
+    const { client } = state;
     const paused = () => state.stopped || state.retryTimer !== null || this.deferred.has(key);
     if (paused()) return;
 
     let lock: MailboxLockObject | undefined;
     try {
+      // Only hold the lock while fetching so imapflow can resume IDLE.
       lock = await client.getMailboxLock(state.folder);
       if (state.client !== client || paused()) return;
-      if (count > FETCH_BATCH || state.ends.length) {
-        // A delayed folder can receive more mail before the hooks queue drains.
-        const ends = await batchEnds(client, state.ends[0] ?? state.lastSeenUid);
-        if (state.stopped || state.client !== client) return;
-        this.updateState(key, { ends: ends.concat(state.ends) });
-      }
-      do {
-        if (!this.slots(state)) {
-          this.deferred.add(key);
-          return;
-        }
-        // eslint-disable-next-line no-await-in-loop -- the next range starts at the last accepted UID
-        const complete = await this.publishBatch(client, state);
-        if (!complete) return;
-        state.ends.pop();
-      } while (state.ends.length && state.client === client && !state.stopped);
-      if (state.client === client) this.updateState(key, { backoffMs: INITIAL_BACKOFF_MS });
+      await this.drain(state, client, count);
     } catch (err) {
       if (state.client === client) this.scheduleRetry(key);
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -395,22 +306,33 @@ export default class WatcherService {
     }
   }
 
-  private async publishBatch(client: ImapFlow, state: IdleState): Promise<boolean> {
-    const range = `${state.lastSeenUid + 1}:${state.ends.at(-1) ?? '*'}`;
-    const emails: EmailMeta[] = [];
-    // eslint-disable-next-line no-restricted-syntax -- drain the FETCH before releasing the lock
-    for await (const msg of client.fetch(
-      range,
-      { uid: true, envelope: true, flags: true, bodyStructure: true },
-      { uid: true },
-    )) {
-      // `N:*` also matches the newest message when no UID reaches N.
-      if (msg.uid > state.lastSeenUid) emails.push(buildEmailMeta(msg));
+  private async drain(state: IdleState, client: ImapFlow, count: number): Promise<void> {
+    const key = WatcherService.stateKey(state);
+    const active = () => !state.stopped && state.client === client;
+    if (count > FETCH_BATCH || state.ends.length) {
+      // A delayed folder can receive more mail before the hooks queue drains.
+      const ends = await batchEnds(client, state.ends[0] ?? state.lastSeenUid);
+      if (!active()) return;
+      this.updateState(key, { ends: ends.concat(state.ends) });
     }
+    do {
+      if (!this.slots(state)) {
+        this.deferred.add(key);
+        return;
+      }
+      // eslint-disable-next-line no-await-in-loop -- the next range starts at the last accepted UID
+      const complete = await this.publishBatch(client, state);
+      if (!complete) return;
+      state.ends.pop();
+    } while (state.ends.length && active());
+    if (state.client === client) this.updateState(key, { backoffMs: INITIAL_BACKOFF_MS });
+  }
+
+  private async publishBatch(client: ImapFlow, state: IdleState): Promise<boolean> {
+    const emails = await fetchBatch(client, state.lastSeenUid, state.ends.at(-1));
     if (state.stopped || state.client !== client) return false;
     const key = WatcherService.stateKey(state);
     // A second account can fill the queue while FETCH is in flight.
-    emails.sort((a, b) => Number(a.id) - Number(b.id));
     const accepted = emails.slice(0, this.slots(state));
     if (accepted.length < emails.length) this.deferred.add(key);
     const last = accepted.at(-1);
