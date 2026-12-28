@@ -117,25 +117,18 @@ describe('ImapService', () => {
     });
   });
 
-  describe('a since or before that is no date', () => {
-    it.each(
-      listers.flatMap(([name, list]) =>
-        (['since', 'before'] as const).flatMap((filter) =>
-          [
-            '31.12.2020',
-            'last week',
-            '2026-13-01',
-            'today-7',
-            '2026-02-29',
-            '03/04/2026',
-            '2026-02-30T12:00Z',
-            '',
-          ].map((value) => [name, filter, value, list] as const),
-        ),
-      ),
-    )(
-      'should be refused by %s, not left out of the search: %s "%s"',
-      async (...[, filter, value, list]) => {
+  describe.each(listers)('%s invalid dates', (_, list) => {
+    describe.each(['since', 'before'] as const)('%s filter', (filter) => {
+      it.each([
+        '31.12.2020',
+        'last week',
+        '2026-13-01',
+        'today-7',
+        '2026-02-29',
+        '03/04/2026',
+        '2026-02-30T12:00Z',
+        '',
+      ])('should refuse "%s" before SEARCH', async (value) => {
         const { error } = await list(service, { [filter]: value }).then(
           () => ({ error: 'listed' }),
           (err: unknown) => ({ error: (err as Error).message }),
@@ -145,8 +138,8 @@ describe('ImapService', () => {
           error: `${filter} must be an ISO 8601 date such as 2026-10-01, got "${value}"`,
           searches: 0,
         });
-      },
-    );
+      });
+    });
   });
 
   it.each([

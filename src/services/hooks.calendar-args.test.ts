@@ -1,4 +1,3 @@
-import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { MockInstance } from 'vitest';
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
@@ -17,32 +16,9 @@ import type ImapService from './imap.service.js';
 import type { SavedAttachment } from './local-calendar.service.js';
 import LocalCalendarService from './local-calendar.service.js';
 
-const { stateHome, dataHome, previousStateHome, previousDataHome } = await vi.hoisted(async () => {
-  const { mkdtemp } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const previousState = process.env.XDG_STATE_HOME;
-  const previousData = process.env.XDG_DATA_HOME;
-  const state = await mkdtemp(join(tmpdir(), 'mailoo-hooks-state-'));
-  const data = await mkdtemp(join(tmpdir(), 'mailoo-hooks-data-'));
-  // Set before config/xdg loads: calendar-state and calendar-attachments must never write under HOME.
-  process.env.XDG_STATE_HOME = state;
-  process.env.XDG_DATA_HOME = data;
-  return {
-    stateHome: state,
-    dataHome: data,
-    previousStateHome: previousState,
-    previousDataHome: previousData,
-  };
-});
-
-afterAll(async () => {
-  if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
-  else process.env.XDG_STATE_HOME = previousStateHome;
-  if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME;
-  else process.env.XDG_DATA_HOME = previousDataHome;
-  await rm(stateHome, { recursive: true, force: true });
-  await rm(dataHome, { recursive: true, force: true });
+await vi.hoisted(async () => {
+  const { default: pinCalendarHome } = await import('../test-support/calendar-home.js');
+  return pinCalendarHome();
 });
 
 vi.mock('../logging.js', () => ({
@@ -117,20 +93,6 @@ describe('HooksService calendar add arguments', () => {
     vi.restoreAllMocks();
   });
 
-  it('should pass the ICS UID of the invitation to the calendar', async () => {
-    const imap = calendarImap(invitation('131'));
-    imap.getCalendarParts.mockResolvedValue([INVITE_ICS]);
-    hooks = new HooksService(
-      hooksConfig({ batchDelay: 3600, rules: [inviteRule] }),
-      imap as unknown as ImapService,
-    );
-    hooks.start({} as never, { sampling: false });
-
-    await runBatch(hooks, [meta({ id: '131' })]);
-
-    expect(addEvent.mock.calls[0]?.[0].icsUid).toBe(INVITE_UID);
-  });
-
   /** Runs one static-rule batch for `email` and returns the arguments the calendar add got. */
   async function addArgs(
     email: Email,
@@ -149,6 +111,11 @@ describe('HooksService calendar add arguments', () => {
 
     return addEvent.mock.calls[0];
   }
+
+  it('should pass the ICS UID of the invitation to the calendar', async () => {
+    const args = await addArgs(invitation('131'), { ics: [INVITE_ICS] });
+    expect(args?.[0].icsUid).toBe(INVITE_UID);
+  });
 
   it.each([
     [undefined, true, '150'],

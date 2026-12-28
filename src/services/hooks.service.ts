@@ -12,7 +12,8 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { mcpLog } from '../logging.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
-import type { HookRule, HooksConfig } from '../types/index.js';
+import type { CalendarEvent, HookRule, HooksConfig } from '../types/index.js';
+import { messageUidKey } from '../utils/mailbox-identity.js';
 import type { EmailEventBus, NewEmailEvent } from './event-bus.js';
 import eventBus from './event-bus.js';
 import type ImapService from './imap.service.js';
@@ -584,7 +585,7 @@ export default class HooksService {
     const { account, mailbox, uidValidity, meta } = email;
     const key = meta.messageId
       ? messageKey(account, meta.messageId)
-      : JSON.stringify([account, mailbox, uidValidity, meta.id]);
+      : messageUidKey(account, mailbox, uidValidity, meta.id);
     // Rules run in parallel. Another copy can arrive before the first dialog settles
     // and before the state file records it. Both must wait before moving the source.
     const pending = this.calendarAdds.get(key);
@@ -617,15 +618,48 @@ export default class HooksService {
       return;
     }
     if (await this.applyCalendarAction(email)) {
-      await markCalendarProcessed(
-        email.account,
-        id,
-        'event',
-        email.meta.subject,
-        email.mailbox,
-        identity,
-      );
+      await markCalendarProcessed(email.account, id, 'event', email.meta.subject, {
+        mailbox: email.mailbox,
+        ...identity,
+      });
     }
+  }
+
+  private async invitationDetails(email: BatchEmail, mailDate: string) {
+    const {
+      default: CalendarService,
+      isInvitation,
+      meetingTimes,
+    } = await import('./calendar.service.js');
+    let invitation: CalendarEvent | undefined;
+    try {
+      const parts = await this.imapService.getCalendarParts(
+        email.account,
+        email.mailbox,
+        email.meta.id,
+        email.uidValidity,
+      );
+      const events = new CalendarService().extractFromParts(parts);
+      invitation = events.find(isInvitation);
+      if (!invitation && events.length) {
+        // Cancellations and replies carry the times of the original meeting.
+        await mcpLog(
+          'info',
+          'hooks',
+          `Calendar: skipping auto-add for ${email.meta.id} (a cancellation or a reply, not an invitation)`,
+        );
+        return undefined;
+      }
+    } catch (error) {
+      // Missing ICS can use the mail date. A reused UID would refer to different mail.
+      if (error instanceof ImapWriteRefused) throw error;
+    }
+
+    return {
+      ...meetingTimes(mailDate, invitation),
+      location: invitation?.location,
+      icsUid: invitation?.uid,
+    };
   }
 
   /**
@@ -649,47 +683,8 @@ export default class HooksService {
       const bodyHtml = full.bodyHtml ?? '';
       const combined = `${bodyText}\n${bodyHtml}`;
 
-      // Try ICS extraction
-      let start = new Date(full.date);
-      let end = new Date(start.getTime() + 60 * 60 * 1000);
-      let location: string | undefined;
-      let icsUid: string | undefined;
-
-      try {
-        const { default: CalSvc, isInvitation } = await import('./calendar.service.js');
-        const calSvc = new CalSvc();
-        const icsContents = await this.imapService.getCalendarParts(
-          email.account,
-          email.mailbox,
-          email.meta.id,
-          email.uidValidity,
-        );
-        if (icsContents.length > 0) {
-          const events = calSvc.extractFromParts(icsContents);
-          const event = events.find(isInvitation);
-          if (event) {
-            // An invitation without DTSTART has an empty start: keep the mail date.
-            if (event.start !== '') {
-              start = new Date(event.start);
-              end = new Date(event.end);
-            }
-            location = event.location;
-            icsUid = event.uid;
-          } else if (events.length > 0) {
-            // The times are those of the original meeting, so an add would put a meeting that
-            // was called off, or that is already in the calendar, there as a new event.
-            await mcpLog(
-              'info',
-              'hooks',
-              `Calendar: skipping auto-add for ${email.meta.id} (a cancellation or a reply, not an invitation)`,
-            );
-            return false;
-          }
-        }
-      } catch (error) {
-        // Missing ICS can use the mail date. A reused UID would refer to different mail.
-        if (error instanceof ImapWriteRefused) throw error;
-      }
+      const timing = await this.invitationDetails(email, full.date);
+      if (!timing) return false;
 
       const meetingUrl = extractMeetingUrl(combined);
       const conference = extractConferenceDetails(bodyText !== '' ? bodyText : bodyHtml);
@@ -707,8 +702,7 @@ export default class HooksService {
           email.meta.id,
           email.mailbox,
           destDir,
-          undefined,
-          email.uidValidity,
+          { expectedUidValidity: email.uidValidity },
         );
       }
 
@@ -730,9 +724,7 @@ export default class HooksService {
       const result = await this.localCalendar.addEvent(
         {
           title: full.subject,
-          start,
-          end,
-          location,
+          ...timing,
           notes,
           url: meetingUrl?.url,
           urlLabel: meetingUrl?.label,
@@ -741,7 +733,6 @@ export default class HooksService {
           dialIn: conference?.dialIn,
           meetingId: conference?.meetingId,
           passcode: conference?.passcode,
-          icsUid,
         },
         this.config.calendarName !== '' ? this.config.calendarName : undefined,
         { confirm: this.config.calendarConfirm !== false },

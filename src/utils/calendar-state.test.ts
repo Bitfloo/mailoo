@@ -102,7 +102,7 @@ describe('calendar state file', () => {
 describe('calendar state per folder', () => {
   it('should find a moved message only in the account that processed it', async () => {
     const identity = { messageId: '<shared@example.com>' };
-    await markCalendarProcessed('personal', '30', 'event', 'Kickoff', 'INBOX', identity);
+    await markCalendarProcessed('personal', '30', 'event', 'Kickoff', identity);
     expect({
       personal: await isCalendarProcessed('personal', '9', 'Meetings', identity),
       work: await isCalendarProcessed('work', '9', 'Meetings', identity),
@@ -110,12 +110,12 @@ describe('calendar state per folder', () => {
   });
 
   it('should not take an email for processed when another folder has one with the same UID', async () => {
-    await markCalendarProcessed('personal', '30', 'event', 'Kickoff', 'INBOX');
+    await markCalendarProcessed('personal', '30', 'event', 'Kickoff');
     expect(await isCalendarProcessed('personal', '30', 'Projects')).toBe(false);
   });
 
   it('should find an email processed in a folder other than INBOX', async () => {
-    await markCalendarProcessed('personal', '30', 'event', 'Kickoff', 'Projects');
+    await markCalendarProcessed('personal', '30', 'event', 'Kickoff', { mailbox: 'Projects' });
     expect(await isCalendarProcessed('personal', '30', 'Projects')).toBe(true);
   });
 

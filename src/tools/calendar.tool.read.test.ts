@@ -176,8 +176,10 @@ describe('analyze_email_for_scheduling processed entry', () => {
   });
 
   it('should report the entry of the folder asked for when another folder has the same UID', async () => {
-    await markCalendarProcessed('personal', '4', 'event', 'Kickoff', 'INBOX');
-    await markCalendarProcessed('personal', '4', 'event', 'Quarterly review', 'Projects');
+    await markCalendarProcessed('personal', '4', 'event', 'Kickoff');
+    await markCalendarProcessed('personal', '4', 'event', 'Quarterly review', {
+      mailbox: 'Projects',
+    });
     expect(await processedTitle({ account: 'personal', emailId: '4', mailbox: 'Projects' })).toBe(
       'Quarterly review',
     );
@@ -189,7 +191,7 @@ describe('analyze_email_for_scheduling processed entry', () => {
   });
 
   it('should find a moved event by Message-ID without exposing the old UIDVALIDITY', async () => {
-    await markCalendarProcessed('personal', '80', 'event', EMAIL.subject, 'INBOX', {
+    await markCalendarProcessed('personal', '80', 'event', EMAIL.subject, {
       messageId: EMAIL.messageId,
       uidValidity: '7',
     });

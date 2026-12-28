@@ -13,9 +13,11 @@ import {
   accountParam,
   draftIdInputFields,
   dryRunParam,
+  errorResult,
   refusedNote,
   resolveDraftId,
   structuredToolResult,
+  textResult,
 } from './schema-helpers.js';
 
 export default function registerDraftTools(
@@ -79,26 +81,11 @@ export default function registerDraftTools(
 
         await audit.log('save_draft', accountInput, { to, cc, bcc, subject }, 'ok');
 
-        return {
-          content: [
-            {
-              type: 'text' as const,
-              text: `📝 Draft saved (ID: ${result.id}, folder: ${result.mailbox}).`,
-            },
-          ],
-        };
+        return textResult(`📝 Draft saved (ID: ${result.id}, folder: ${result.mailbox}).`);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         await audit.log('save_draft', accountInput, { to, cc, bcc, subject }, 'error', errMsg);
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text' as const,
-              text: `Failed to save draft: ${errMsg}`,
-            },
-          ],
-        };
+        return errorResult(`Failed to save draft: ${errMsg}`);
       }
     },
   );
@@ -153,30 +140,17 @@ export default function registerDraftTools(
           'ok',
         );
 
-        return {
-          content: [
-            {
-              type: 'text' as const,
-              text: `✅ Draft sent (Message-ID: ${result.messageId}). ${
-                result.draftDeleted === false
-                  ? 'Removing the draft failed, so it is still in Drafts: delete it instead of sending it again.'
-                  : 'Draft removed from folder.'
-              }${refusedNote(result.rejected)}`,
-            },
-          ],
-        };
+        return textResult(
+          `✅ Draft sent (Message-ID: ${result.messageId}). ${
+            result.draftDeleted === false
+              ? 'Removing the draft failed, so it is still in Drafts: delete it instead of sending it again.'
+              : 'Draft removed from folder.'
+          }${refusedNote(result.rejected)}`,
+        );
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         await audit.log('send_draft', accountInput, { id, mailbox }, 'error', errMsg);
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text' as const,
-              text: `Failed to send draft: ${errMsg}`,
-            },
-          ],
-        };
+        return errorResult(`Failed to send draft: ${errMsg}`);
       }
     },
   );

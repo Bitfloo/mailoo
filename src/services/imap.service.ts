@@ -750,7 +750,7 @@ async function findThreadUids(
 }
 /* eslint-enable no-await-in-loop, no-restricted-syntax */
 
-const FALLBACK_SOURCE_MAX_BYTES = 65_536;
+export const FALLBACK_SOURCE_MAX_BYTES = 65_536;
 export const FALLBACK_SOURCE_TRUNCATED_NOTE = `\n\n… (message source cut at ${FALLBACK_SOURCE_MAX_BYTES} bytes when downloaded)`;
 const PREVIEW_MAX_CHARS = 200;
 /**
@@ -1104,6 +1104,50 @@ async function fetchMessage(
   return msg;
 }
 
+async function fallbackSource(client: ImapFlow, uid: number, wholeText: boolean) {
+  try {
+    const message = await client.fetchOne(
+      String(uid),
+      { uid: true, source: { start: 0, maxLength: FALLBACK_SOURCE_MAX_BYTES } },
+      { uid: true },
+    );
+    // A refused FETCH resolves false. Sending this draft as empty would lose its text.
+    if (!message || !Buffer.isBuffer(message.source)) {
+      throw new Error(`The server returned no source for email ${uid}`);
+    }
+    return message.source;
+  } catch (error) {
+    if (wholeText) throw error;
+    return undefined;
+  }
+}
+
+function sourceBody(
+  source: Buffer,
+  uid: number,
+  headers: Record<string, string>,
+  { wholeText, partial, needBody }: { wholeText: boolean; partial: boolean; needBody: boolean },
+): Pick<Email, 'headers' | 'bodyText' | 'bodyHtml'> {
+  // A server can ignore a partial FETCH and send the full message up to the literal cap.
+  const cut = partial && source.length > FALLBACK_SOURCE_MAX_BYTES;
+  const raw = (cut ? source.subarray(0, FALLBACK_SOURCE_MAX_BYTES) : source).toString('utf-8');
+  const headerEnd = raw.indexOf('\r\n\r\n');
+  if (headerEnd < 0) return { headers };
+  const merged = { ...parseHeaderBlock(raw.slice(0, headerEnd)), ...headers };
+  const contentType = (merged['content-type'] ?? '').toLowerCase();
+  if (!needBody || contentType.includes('multipart/')) return { headers: merged };
+  // A full window is all a server that honours the partial FETCH shows of a longer source.
+  if (wholeText && source.length >= FALLBACK_SOURCE_MAX_BYTES) {
+    throw new Error(
+      `Email ${uid} is over ${FALLBACK_SOURCE_MAX_BYTES} bytes and its text could not be located, so it would be sent cut`,
+    );
+  }
+  const body = `${raw.slice(headerEnd + 4)}${cut ? FALLBACK_SOURCE_TRUNCATED_NOTE : ''}`;
+  return contentType.includes('text/html')
+    ? { headers: merged, bodyHtml: body }
+    : { headers: merged, bodyText: body };
+}
+
 async function messageToEmail(
   msg: Record<string, unknown>,
   client: ImapFlow,
@@ -1113,77 +1157,25 @@ async function messageToEmail(
   const meta = messageToEmailMeta(msg);
   const envelope = (msg.envelope ?? {}) as Record<string, unknown>;
 
-  let bodyText: string | undefined;
-  let bodyHtml: string | undefined;
-  let headers: Record<string, string> = {};
-
-  if (msg.headers) {
-    let rawHeaders = '';
-    if (Buffer.isBuffer(msg.headers)) {
-      rawHeaders = msg.headers.toString('utf-8');
-    } else if (typeof msg.headers === 'string') {
-      rawHeaders = msg.headers;
-    }
-    if (rawHeaders) {
-      headers = parseHeaderBlock(rawHeaders);
-    }
-  }
-
+  const rawHeaders = Buffer.isBuffer(msg.headers) ? msg.headers.toString('utf-8') : msg.headers;
+  const parsed = typeof rawHeaders === 'string' ? parseHeaderBlock(rawHeaders) : {};
   const parts = findTextMimeLeaves(msg.bodyStructure);
   const download = wholeText ? downloadWholeMimePart : downloadMimePart;
-  if (parts.plain) bodyText = await download(client, uid, parts.plain);
-  if (parts.html) bodyHtml = await download(client, uid, parts.html);
-
-  let sourceBuffer = Buffer.isBuffer(msg.source) ? msg.source : undefined;
-  let sourceCut = false;
-  if (!parts.plain && !parts.html && !sourceBuffer) {
-    try {
-      const fallbackMsg = await client.fetchOne(
-        String(uid),
-        { uid: true, source: { start: 0, maxLength: FALLBACK_SOURCE_MAX_BYTES } },
-        { uid: true },
-      );
-      if (fallbackMsg && typeof fallbackMsg === 'object' && 'source' in fallbackMsg) {
-        const fbSource = (fallbackMsg as unknown as Record<string, unknown>).source;
-        if (Buffer.isBuffer(fbSource)) {
-          // A server that ignores the partial FETCH sends the whole message, up to the literal cap.
-          sourceCut = fbSource.length > FALLBACK_SOURCE_MAX_BYTES;
-          sourceBuffer = sourceCut ? fbSource.subarray(0, FALLBACK_SOURCE_MAX_BYTES) : fbSource;
-        }
-      }
-      // A refused FETCH resolves false.
-      if (!sourceBuffer) throw new Error(`The server returned no source for email ${uid}`);
-    } catch (error) {
-      if (wholeText) throw error;
-      // Ignore fallback fetch errors
-    }
-  }
-
-  if (sourceBuffer) {
-    const raw = sourceBuffer.toString('utf-8');
-    const headerEnd = raw.indexOf('\r\n\r\n');
-    if (headerEnd >= 0) {
-      const parsedFromSource = parseHeaderBlock(raw.slice(0, headerEnd));
-      headers = { ...parsedFromSource, ...headers };
-
-      if (bodyText === undefined && bodyHtml === undefined) {
-        const body = `${raw.slice(headerEnd + 4)}${sourceCut ? FALLBACK_SOURCE_TRUNCATED_NOTE : ''}`;
-        const contentType = (headers['content-type'] ?? '').toLowerCase();
-        if (contentType.includes('multipart/')) {
-          // Container — leaf parts are downloaded above.
-        } else if (wholeText && sourceBuffer.length >= FALLBACK_SOURCE_MAX_BYTES) {
-          // A full window is all a server that honours the partial FETCH shows of a longer source.
-          throw new Error(
-            `Email ${uid} is over ${FALLBACK_SOURCE_MAX_BYTES} bytes and its text could not be located, so it would be sent cut`,
-          );
-        } else if (contentType.includes('text/html')) {
-          bodyHtml = body;
-        } else {
-          bodyText = body;
-        }
-      }
-    }
-  }
+  const plain = parts.plain ? await download(client, uid, parts.plain) : undefined;
+  const html = parts.html ? await download(client, uid, parts.html) : undefined;
+  let source = Buffer.isBuffer(msg.source) ? msg.source : undefined;
+  const partial = !source && !parts.plain && !parts.html;
+  if (partial) source = await fallbackSource(client, uid, wholeText);
+  const fallback = source
+    ? sourceBody(source, uid, parsed, {
+        wholeText,
+        partial,
+        needBody: plain === undefined && html === undefined,
+      })
+    : undefined;
+  const headers = fallback?.headers ?? parsed;
+  const bodyText = plain ?? fallback?.bodyText;
+  const bodyHtml = html ?? fallback?.bodyHtml;
 
   return {
     ...meta,
@@ -2334,8 +2326,10 @@ export default class ImapService {
     emailId: string,
     mailbox: string,
     destDir: string,
-    maxSizeBytes = SAVED_ATTACHMENT_MAX_BYTES,
-    expectedUidValidity?: string,
+    {
+      maxSizeBytes = SAVED_ATTACHMENT_MAX_BYTES,
+      expectedUidValidity,
+    }: { maxSizeBytes?: number; expectedUidValidity?: string } = {},
   ): Promise<SavedAttachment[]> {
     const uidText = parseMessageUid(emailId);
     const safeMailbox = sanitizeMailboxName(mailbox);

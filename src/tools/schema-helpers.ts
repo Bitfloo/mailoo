@@ -7,6 +7,8 @@
 
 import { z } from 'zod';
 
+export const ACCOUNT_OPTIONAL = 'optional when only one account or a default account is configured';
+
 /**
  * Optional account parameter. When omitted, ConnectionManager resolves
  * `defaultAccount` (`MCP_EMAIL_DEFAULT_ACCOUNT` / `default_account`) or falls
@@ -15,9 +17,7 @@ import { z } from 'zod';
 export const accountParam = z
   .string()
   .optional()
-  .describe(
-    'Account name or email from list_accounts (optional when only one account or a default account is configured)',
-  );
+  .describe(`Account name or email from list_accounts (${ACCOUNT_OPTIONAL})`);
 
 /** Single email ID value accepting either string or integer UID. */
 export const emailIdValueSchema = z.union([z.string(), z.number().int()]);
@@ -180,6 +180,14 @@ export function structuredToolResult(
       ...(data !== undefined ? { data } : {}),
     },
   };
+}
+
+export function textResult(text: string): { content: { type: 'text'; text: string }[] } {
+  return { content: [{ type: 'text' as const, text }] };
+}
+
+export function errorResult(text: string): ReturnType<typeof textResult> & { isError: true } {
+  return { ...textResult(text), isError: true };
 }
 
 /** Appended to a send that reached only some recipients, so nobody reads it as delivered to all. */

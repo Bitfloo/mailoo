@@ -112,7 +112,9 @@ describe('server instructions', () => {
   });
 
   it('should say which account is used when the argument is left out', async () => {
-    expect((await connect(false)).text).toContain('the default account, or the only one');
+    expect((await connect(false)).text).toContain(
+      'optional when only one account or a default account is configured',
+    );
   });
 
   // The smallest profile: a tool named here but missing there would be a dead end for its models.

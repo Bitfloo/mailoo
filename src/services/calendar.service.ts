@@ -23,6 +23,14 @@ export function isInvitation(event: CalendarEvent): boolean {
   return !isCancellation(event) && !ANSWER_METHODS.has(event.method?.toUpperCase() ?? '');
 }
 
+// An invitation without DTSTART has an empty start. Use the same one-hour
+// window as a meeting inferred from the message alone.
+export function meetingTimes(date: string, event?: CalendarEvent): { start: Date; end: Date } {
+  if (event?.start) return { start: new Date(event.start), end: new Date(event.end) };
+  const start = new Date(date);
+  return { start, end: new Date(start.getTime() + 60 * 60 * 1000) };
+}
+
 export default class CalendarService {
   /**
    * Parse ICS text content into structured CalendarEvent objects.

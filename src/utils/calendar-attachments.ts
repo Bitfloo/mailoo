@@ -7,8 +7,8 @@
 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
+import { mailboxIdentity } from './mailbox-identity.js';
 import ensurePrivateDir from './private-dir.js';
 
 /**
@@ -22,7 +22,7 @@ export function calendarAttachmentFolder(
 ): string {
   const folder = `${account}-${emailId}`.replace(/[^a-zA-Z0-9-_]/g, '_');
   const suffix =
-    mailbox.toUpperCase() === 'INBOX'
+    mailboxIdentity(mailbox) === 'INBOX'
       ? ''
       : `-${createHash('sha256').update(mailbox).digest('hex').slice(0, 8)}`;
   return path.join(CALENDAR_ATTACHMENTS_DIR, `${folder}${suffix}`);

@@ -90,7 +90,10 @@ describe('ImapService', () => {
       ['calendar invites', async () => service.getCalendarParts('test', 'INBOX', '10', '11')],
       [
         'calendar files',
-        async () => service.saveEmailAttachments('test', '10', 'INBOX', 'unused', undefined, '11'),
+        async () =>
+          service.saveEmailAttachments('test', '10', 'INBOX', 'unused', {
+            expectedUidValidity: '11',
+          }),
       ],
       ['sent draft cleanup', async () => service.deleteDraft('test', 10, 'Drafts', '11')],
       ['label', async () => service.addLabel('test', '10', 'INBOX', 'Work', '11')],

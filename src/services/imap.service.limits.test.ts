@@ -525,7 +525,9 @@ describe('ImapService part ceilings', () => {
   describe('saveEmailAttachments size', () => {
     async function savedNames(structure: object, destDir: string) {
       fetchOneByUid(client, { uid: 9, bodyStructure: structure });
-      const saved = await service.saveEmailAttachments('test', '9', 'INBOX', destDir, MIB);
+      const saved = await service.saveEmailAttachments('test', '9', 'INBOX', destDir, {
+        maxSizeBytes: MIB,
+      });
       return saved.map((entry) => entry.filename);
     }
 

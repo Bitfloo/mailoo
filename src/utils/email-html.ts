@@ -140,7 +140,8 @@ const isGap = (char: string) => isSpace(char) || char === '/';
  * The attributes from `start` to the `>` that ends the tag, or undefined when the input ends
  * inside the tag. Follows the tokenizer states of the HTML standard (section 13.2.5): the text
  * after a tag is only what a browser reads as text if both end the tag at the same `>`. A quote
- * opens a value only straight after `=`; anywhere else it is part of a name or an unquoted value.
+ * opens a value only as the first non-whitespace character after `=`. Elsewhere it belongs
+ * to a name or an unquoted value.
  */
 export function readAttributes(
   html: string,

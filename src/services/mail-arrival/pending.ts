@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-
 import { xdg } from '../../config/xdg.js';
 import { mcpLog } from '../../logging.js';
 import { parseMessageUid } from '../../safety/validation.js';
 import { PRIVATE_FILE_MODE } from '../../utils/atomic-write.js';
 import { errnoCode } from '../../utils/file-claim.js';
+import { messageUidKey } from '../../utils/mailbox-identity.js';
 import ensurePrivateDir, { assertOwnDirectory } from '../../utils/private-dir.js';
 
 const FOLDER = 'pending-filings';
@@ -56,7 +56,7 @@ export async function reserveFiling(filing: Filing): Promise<string | undefined>
     return undefined;
   }
   const key = createHash('sha256')
-    .update(JSON.stringify([account, mailbox, uidValidity, uid]))
+    .update(messageUidKey(account, mailbox, uidValidity, uid))
     .digest('hex');
   const dir = directory();
   const file = path.join(dir, `${key}.json`);

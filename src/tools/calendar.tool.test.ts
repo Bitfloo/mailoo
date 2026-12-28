@@ -1,4 +1,6 @@
 import { chmod, mkdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import CalendarService from '../services/calendar.service.js';
@@ -40,14 +42,8 @@ const EMAIL: Email = {
   headers: {},
 };
 
-/** One saved file as imapService.saveEmailAttachments reports it. */
-const SAVED_AGENDA = {
-  filename: 'agenda.pdf',
-  localPath: '/tmp/agenda.pdf',
-  fileUrl: 'file:///tmp/agenda.pdf',
-  mimeType: 'application/pdf',
-  size: 2048,
-};
+const AGENDA = { filename: 'agenda.pdf', mimeType: 'application/pdf', size: 2048 };
+const WITH_AGENDA = { ...EMAIL, hasAttachments: true, attachments: [AGENDA] };
 
 /** Arguments after the SDK has applied the schema defaults. */
 const CALENDAR_ARGS = {
@@ -81,7 +77,6 @@ interface Fakes {
   ics?: string[];
   addEvent?: (event: { start: Date; end: Date }) => Promise<AddEventResult>;
   addReminder?: () => Promise<AddReminderResult>;
-  saveEmailAttachments?: (...args: unknown[]) => Promise<(typeof SAVED_AGENDA)[]>;
 }
 
 function captureWriteTools(fakes: Fakes): Record<string, Handler> {
@@ -96,10 +91,16 @@ function captureWriteTools(fakes: Fakes): Record<string, Handler> {
     {
       getEmail: async () => fakes.email ?? EMAIL,
       getCalendarParts: async () => fakes.ics ?? [],
-      saveEmailAttachments: fakes.saveEmailAttachments ?? (async () => [SAVED_AGENDA]),
+      resolveAccountName(name: string) {
+        return !name || name === 'default' || name === 'me@example.test' ? 'personal' : name;
+      },
+      saveEmailAttachments: async (_account: string, _id: string, _box: string, dir: string) => {
+        const localPath = join(dir, AGENDA.filename);
+        return [{ ...AGENDA, localPath, fileUrl: pathToFileURL(localPath).href }];
+      },
     } as never,
     new CalendarService(),
-    { addEvent: fakes.addEvent } as never,
+    { addEvent: fakes.addEvent ?? (async () => ({ status: 'added', message: 'done' })) } as never,
     { addReminder: fakes.addReminder } as never,
   );
   return handlers;
@@ -113,36 +114,36 @@ describe.skipIf(process.platform === 'win32')('add_to_calendar attachment direct
   it('should set a calendar-attachments directory left at 0775 to owner-only before saving', async () => {
     await mkdir(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
     await chmod(CALENDAR_ATTACHMENTS_DIR, 0o775);
-    const tools = captureWriteTools({
-      email: {
-        ...EMAIL,
-        attachments: [{ filename: 'agenda.pdf', mimeType: 'application/pdf', size: 2048 }],
-      },
-    });
+    const tools = captureWriteTools({ email: WITH_AGENDA });
     await tools.add_to_calendar(CALENDAR_ARGS);
     // eslint-disable-next-line no-bitwise
     expect((await stat(CALENDAR_ATTACHMENTS_DIR)).mode & 0o777).toBe(0o700);
   });
 });
 
-describe('add_to_calendar attachments per folder', () => {
-  it('should save the files of two emails with the same UID apart when their folders differ', async () => {
-    const saveEmailAttachments = vi.fn(async () => [SAVED_AGENDA]);
-    const tools = captureWriteTools({
-      email: {
-        ...EMAIL,
-        attachments: [{ filename: 'agenda.pdf', mimeType: 'application/pdf', size: 2048 }],
-      },
-      saveEmailAttachments,
-      addEvent: async () => ({ status: 'added', message: 'done' }),
-    });
-    await tools.add_to_calendar({ ...CALENDAR_ARGS, mailbox: 'INBOX' });
-    await tools.add_to_calendar({ ...CALENDAR_ARGS, mailbox: 'Projects' });
-    const paths = saveEmailAttachments.mock.calls.map((args: unknown[]) => args[3]);
-    expect({ paths, distinct: new Set(paths).size }).toEqual({
-      paths: [expect.stringMatching(/.+/), expect.stringMatching(/.+/)],
-      distinct: 2,
-    });
+describe('add_to_calendar attachment paths', () => {
+  async function attachmentPath(account?: string, mailbox = 'INBOX'): Promise<string> {
+    const tools = captureWriteTools({ email: WITH_AGENDA });
+    const result = await tools.add_to_calendar({ ...CALENDAR_ARGS, account, mailbox });
+    const { localPath } = JSON.parse(result.content[0].text).event.attachments[0];
+    expect(localPath).toEqual(expect.stringMatching(/.+/));
+    return localPath;
+  }
+
+  it.each(['personal', 'me@example.test', 'default', undefined])(
+    'should save under the configured name for account %s',
+    async (account) => {
+      expect(await attachmentPath(account)).toBe(
+        join(CALENDAR_ATTACHMENTS_DIR, 'personal-42', AGENDA.filename),
+      );
+    },
+  );
+
+  it.each([
+    ['personal', 'Projects'],
+    ['work', 'INBOX'],
+  ])('should keep UID 42 in %s/%s separate from the default inbox', async (account, mailbox) => {
+    expect(await attachmentPath(account, mailbox)).not.toBe(await attachmentPath());
   });
 });
 
@@ -186,14 +187,7 @@ describe('add_to_calendar audit log', () => {
   });
 
   it('should count the attachments saved for the event', async () => {
-    const tools = captureWriteTools({
-      email: {
-        ...EMAIL,
-        hasAttachments: true,
-        attachments: [{ filename: 'agenda.pdf', mimeType: 'application/pdf', size: 2048 }],
-      },
-      addEvent: async () => ({ status: 'added', message: 'done' }),
-    });
+    const tools = captureWriteTools({ email: WITH_AGENDA });
 
     await tools.add_to_calendar(CALENDAR_ARGS);
 
@@ -219,23 +213,27 @@ describe('add_to_calendar audit log', () => {
   });
 });
 
+function calendarPart(method: string, ...fields: string[]): string {
+  return [
+    'BEGIN:VCALENDAR',
+    `METHOD:${method}`,
+    'VERSION:2.0',
+    'BEGIN:VEVENT',
+    'UID:review-1@example.com',
+    ...fields,
+    'SUMMARY:Quarterly review',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+}
+
 describe('add_to_calendar event dates', () => {
   it.each([
     ['a DTEND only', ['DTEND:20260302T103000Z']],
     ['neither DTSTART nor DTEND', []],
   ])('should add the event at the mail date when the invitation has %s', async (_, dates) => {
-    const ics = [
-      'BEGIN:VCALENDAR',
-      'METHOD:REQUEST',
-      'VERSION:2.0',
-      'BEGIN:VEVENT',
-      'UID:undated-1@example.com',
-      ...dates,
-      'SUMMARY:Quarterly review',
-      'END:VEVENT',
-      'END:VCALENDAR',
-      '',
-    ].join('\r\n');
+    const ics = calendarPart('REQUEST', ...dates);
     const addEvent = vi.fn().mockResolvedValue({ status: 'added', message: 'done' });
     const tools = captureWriteTools({ ics: [ics], addEvent });
 
@@ -269,48 +267,32 @@ describe('add_to_calendar duplicate', () => {
 });
 
 describe('add_to_calendar cancellation', () => {
-  function calendarPart(method: string, status: string): string {
-    return [
-      'BEGIN:VCALENDAR',
-      `METHOD:${method}`,
-      'VERSION:2.0',
-      'BEGIN:VEVENT',
-      'UID:review-1@example.com',
-      'DTSTART:20260305T100000Z',
-      'DTEND:20260305T110000Z',
-      `STATUS:${status}`,
-      'SUMMARY:Quarterly review',
-      'END:VEVENT',
-      'END:VCALENDAR',
-      '',
-    ].join('\r\n');
-  }
+  const dates = ['DTSTART:20260305T100000Z', 'DTEND:20260305T110000Z'];
+  const cancellation = calendarPart('CANCEL', ...dates, 'STATUS:CANCELLED');
+  const invitation = calendarPart('REQUEST', ...dates, 'STATUS:CONFIRMED');
 
   async function answerFor(...ics: string[]): Promise<Record<string, unknown>> {
-    const tools = captureWriteTools({
-      ics,
-      addEvent: async () => ({ status: 'added', message: 'done' }),
-    });
+    const tools = captureWriteTools({ ics });
     const result = await tools.add_to_calendar(CALENDAR_ARGS);
     return JSON.parse(result.content[0]?.text ?? '') as Record<string, unknown>;
   }
 
   it('should add the event the user asked for and say that the invitation cancels it', async () => {
-    expect(await answerFor(calendarPart('CANCEL', 'CANCELLED'))).toMatchObject({
+    expect(await answerFor(cancellation)).toMatchObject({
       status: 'added',
       note: 'The invitation in this email is a cancellation: the organizer called this meeting off.',
     });
   });
 
   it('should not mention a cancellation when the invitation is confirmed', async () => {
-    expect(await answerFor(calendarPart('REQUEST', 'CONFIRMED'))).not.toHaveProperty('note');
+    expect(await answerFor(invitation)).not.toHaveProperty('note');
   });
 
   it('should add the replacement invitation when the earlier meeting was cancelled', async () => {
-    const replacement = calendarPart('REQUEST', 'CONFIRMED')
+    const replacement = invitation
       .replace('UID:review-1', 'UID:review-2')
       .replaceAll('20260305T', '20260306T');
-    expect(await answerFor(calendarPart('CANCEL', 'CANCELLED'), replacement)).toMatchObject({
+    expect(await answerFor(cancellation, replacement)).toMatchObject({
       event: { start: '2026-03-06T10:00:00.000Z' },
     });
   });

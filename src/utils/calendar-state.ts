@@ -12,10 +12,10 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-
 import { CALENDAR_STATE_FILE } from '../config/xdg.js';
 import writeFileAtomic from './atomic-write.js';
 import { acquireClaim, errnoCode, releaseClaim, startClaimRenewal } from './file-claim.js';
+import { mailboxIdentity } from './mailbox-identity.js';
 import ensurePrivateDir from './private-dir.js';
 
 export const CALENDAR_LOCK_FILE = `${CALENDAR_STATE_FILE}.lock`;
@@ -50,7 +50,7 @@ interface MailIdentity {
  */
 function stateKey(accountName: string, emailId: string, mailbox: string): string {
   const key = `${accountName.replace(/\s+/g, '_')}__${emailId}`;
-  return mailbox.toUpperCase() === 'INBOX' ? key : `${key}__${mailbox}`;
+  return mailboxIdentity(mailbox) === 'INBOX' ? key : `${key}__${mailbox}`;
 }
 
 /**
@@ -142,8 +142,7 @@ export async function markCalendarProcessed(
   emailId: string,
   action: CalendarAction,
   title?: string,
-  mailbox = 'INBOX',
-  { uidValidity, messageId }: MailIdentity = {},
+  { mailbox = 'INBOX', uidValidity, messageId }: MailIdentity & { mailbox?: string } = {},
 ): Promise<void> {
   await withStateLock(async () => {
     const state = await readState();

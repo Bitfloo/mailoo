@@ -150,6 +150,15 @@ it('should hold the original UID even when only a flag is now requested', async 
   });
 });
 
+it('should hold the same UID after restart if the INBOX spelling changes', async () => {
+  const imap = mockImap();
+  imap.moveEmail.mockRejectedValueOnce(new Error('disconnected'));
+  const notice = arrivalEmail('10');
+  await (await createArrival(imap)).handle(notice);
+  const fresh = await createArrival(imap, { sourceFolders: ['Inbox'] });
+  expect(await fresh.handle({ ...notice, mailbox: 'Inbox' })).toEqual(held);
+});
+
 it('should block both writes when the private state directory is unusable', async () => {
   await fs.mkdir(xdg.state, { recursive: true });
   await fs.writeFile(pending(), 'occupied');

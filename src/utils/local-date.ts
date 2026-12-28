@@ -13,9 +13,8 @@ export default function parseLocalDate(
   edge: 'start' | 'end' = 'start',
 ): Date {
   const day = DATE_ONLY.exec(value)?.[1];
-  const date = new Date(
-    day === undefined ? value : `${value}T${edge === 'end' ? '23:59:59' : '00:00:00'}`,
-  );
+  const time = edge === 'end' ? '23:59:59' : '00:00:00';
+  const date = new Date(day === undefined ? value : `${value}T${time}`);
   // Date rolls 30 February into March, which would silently be another day.
   const rolledOver = day !== undefined && date.getDate() !== Number(day);
   if (Number.isNaN(date.getTime()) || rolledOver) {

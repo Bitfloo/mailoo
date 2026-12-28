@@ -7,7 +7,7 @@ import {
   fetchOneByUid,
 } from '../test-support/imap-client-fake.js';
 import { createMockRateLimiter, createMockTransport } from '../test-support/smtp-harness.js';
-import ImapService, { TEXT_PART_MAX_BYTES } from './imap.service.js';
+import ImapService, { FALLBACK_SOURCE_MAX_BYTES, TEXT_PART_MAX_BYTES } from './imap.service.js';
 import { MAX_OUTGOING_ATTACHMENT_BYTES } from './outgoing-attachments.js';
 import SmtpService from './smtp.service.js';
 
@@ -57,7 +57,6 @@ describe('SmtpService, the text of a stored message it sends on', () => {
     );
   });
 
-  /** What a caller and the two servers saw of the call. */
   async function outcomeOf(send: Promise<unknown>) {
     const error = await send.then(
       () => null,
@@ -115,9 +114,14 @@ describe('SmtpService, the text of a stored message it sends on', () => {
   it.each([
     ['is refused', false, 'The server returned no source for email 42'],
     [
-      'fills the whole 64 KiB window',
-      { uid: 42, source: Buffer.from('Content-Type: text/x-odd\r\n\r\n'.padEnd(65_536, 'a')) },
-      'Email 42 is over 65536 bytes and its text could not be located, so it would be sent cut',
+      'fills the entire source window',
+      {
+        uid: 42,
+        source: Buffer.from(
+          'Content-Type: text/x-odd\r\n\r\n'.padEnd(FALLBACK_SOURCE_MAX_BYTES, 'a'),
+        ),
+      },
+      `Email 42 is over ${FALLBACK_SOURCE_MAX_BYTES} bytes and its text could not be located, so it would be sent cut`,
     ],
   ])('should neither send nor delete a draft when its source %s', async (_case, source, error) => {
     client.fetchOne
@@ -208,7 +212,7 @@ describe('SmtpService, the text of a stored message it sends on', () => {
       childNodes: [attachmentNode('1', 'offer.pdf')],
     };
     const source = Buffer.from(
-      'Content-Type: multipart/mixed; boundary=b\r\n\r\n'.padEnd(65_536, 'a'),
+      'Content-Type: multipart/mixed; boundary=b\r\n\r\n'.padEnd(FALLBACK_SOURCE_MAX_BYTES, 'a'),
     );
     client.fetchOne.mockImplementation(async (_range: string, query: { source?: unknown }) => {
       if (query.source) return { uid: 42, source };

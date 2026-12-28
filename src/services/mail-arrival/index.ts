@@ -6,6 +6,7 @@ import type { EntryType, Questions } from '@typesafe-ai/sdk';
 import { mcpLog } from '../../logging.js';
 import audit from '../../safety/audit.js';
 import type { AccountConfig, SystemOneConfig } from '../../types/index.js';
+import { mailboxIdentity, messageUidKey } from '../../utils/mailbox-identity.js';
 import type ImapService from '../imap.service.js';
 import { ImapWriteRefused } from '../imap-writes.js';
 import { buildFolderSpecs, probeAccountFolders } from './folders.js';
@@ -111,9 +112,9 @@ export const SEEN_LIMIT = 5_000;
 
 // Per account: a message sent to two of the user's addresses is one arrival in each.
 function seenKey({ account, mailbox, uidValidity, meta }: ArrivalEmail): string {
-  return JSON.stringify(
-    meta.messageId ? [account, meta.messageId] : [account, mailbox, uidValidity, meta.id],
-  );
+  return meta.messageId
+    ? JSON.stringify([account, meta.messageId])
+    : messageUidKey(account, mailbox, uidValidity, meta.id);
 }
 
 type Step = 'ok' | 'refused' | 'unknown' | 'skipped' | 'held';
@@ -130,6 +131,18 @@ async function writeStep(write: () => Promise<void>): Promise<Step> {
     // A lost response can mean a successful copy with the source still present.
     return error instanceof ImapWriteRefused ? 'refused' : 'unknown';
   }
+}
+
+async function finishFiling(
+  file: string | undefined,
+  steps: IncompleteFiling['steps'],
+): Promise<boolean> {
+  if (!file) return false;
+  const attempted = Object.values(steps).filter((step) => step !== 'skipped');
+  const complete = attempted.every((step) => step === 'ok');
+  // A partial or unknown result has to survive a restart until the user checks both folders.
+  if (complete || attempted.every((step) => step === 'refused')) await clearFiling(file);
+  return complete;
 }
 
 async function applyMailAction(
@@ -156,9 +169,7 @@ async function applyMailAction(
       await imap.moveEmail(account, uid, mailbox, destination, uidValidity);
     });
   }
-  const attempted = Object.values(steps).filter((step) => step !== 'skipped');
-  const complete = attempted.every((step) => step === 'ok');
-  if (file && (complete || attempted.every((step) => step === 'refused'))) await clearFiling(file);
+  const complete = await finishFiling(file, steps);
   try {
     await audit.log(
       'mail_arrival',
@@ -228,7 +239,11 @@ export class MailArrival {
     const previous = this.seen.get(key);
     if (previous !== undefined) return previous ?? { kind: 'noop', reason: 'already_seen' };
 
-    if (!this.config.sourceFolders.includes(email.mailbox)) {
+    if (
+      !this.config.sourceFolders.some(
+        (folder) => mailboxIdentity(folder) === mailboxIdentity(email.mailbox),
+      )
+    ) {
       return { kind: 'noop', reason: 'not_in_source' };
     }
 
