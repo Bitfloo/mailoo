@@ -144,7 +144,7 @@ describe('cancel under the claim', () => {
   async function addDraft(draftMessageId: string, draftUidValidity?: string): Promise<void> {
     const filePath = path.join(queueDir, `${id}.json`);
     const record = JSON.parse(await fs.readFile(filePath, 'utf8')) as Record<string, unknown>;
-    const withDraft = { ...record, draftMessageId, draftMailbox: 'Drafts', draftUidValidity };
+    const withDraft = { ...record, draftMessageId, draftMailbox: 'INBOX.Drafts', draftUidValidity };
     await fs.writeFile(filePath, JSON.stringify(withDraft));
   }
 
@@ -159,7 +159,7 @@ describe('cancel under the claim', () => {
       queued: await jsonNames(queueDir),
     }).toEqual({
       result: { cancelled: true, draftDeleted: true },
-      deletes: [['personal', '42', 'Drafts', false, '123']],
+      deletes: [['personal', '42', 'INBOX.Drafts', false, '123']],
       queued: [],
     });
   });

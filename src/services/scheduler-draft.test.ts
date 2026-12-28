@@ -18,7 +18,7 @@ async function withScheduledDraft(
   const queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-draft-'));
   try {
     const under = createService(queueDir);
-    under.imap.saveDraft.mockResolvedValue({ ...draft, mailbox: 'Drafts' });
+    under.imap.saveDraft.mockResolvedValue({ ...draft, mailbox: '[Gmail]/Drafts' });
     await under.service.schedule('personal', {
       to: ['to@example.com'],
       cc: ['cc@example.com'],
@@ -76,7 +76,7 @@ describe('scheduled email IMAP draft', () => {
   it('should persist the APPEND identity in the pending queue', async () => {
     await withScheduledDraft(HTML_BODY, async ({ service }) => {
       expect(await service.list()).toMatchObject([
-        { draftMessageId: '42', draftMailbox: 'Drafts', draftUidValidity: '123' },
+        { draftMessageId: '42', draftMailbox: '[Gmail]/Drafts', draftUidValidity: '123' },
       ]);
     });
   });
@@ -87,7 +87,7 @@ describe('scheduled email IMAP draft', () => {
       expect({
         sends: smtp.sendEmail.mock.calls.length,
         deletes: imap.deleteEmail.mock.calls,
-      }).toEqual({ sends: 1, deletes: [['personal', '42', 'Drafts', false, '123']] });
+      }).toEqual({ sends: 1, deletes: [['personal', '42', '[Gmail]/Drafts', false, '123']] });
     });
   });
 
