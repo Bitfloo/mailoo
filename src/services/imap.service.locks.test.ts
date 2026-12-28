@@ -96,11 +96,6 @@ const SITES: Record<string, LockSite> = {
     call: async (svc) => svc.moveEmail('test', '42', 'Archive', 'Receipts'),
     fails: 'messageMove',
   },
-  'deleteEmail permanent': {
-    method: 'deleteEmail',
-    call: async (svc) => svc.deleteEmail('test', '9', 'Archive', true),
-    fails: 'messageDelete',
-  },
   'deleteEmail to Trash': {
     method: 'deleteEmail',
     call: async (svc) => svc.deleteEmail('test', '9', 'Archive', false),
@@ -211,6 +206,16 @@ const SITES: Record<string, LockSite> = {
   },
 };
 
+// Both deletion commands share a lock site, but either command can fail under that lock.
+const lockCases = Object.entries<LockSite>({
+  ...SITES,
+  'deleteEmail permanent': {
+    method: 'deleteEmail',
+    call: async (svc) => svc.deleteEmail('test', '9', 'Archive', true),
+    fails: 'messageDelete',
+  },
+});
+
 describe('ImapService', () => {
   let client: ReturnType<typeof createMockImapClient>;
   let connections: ReturnType<typeof createMockConnectionManager>;
@@ -235,7 +240,7 @@ describe('ImapService', () => {
   // A UID names a message only within the selected mailbox: a lock on INBOX
   // would read, move, flag or expunge the INBOX messages that carry these UIDs.
   describe('locked mailbox', () => {
-    it.each(Object.entries(SITES))(
+    it.each(lockCases)(
       'should lock the requested mailbox, not INBOX, for %s',
       async (_site, site) => {
         site.serve?.(client);
@@ -254,7 +259,7 @@ describe('ImapService', () => {
 
   // A lock left held makes every later call on the account wait out the lock timeout.
   describe('lock release', () => {
-    it.each(Object.entries(SITES))(
+    it.each(lockCases)(
       'should release each lock once when %s succeeds',
       async (_site, site) => {
         site.serve?.(client);
@@ -265,7 +270,7 @@ describe('ImapService', () => {
       },
     );
 
-    it.each(Object.entries(SITES))(
+    it.each(lockCases)(
       'should release each lock once when the server fails a command in %s',
       async (_site, site) => {
         site.serve?.(client);
