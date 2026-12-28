@@ -217,6 +217,11 @@ function detectEvent(email: Email, events: CalendarEvent[], combined: string) {
   };
 }
 
+function schedulingRecommendation(hasEvent: boolean, hasReminder: boolean): string {
+  if (hasEvent) return hasReminder ? 'both' : 'event';
+  return hasReminder ? 'reminder' : 'none';
+}
+
 function schedulingSuggestions(email: Email, events: CalendarEvent[], alreadyProcessed: boolean) {
   const { body, combined, conference } = schedulingText(email);
   const detectedEvent = detectEvent(email, events, combined);
@@ -232,13 +237,10 @@ function schedulingSuggestions(email: Email, events: CalendarEvent[], alreadyPro
       }
     : null;
 
-  let recommendation = 'none';
-  if (detectedEvent && detectedReminder) recommendation = 'both';
-  else if (detectedEvent) recommendation = 'event';
-  else if (detectedReminder) recommendation = 'reminder';
-
+  const hasEvent = detectedEvent !== null;
+  const hasReminder = detectedReminder !== null;
   return {
-    recommendation,
+    recommendation: schedulingRecommendation(hasEvent, hasReminder),
     detectedEvent,
     detectedReminder,
     conferenceDetails: conference
@@ -250,8 +252,8 @@ function schedulingSuggestions(email: Email, events: CalendarEvent[], alreadyPro
         }
       : null,
     availableActions: {
-      add_to_calendar: detectedEvent !== null,
-      create_reminder: detectedReminder !== null,
+      add_to_calendar: hasEvent,
+      create_reminder: hasReminder,
     },
     instructions: [
       detectedEvent

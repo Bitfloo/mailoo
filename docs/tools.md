@@ -329,6 +329,7 @@ Check Drafts before removing the original. Resending could create a duplicate.
 
 ## `schedule_email`
 
-`send_at` needs a UTC offset or `Z`, and must be in the future and within 366
-days. An email takes at most 50 recipients across `to`, `cc` and `bcc`, and a
-body of 5,000,000 characters. At most 100 emails can be waiting.
+`send_at` must include a UTC offset or `Z` and be in the future, within 366 days.
+Each message can have up to 50 recipients across `to`, `cc` and `bcc` and a body
+of up to 5,000,000 characters. The queue holds up to 100 messages across
+`pending` and `sending`. Failed messages do not use a slot.

@@ -8,7 +8,12 @@ import { promisify } from 'node:util';
 import { ZodError } from 'zod';
 
 import { loadConfig } from './config/loader.js';
-import { AlertsConfigSchema, OAuth2ConfigSchema, WatcherConfigSchema } from './config/schema.js';
+import {
+  AlertsConfigSchema,
+  HooksConfigSchema,
+  OAuth2ConfigSchema,
+  WatcherConfigSchema,
+} from './config/schema.js';
 import OAuthService from './services/oauth.service.js';
 import { fakeTokenEndpoint } from './test-support/token-endpoint.js';
 
@@ -231,6 +236,10 @@ describe('published identity', () => {
   it.each([
     ['MCP_EMAIL_ALERT_URGENCY_THRESHOLD', AlertsConfigSchema.parse({}).urgency_threshold],
     ['MCP_EMAIL_WATCHER_IDLE_TIMEOUT', WatcherConfigSchema.parse({}).idle_timeout],
+    ['MCP_EMAIL_WATCHER_FOLDERS', WatcherConfigSchema.parse({}).folders.join(',')],
+    ['MCP_EMAIL_HOOK_CALENDAR_ALARM_MINUTES', HooksConfigSchema.parse({}).calendar_alarm_minutes],
+    ['MCP_EMAIL_HOOK_CALENDAR_CONFIRM', HooksConfigSchema.parse({}).calendar_confirm],
+    ['MCP_EMAIL_HOOK_BATCH_DELAY', HooksConfigSchema.parse({}).batch_delay],
   ] as const)(
     'should publish the configured default for %s in both guides',
     async (name, value) => {

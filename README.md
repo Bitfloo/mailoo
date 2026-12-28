@@ -671,7 +671,7 @@ If SMTP accepts the message for some recipients and refuses others, the schedule
 The IMAP IDLE watcher monitors configured mailboxes in real-time using persistent IDLE connections (separate from tool connections). Each folder stays in IDLE between fetches, IDLE resumes about a second after each fetch, and `idle_timeout` sets how often IDLE is restarted. With several `stdio` servers on one machine (one per MCP client window), only one of them runs the watcher, hooks and scheduler; see [configuration](docs/configuration.md#one-mailbox-writer-per-machine). When new emails arrive:
 
 1. **Static rules** — Pattern-match on from/to/subject → apply labels, flag, or mark read instantly (no AI)
-2. **System One** — When [enabled](#system-one-opt-in-typed-filing), classifies remaining mail from the selected folders and replaces the sampling and notification steps below.
+2. **System One** — When [enabled](#system-one-opt-in-typed-filing), classifies unmatched mail from the selected folders instead of using MCP sampling. Mailoo still checks the notification settings after each classification attempt.
 3. **AI triage** — In `triage` mode, sends remaining messages to MCP sampling with the selected preset when the client supports it.
 4. **Notify mode** — Handles unmatched mail when sampling is disabled or unavailable.
 

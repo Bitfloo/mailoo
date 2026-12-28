@@ -31,6 +31,9 @@ export const {
   CLAIM_RENEW_MS,
   MAX_ATTEMPTS,
   MAX_PENDING_SCHEDULES,
+  MAX_SCHEDULE_AHEAD_MS,
+  MAX_SCHEDULE_BODY_CHARS,
+  MAX_SCHEDULE_RECIPIENTS,
   SCHEDULE_CLAIM_SUFFIX,
   STALE_LOCK_MS,
 } = await import('../services/scheduler.service.js');

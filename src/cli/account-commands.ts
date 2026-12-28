@@ -412,10 +412,8 @@ function verifyCertificate(
   return preset ?? (host !== current.host || current.verify_ssl);
 }
 
-/**
- * Edit saves over the account that is already on disk. The wizard only asks for the group the
- * operator picked, so oauth2, the sent mailbox, sieve and the flags it never shows stay as stored.
- */
+// The wizard edits only the selected group. Start from the stored account
+// to preserve OAuth credentials, the Sent mailbox and Sieve settings.
 function accountWithEdits(
   current: RawAccountConfig,
   fields: 'identity' | 'credentials' | 'servers' | 'all',

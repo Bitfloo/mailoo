@@ -230,7 +230,6 @@ describe('SmtpService, the text of a stored message it sends on', () => {
   describe('with files in the draft', () => {
     const logo = { ...attachmentNode('2', 'logo.png'), disposition: 'inline' };
 
-    /** A draft of one text part and `file`; `answer` is what the server returns for the file. */
     function serveDraftWith(file: object, answer: () => object) {
       const text = { part: '1', type: 'text/plain', encoding: '7bit', size: 5 };
       fetchOneByUid(client, {

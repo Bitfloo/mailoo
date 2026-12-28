@@ -10,6 +10,9 @@ import {
   fillQueue,
   jsonNames,
   MAX_PENDING_SCHEDULES,
+  MAX_SCHEDULE_AHEAD_MS,
+  MAX_SCHEDULE_BODY_CHARS,
+  MAX_SCHEDULE_RECIPIENTS,
   pendingRecord,
   scheduledDir,
   stateHome,
@@ -125,9 +128,15 @@ describe('SchedulerService queue files', () => {
     }
   });
 
-  it('should document the pending queue limit in the scheduling guide', async () => {
+  it('should document the message and queue limits for schedule_email', async () => {
     const guide = await fs.readFile(new URL('../../docs/tools.md', import.meta.url), 'utf8');
-    expect(guide).toContain(`At most ${MAX_PENDING_SCHEDULES} emails can be waiting.`);
+    const section = guide.split('## `schedule_email`')[1]?.split(/^## /m)[0].replace(/\s+/g, ' ');
+    expect(section).toContain(`within ${MAX_SCHEDULE_AHEAD_MS / 86_400_000} days`);
+    expect(section).toContain(`up to ${MAX_SCHEDULE_RECIPIENTS} recipients`);
+    expect(section).toContain(
+      `up to ${MAX_SCHEDULE_BODY_CHARS.toLocaleString('en-US')} characters`,
+    );
+    expect(section).toContain(`queue holds up to ${MAX_PENDING_SCHEDULES} messages`);
   });
 
   it(`rejects a schedule when the queue already holds ${MAX_PENDING_SCHEDULES} messages`, async () => {

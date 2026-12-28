@@ -730,19 +730,17 @@ async function findThreadUids(
   const searched = new Set<string>();
   const found = new Set<number>();
   const read = new Set<number>();
-  let unread: number[] = [];
-  do {
+  while (searched.size < ids.size) {
     for (const id of [...ids].filter((known) => !searched.has(known))) {
       if (found.size >= MAX_THREAD_MESSAGES || searched.size >= MAX_THREAD_IDS) break;
       searched.add(id);
       for (const uid of await searchThreadHeaders(client, id)) found.add(uid);
     }
-    unread = [...found].filter((uid) => !read.has(uid));
-    if (unread.length > 0 && found.size < MAX_THREAD_MESSAGES) {
-      for (const uid of unread) read.add(uid);
-      await collectThreadIds(client, unread, ids);
-    }
-  } while (unread.length > 0 && found.size < MAX_THREAD_MESSAGES);
+    const unread = [...found].filter((uid) => !read.has(uid));
+    if (!unread.length || found.size >= MAX_THREAD_MESSAGES) break;
+    for (const uid of unread) read.add(uid);
+    await collectThreadIds(client, unread, ids);
+  }
   return {
     uids: [...found].slice(0, MAX_THREAD_MESSAGES),
     truncated: found.size >= MAX_THREAD_MESSAGES || searched.size < ids.size,
@@ -2311,15 +2309,12 @@ export default class ImapService {
    * Download and save all non-ICS attachments from an email to a local directory.
    * Returns metadata including the saved file paths and file:// URLs.
    *
-   * Callers must prepare a trusted, owner-only parent for destDir. Only the
-   * destination itself belongs to this operation, so a custom parent keeps its mode.
+   * Only destDir is made owner-only here. Callers must secure the parent first,
+   * as prepareCalendarAttachmentDir does. Otherwise another writer can replace
+   * destDir with a symlink before the check.
    *
    * Attachments with no valid reported size, an encoded size over maxSizeBytes, or more
    * downloaded bytes than maxSizeBytes are skipped.
-   *
-   * destDir is made owner-only, its parent is not touched. The caller must have made the parent
-   * owner-only first (prepareCalendarAttachmentDir does): while others can write to the parent,
-   * they can swap destDir for a symlink before it is checked.
    */
   async saveEmailAttachments(
     accountName: string,

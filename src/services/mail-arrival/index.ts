@@ -158,16 +158,18 @@ async function applyMailAction(
     flag: flag ? 'held' : 'skipped',
     move: destination ? 'held' : 'skipped',
   };
-  // MOVE can change the UID. Both writes use the original UID, in this order.
-  if (file && flag) {
-    steps.flag = await writeStep(async () => {
-      await imap.setFlags(account, uid, mailbox, 'flag', uidValidity);
-    });
-  }
-  if (file && destination) {
-    steps.move = await writeStep(async () => {
-      await imap.moveEmail(account, uid, mailbox, destination, uidValidity);
-    });
+  if (file) {
+    // MOVE can change the UID. Both writes use the original UID, in this order.
+    if (flag) {
+      steps.flag = await writeStep(async () => {
+        await imap.setFlags(account, uid, mailbox, 'flag', uidValidity);
+      });
+    }
+    if (destination) {
+      steps.move = await writeStep(async () => {
+        await imap.moveEmail(account, uid, mailbox, destination, uidValidity);
+      });
+    }
   }
   const complete = await finishFiling(file, steps);
   try {
