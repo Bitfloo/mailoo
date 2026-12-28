@@ -73,7 +73,7 @@ describe('scheduler check command', () => {
     vi.stubEnv('MCP_EMAIL_READ_ONLY', undefined);
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-cli-check-'));
     [smtp, imap, token] = await Promise.all([
-      startFakeSmtp(['gone@example.test']),
+      startFakeSmtp(['gone@example.test', 'closed@example.test']),
       startFakeImap(),
       startTokenEndpoint(),
     ]);
@@ -174,11 +174,11 @@ describe('scheduler check command', () => {
     expect(lines).toEqual(['✅ Sent 1 scheduled email(s)']);
   });
 
-  it('should report the refused recipient in check and list without mailing the others twice', async () => {
+  it('should report both refused recipients in check and list without mailing the others twice', async () => {
     const config = await writeConfig({});
     const queueDir = path.join(root, 'scheduled');
     const [id] = DUE_IDS;
-    const to = ['recipient@example.test', 'gone@example.test'];
+    const to = ['recipient@example.test', 'gone@example.test', 'closed@example.test'];
     await fs.mkdir(queueDir);
     await fs.writeFile(path.join(queueDir, `${id}.json`), JSON.stringify(queued(id, { to })));
     const first = await checkScheduledEmails(config, queueDir);
@@ -191,7 +191,7 @@ describe('scheduler check command', () => {
       },
       queueDir,
     );
-    const refused = 'sent, but the server refused gone@example.test';
+    const refused = 'sent, but the server refused gone@example.test, closed@example.test';
     expect({ first, lines, recipients: smtp.recipients }).toEqual({
       first: { sent: 1, failed: 0, deferred: 0, errors: [`${id}.json: ${refused}`] },
       lines: ['\n✅ Sent (1):', expect.stringContaining(` | ${refused}`)],

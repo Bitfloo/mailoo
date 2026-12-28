@@ -138,8 +138,11 @@ describe('add_to_calendar attachments per folder', () => {
     });
     await tools.add_to_calendar({ ...CALENDAR_ARGS, mailbox: 'INBOX' });
     await tools.add_to_calendar({ ...CALENDAR_ARGS, mailbox: 'Projects' });
-    const [first, second] = saveEmailAttachments.mock.calls.map((args: unknown[]) => args[3]);
-    expect(first).not.toBe(second);
+    const paths = saveEmailAttachments.mock.calls.map((args: unknown[]) => args[3]);
+    expect({ paths, distinct: new Set(paths).size }).toEqual({
+      paths: [expect.stringMatching(/.+/), expect.stringMatching(/.+/)],
+      distinct: 2,
+    });
   });
 });
 

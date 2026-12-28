@@ -65,10 +65,11 @@ describe('HooksService calendar auto-add state', () => {
       .mockResolvedValue({ status: 'added', message: 'added' });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     hooks?.stop();
     hooks = undefined;
     vi.restoreAllMocks();
+    await rm(path.join(stateHome, 'mailoo', 'calendar-processed.json'), { force: true });
   });
 
   it('should leave the email unprocessed when fetching it for the calendar fails', async () => {
@@ -352,6 +353,33 @@ describe('HooksService calendar auto-add state', () => {
       actions: { addToCalendar: true, moveTo: 'Meetings' },
     };
 
+    it('should finish a shared calendar dialog before moving either copy', async () => {
+      const imap = calendarImap(invitation('214'));
+      hooks = new HooksService(
+        hooksConfig({ batchDelay: 3600, rules: [filingRule] }),
+        imap as unknown as ImapService,
+      );
+      hooks.start({} as never, { sampling: false });
+      const order: string[] = [];
+      addEvent.mockImplementation(async () => {
+        await Promise.resolve();
+        order.push('added');
+        return { status: 'added', message: 'added' };
+      });
+      imap.moveEmail.mockImplementation(async (_, uid) => {
+        order.push(uid);
+      });
+      const messageId = '<plan-214@example.com>';
+      await runBatch(
+        hooks,
+        [meta({ id: '214', messageId }), meta({ id: '215', messageId })],
+        'personal',
+        'INBOX',
+        '7',
+      );
+      expect([order[0], ...order.slice(1).sort()]).toEqual(['added', '214', '215']);
+    });
+
     /** Like a real server: after the MOVE the UID is gone from the folder the mail came from. */
     async function applyFilingRule(id: string) {
       const imap = calendarImap(invitation(id));
@@ -381,15 +409,11 @@ describe('HooksService calendar auto-add state', () => {
       const stateFile = path.join(stateHome, 'mailoo', 'calendar-processed.json');
       await mkdir(path.dirname(stateFile), { recursive: true });
       await writeFile(stateFile, '{ "processedEmails": {');
-      try {
-        const imap = await applyFilingRule('202');
-        expect({ moves: imap.moveEmail.mock.calls.length, logs: calendarLogs() }).toEqual({
-          moves: 1,
-          logs: [['warning', 'hooks', expect.stringMatching(/calendar-processed\.json/)]],
-        });
-      } finally {
-        await rm(stateFile, { force: true });
-      }
+      const imap = await applyFilingRule('202');
+      expect({ moves: imap.moveEmail.mock.calls.length, logs: calendarLogs() }).toEqual({
+        moves: 1,
+        logs: [['warning', 'hooks', expect.stringMatching(/calendar-processed\.json/)]],
+      });
     });
   });
 });

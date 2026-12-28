@@ -29,6 +29,7 @@ const TO = ['a@example.com'];
 const CC = ['copy@example.com'];
 const BCC = ['hidden@example.com'];
 const REFUSED = ['gone@example.com'];
+const PARTIAL_TO = [...TO, ...REFUSED];
 const TEMPLATE = { template: 'greeting', variables: { name: 'Ada' } };
 
 /** Calls one tool on a server whose services answer `outcome`: a send result, or a failure. */
@@ -83,29 +84,29 @@ const mail = { to: TO, subject: 'Hello', body: 'World' };
 const SENDS: [string, Record<string, unknown>, Record<string, unknown>][] = [
   [
     'send_email',
-    { ...mail, cc: CC, bcc: BCC },
-    { to: TO, cc: CC, bcc: BCC, subject: 'Hello', rejected: REFUSED },
+    { ...mail, to: PARTIAL_TO, cc: CC, bcc: BCC },
+    { to: PARTIAL_TO, cc: CC, bcc: BCC, subject: 'Hello', rejected: REFUSED },
   ],
   [
     'reply_email',
     { emailId: '9', body: 'Thanks' },
-    { emailId: '9', mailbox: 'INBOX', to: [...TO, ...CC], rejected: REFUSED },
+    { emailId: '9', mailbox: 'INBOX', to: [...PARTIAL_TO, ...CC], rejected: REFUSED },
   ],
   [
     'forward_email',
-    { emailId: '9', to: TO, cc: CC },
-    { to: TO, cc: CC, emailId: '9', rejected: REFUSED },
+    { emailId: '9', to: PARTIAL_TO, cc: CC },
+    { to: PARTIAL_TO, cc: CC, emailId: '9', rejected: REFUSED },
   ],
   ['send_draft', { id: 42 }, { id: 42, rejected: REFUSED }],
   [
     'apply_template',
-    { ...TEMPLATE, action: 'send', to: TO, cc: CC, bcc: BCC },
-    { template: 'greeting', action: 'send', to: TO, cc: CC, bcc: BCC, rejected: REFUSED },
+    { ...TEMPLATE, action: 'send', to: PARTIAL_TO, cc: CC, bcc: BCC },
+    { template: 'greeting', action: 'send', to: PARTIAL_TO, cc: CC, bcc: BCC, rejected: REFUSED },
   ],
 ];
 
 describe('a send the server takes for only some recipients', () => {
-  const partly = { rejected: REFUSED, recipients: [...TO, ...CC] };
+  const partly = { rejected: REFUSED, recipients: [...PARTIAL_TO, ...CC] };
 
   it.each(SENDS)('should name the refused recipients in the answer of %s', async (tool, args) => {
     const { text } = await call(tool, args, partly);

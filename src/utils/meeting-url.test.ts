@@ -22,6 +22,11 @@ describe('extractMeetingUrl', () => {
     );
   });
 
+  it('should keep a Zoom link with nested subdomains and a passcode intact', () => {
+    const url = 'https://team.eu-west.zoom.us/j/81234567890?pwd=a~b.1';
+    expect(extractMeetingUrl(`Join ${url} now`)?.url).toBe(url);
+  });
+
   it('should find a Zoom link when the company subdomain has a hyphen', () => {
     expect(extractMeetingUrl('Join https://example-corp.zoom.us/j/81234567890')).toEqual({
       url: 'https://example-corp.zoom.us/j/81234567890',

@@ -12,12 +12,14 @@ vi.mock('../logging.js', () => ({
 function replyDraft() {
   return {
     mailbox: '[Gmail]/Drafts',
+    uidValidity: '123',
     email: {
       id: '42',
       subject: 'Re: Contract follow-up',
       from: { name: 'Draft Author', address: 'test@example.com' },
       to: [{ name: 'Rita', address: 'recipient@example.com' }, { address: 'legal@example.com' }],
       cc: [{ address: 'manager@example.com' }, { address: 'archive@example.com' }],
+      bcc: [{ address: 'hidden@example.com' }],
       date: '2026-10-01T08:00:00.000Z',
       seen: true,
       flagged: false,
@@ -120,6 +122,16 @@ describe('SmtpService.sendDraft', () => {
       text: 'Signed copy attached.',
       html: undefined,
     });
+  });
+
+  it('should deliver to Bcc without including the address in the Sent copy', async () => {
+    await service().sendDraft('test', 42);
+    const [, raw] = imap.appendSentMessage.mock.calls[0];
+    const copy = raw.toString();
+    expect({
+      recipient: sendMail.mock.calls[0]?.[0].bcc,
+      visible: /^Bcc:/im.test(copy) || copy.includes('hidden@example.com'),
+    }).toEqual({ recipient: 'hidden@example.com', visible: false });
   });
 
   it('should send an HTML draft as html without a text part', async () => {
