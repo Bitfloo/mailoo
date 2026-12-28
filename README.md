@@ -694,6 +694,7 @@ opens. The cursor survives a reconnect within the running process. A fresh
 start or a change of UIDVALIDITY starts at the current end of the folder.
 
 Use `settings.hooks.accounts` to assign arrival automation to selected account names.
+The process variable `MCP_EMAIL_HOOK_ACCOUNTS` overrides this list even with TOML accounts.
 Excluded accounts skip rules, sampling, System One, alerts and calendar actions.
 Explicit MCP calls are unaffected. Choose one automatic mail sorter per account
 across applications to avoid competing moves.

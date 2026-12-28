@@ -27,7 +27,7 @@ vi.mock('imapflow', () => {
   class MockImapFlow {
     usable = true;
 
-    mailbox = { uidNext: 5 };
+    mailbox = { uidNext: 5, uidValidity: 7n };
 
     handlers: Record<string, (data: { path: string; count: number; prevCount: number }) => void> =
       {};
@@ -35,6 +35,8 @@ vi.mock('imapflow', () => {
     connect = vi.fn(async () => undefined);
 
     logout = vi.fn(async () => undefined);
+
+    mailboxOpen = async () => this.mailbox;
 
     getMailboxLock = vi.fn(async () => ({ release: () => undefined }));
 
@@ -399,7 +401,7 @@ describe('HTTP session account state', () => {
     if (!exists) throw new Error('watcher did not register IDLE');
     exists({ path: 'INBOX', count: 2, prevCount: 1 });
     await vi.waitFor(() => {
-      expect(imap.addLabel).toHaveBeenCalledTimes(1);
+      expect(imap.addLabel.mock.calls).toEqual([['personal', '5', 'INBOX', 'in', '7']]);
     });
   });
 

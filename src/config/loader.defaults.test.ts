@@ -80,11 +80,6 @@ host = "smtp.example.com"
     );
   });
 
-  it('should disable every arrival hook when the account variable is explicitly empty', async () => {
-    stubEnv({ ...ENV_ACCOUNT, MCP_EMAIL_HOOK_ACCOUNTS: '' });
-    expect((await loadConfig()).settings.hooks.accounts).toEqual([]);
-  });
-
   it('should carry each MCP_EMAIL_* setting through when it is set', async () => {
     stubEnv({
       ...ENV_ACCOUNT,

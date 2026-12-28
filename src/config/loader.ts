@@ -2,7 +2,7 @@
  * Configuration loader.
  *
  * A complete environment account takes precedence over TOML.
- * Read-only, toolset and default-account settings also override TOML per process.
+ * Read-only, toolset, default account and hook scope also override TOML per process.
  */
 
 import type { Stats } from 'node:fs';
@@ -115,9 +115,6 @@ function loadFromEnv(): EnvAppConfig | null {
         idle_timeout: intEnv(process.env.MCP_EMAIL_WATCHER_IDLE_TIMEOUT),
       },
       hooks: {
-        accounts: process.env.MCP_EMAIL_HOOK_ACCOUNTS?.split(',')
-          .map((name) => name.trim())
-          .filter(Boolean),
         on_new_email: process.env.MCP_EMAIL_HOOK_ON_NEW_EMAIL as
           | 'triage'
           | 'notify'
@@ -355,6 +352,35 @@ function normalizeSystemOne(
   };
 }
 
+function normalizeHooks(raw: RawAppConfig['settings']['hooks']): AppConfig['settings']['hooks'] {
+  return {
+    accounts:
+      process.env.MCP_EMAIL_HOOK_ACCOUNTS?.split(',')
+        .map((name) => name.trim())
+        .filter(Boolean) ?? raw.accounts,
+    onNewEmail: raw.on_new_email,
+    preset: raw.preset,
+    autoLabel: raw.auto_label,
+    autoFlag: raw.auto_flag,
+    batchDelay: raw.batch_delay,
+    customInstructions: raw.custom_instructions,
+    systemPrompt: raw.system_prompt,
+    rules: raw.rules.map(normalizeHookRule),
+    alerts: {
+      desktop: raw.alerts.desktop,
+      sound: raw.alerts.sound,
+      urgencyThreshold: raw.alerts.urgency_threshold,
+      webhookUrl: raw.alerts.webhook_url,
+      webhookEvents: raw.alerts.webhook_events,
+      allowPrivateWebhooks: raw.alerts.allow_private_webhooks,
+    },
+    autoCalendar: raw.auto_calendar,
+    calendarName: raw.calendar_name,
+    calendarAlarmMinutes: raw.calendar_alarm_minutes,
+    calendarConfirm: raw.calendar_confirm,
+  };
+}
+
 function normalizeConfig(raw: RawAppConfig): AppConfig {
   const envToolset = process.env.MCP_EMAIL_TOOLSET?.trim();
   const envDefaultAccount = process.env.MCP_EMAIL_DEFAULT_ACCOUNT?.trim();
@@ -379,29 +405,7 @@ function normalizeConfig(raw: RawAppConfig): AppConfig {
         idleTimeout: raw.settings.watcher.idle_timeout,
       },
       systemOne: normalizeSystemOne(raw.settings.system_one),
-      hooks: {
-        accounts: raw.settings.hooks.accounts,
-        onNewEmail: raw.settings.hooks.on_new_email,
-        preset: raw.settings.hooks.preset,
-        autoLabel: raw.settings.hooks.auto_label,
-        autoFlag: raw.settings.hooks.auto_flag,
-        batchDelay: raw.settings.hooks.batch_delay,
-        customInstructions: raw.settings.hooks.custom_instructions,
-        systemPrompt: raw.settings.hooks.system_prompt,
-        rules: raw.settings.hooks.rules.map(normalizeHookRule),
-        alerts: {
-          desktop: raw.settings.hooks.alerts.desktop,
-          sound: raw.settings.hooks.alerts.sound,
-          urgencyThreshold: raw.settings.hooks.alerts.urgency_threshold,
-          webhookUrl: raw.settings.hooks.alerts.webhook_url,
-          webhookEvents: raw.settings.hooks.alerts.webhook_events,
-          allowPrivateWebhooks: raw.settings.hooks.alerts.allow_private_webhooks,
-        },
-        autoCalendar: raw.settings.hooks.auto_calendar,
-        calendarName: raw.settings.hooks.calendar_name,
-        calendarAlarmMinutes: raw.settings.hooks.calendar_alarm_minutes,
-        calendarConfirm: raw.settings.hooks.calendar_confirm,
-      },
+      hooks: normalizeHooks(raw.settings.hooks),
     },
     accounts: raw.accounts.map(normalizeAccount),
   };

@@ -8,6 +8,20 @@ describe('Config Loader', () => {
 
   describe('loadConfig from TOML file', () => {
     it.each([
+      { env: undefined, expected: ['test'] },
+      { env: '', expected: [] },
+      { env: ' shared, work ', expected: ['shared', 'work'] },
+    ])(
+      'should resolve hook accounts with env $env and a TOML account',
+      async ({ env, expected }) => {
+        vi.stubEnv('MCP_EMAIL_HOOK_ACCOUNTS', env);
+        const file = path.join(sandbox.dir, 'config.toml');
+        await writeOwnerOnly(file, `${MINIMAL_TOML}\n[settings.hooks]\naccounts = ["test"]\n`);
+        expect((await loadConfig(file)).settings.hooks.accounts).toEqual(expected);
+      },
+    );
+
+    it.each([
       { env: 'true', stored: false, expected: true },
       { env: 'false', stored: true, expected: false },
       { env: undefined, stored: true, expected: true },
