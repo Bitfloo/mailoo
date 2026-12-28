@@ -108,7 +108,7 @@ startCommand:
         description: "Comma-separated account names for arrival hooks. Omit for all accounts. An empty value disables hooks."
       MCP_EMAIL_HOOK_ON_NEW_EMAIL:
         type: string
-        description: "What to do on arrival: triage, notify, or none."
+        description: "Choose triage, notify, or none for new mail. Defaults to notify."
       MCP_EMAIL_HOOK_PRESET:
         type: string
         description: "Hook preset: inbox-zero, gtd, priority-focus, notification-only, or custom."

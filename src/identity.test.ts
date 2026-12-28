@@ -237,6 +237,7 @@ describe('published identity', () => {
     ['MCP_EMAIL_ALERT_URGENCY_THRESHOLD', AlertsConfigSchema.parse({}).urgency_threshold],
     ['MCP_EMAIL_WATCHER_IDLE_TIMEOUT', WatcherConfigSchema.parse({}).idle_timeout],
     ['MCP_EMAIL_WATCHER_FOLDERS', WatcherConfigSchema.parse({}).folders.join(',')],
+    ['MCP_EMAIL_HOOK_ON_NEW_EMAIL', HooksConfigSchema.parse({}).on_new_email],
     ['MCP_EMAIL_HOOK_CALENDAR_ALARM_MINUTES', HooksConfigSchema.parse({}).calendar_alarm_minutes],
     ['MCP_EMAIL_HOOK_CALENDAR_CONFIRM', HooksConfigSchema.parse({}).calendar_confirm],
     ['MCP_EMAIL_HOOK_BATCH_DELAY', HooksConfigSchema.parse({}).batch_delay],

@@ -171,23 +171,6 @@ describe('ImapService', () => {
   // -----------------------------------------------------------------------
 
   describe('deleteEmail', () => {
-    it.each([false, true])(
-      'should reject a reused UID after selecting the mailbox (permanent=%s)',
-      async (permanent) => {
-        Object.assign(client, { mailbox: { path: 'Drafts', uidValidity: 7n } });
-        client.getMailboxLock.mockImplementation(async () => {
-          Object.assign(client, { mailbox: { path: 'Drafts', uidValidity: 8n } });
-          return { release: client._releaseFn };
-        });
-
-        await expect(service.deleteEmail('test', '42', 'Drafts', permanent, '7')).rejects.toThrow(
-          /UIDVALIDITY/,
-        );
-        expect([client.messageMove.mock.calls, client.messageDelete.mock.calls]).toEqual([[], []]);
-        expect(client._releaseFn).toHaveBeenCalledOnce();
-      },
-    );
-
     it('permanently deletes when permanent=true', async () => {
       await service.deleteEmail('test', '99', 'INBOX', true);
 

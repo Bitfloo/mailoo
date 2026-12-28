@@ -240,6 +240,23 @@ describe('ImapService', () => {
   // A UID names a message only within the selected mailbox: a lock on INBOX
   // would read, move, flag or expunge the INBOX messages that carry these UIDs.
   describe('locked mailbox', () => {
+    it.each([false, true])(
+      'should reject a reused UID after selecting the mailbox (permanent=%s)',
+      async (permanent) => {
+        Object.assign(client, { mailbox: { path: 'Drafts', uidValidity: 7n } });
+        client.getMailboxLock.mockImplementation(async () => {
+          Object.assign(client, { mailbox: { path: 'Drafts', uidValidity: 8n } });
+          return { release: client._releaseFn };
+        });
+
+        await expect(service.deleteEmail('test', '42', 'Drafts', permanent, '7')).rejects.toThrow(
+          /UIDVALIDITY/,
+        );
+        expect([client.messageMove.mock.calls, client.messageDelete.mock.calls]).toEqual([[], []]);
+        expect(client._releaseFn).toHaveBeenCalledOnce();
+      },
+    );
+
     it.each(lockCases)(
       'should lock the requested mailbox, not INBOX, for %s',
       async (_site, site) => {
@@ -259,16 +276,13 @@ describe('ImapService', () => {
 
   // A lock left held makes every later call on the account wait out the lock timeout.
   describe('lock release', () => {
-    it.each(lockCases)(
-      'should release each lock once when %s succeeds',
-      async (_site, site) => {
-        site.serve?.(client);
+    it.each(lockCases)('should release each lock once when %s succeeds', async (_site, site) => {
+      site.serve?.(client);
 
-        await site.call(service);
+      await site.call(service);
 
-        expect(client._releaseFn).toHaveBeenCalledTimes(site.locks ?? 1);
-      },
-    );
+      expect(client._releaseFn).toHaveBeenCalledTimes(site.locks ?? 1);
+    });
 
     it.each(lockCases)(
       'should release each lock once when the server fails a command in %s',

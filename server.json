@@ -219,7 +219,7 @@
         },
         {
           "name": "MCP_EMAIL_HOOK_ON_NEW_EMAIL",
-          "description": "What to do on arrival: triage, notify, or none.",
+          "description": "Choose triage, notify, or none for new mail. Defaults to notify.",
           "isRequired": false,
           "isSecret": false
         },
