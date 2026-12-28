@@ -10,6 +10,7 @@ import type { IConnectionManager } from '../connections/types.js';
 import { sanitizeAttachmentFilename } from '../safety/local-paths.js';
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import {
+  bulkUidSet,
   parseMessageUid,
   sanitizeMailboxName,
   sanitizeSearchQuery,
@@ -1018,11 +1019,6 @@ export function emlFilename(internalDate: Date | string | undefined, uid: string
   const date = internalDate instanceof Date ? internalDate : new Date(internalDate ?? Number.NaN);
   const day = Number.isNaN(date.getTime()) ? 'undated' : date.toISOString().slice(0, 10);
   return sanitizeAttachmentFilename(`${day}_${uid}.eml`);
-}
-
-/** UID set for a bulk action. Each id must be one canonical UID, as for single-message tools. */
-function bulkUidSet(ids: number[]): number[] {
-  return [...new Set(ids.map((id) => Number(parseMessageUid(String(id)))))];
 }
 
 // UID commands may succeed even if some of the requested messages never
