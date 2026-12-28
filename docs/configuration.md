@@ -70,7 +70,10 @@ sent_mailbox = "INBOX.Sent Messages"
 
 Default **false**. When **true**, hooks, the IMAP IDLE watcher, and the
 in-process scheduler **do not start**, and tools that write are not
-registered.
+registered. A read-only `mailoo scheduler check` leaves scheduled messages
+queued without connecting to SMTP. Cron and launchd run the CLI in a separate
+process. An environment override set only on the MCP server does not apply
+to that process. When writes resume, overdue entries are eligible for delivery.
 
 The registered tools are exactly:
 

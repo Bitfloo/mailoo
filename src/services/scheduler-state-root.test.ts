@@ -12,6 +12,8 @@ import queueId from '../test-support/queue-id.js';
 import {
   createService,
   daysFromNow,
+  fillQueue,
+  MAX_PENDING_SCHEDULES,
   pendingRecord,
   scheduledDir,
   stateHome,
@@ -19,6 +21,11 @@ import {
 } from '../test-support/scheduler-fixtures.js';
 
 const mailooState = path.join(stateHome, 'mailoo');
+const sentDir = path.join(scheduledDir, 'sent');
+const queues = [
+  { name: 'pending', dir: scheduledDir },
+  { name: 'sent', dir: sentDir },
+];
 
 async function modeOf(target: string): Promise<number> {
   // eslint-disable-next-line no-bitwise
@@ -27,6 +34,18 @@ async function modeOf(target: string): Promise<number> {
 
 async function reset(): Promise<void> {
   await fs.rm(mailooState, { recursive: true, force: true });
+}
+
+// Changing a file owner needs root. Keep the actual file type and permissions.
+function ownedBySomeoneElse(file: string): void {
+  const lstat = fs.lstat.bind(fs);
+  vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
+    const info = await lstat(target, options as { bigint?: false });
+    if (String(target) !== file) return info;
+    return Object.assign(Object.create(Object.getPrototypeOf(info)), info, {
+      uid: (process.getuid?.() ?? 0) + 1,
+    });
+  });
 }
 
 afterEach(async () => {
@@ -70,20 +89,68 @@ describe.skipIf(process.platform === 'win32')('scheduler state root', () => {
     await service.checkAndSend();
     expect(await modeOf(stateHome)).toBe(0o755);
   });
+
+  it('should restrict the root and both queue directories when listing before server startup', async () => {
+    const dirs = [mailooState, scheduledDir, sentDir];
+    await fs.mkdir(sentDir, { recursive: true });
+    await Promise.all(dirs.map(async (dir) => fs.chmod(dir, 0o775)));
+    await createService().service.list();
+    expect(await Promise.all(dirs.map(modeOf))).toEqual([0o700, 0o700, 0o700]);
+  });
 });
 
 describe("scheduler queue directory that is not the user's own", () => {
-  async function plantedQueue(): Promise<{ elsewhere: string; id: string }> {
+  async function plantedQueue(link = scheduledDir): Promise<{ elsewhere: string; id: string }> {
     const elsewhere = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-planted-'));
     onTestFinished(async () => {
       await fs.rm(elsewhere, { recursive: true, force: true });
     });
     const id = queueId(3);
     await writeDue(elsewhere, id, 'pending');
-    await fs.mkdir(mailooState, { recursive: true });
-    await fs.symlink(elsewhere, scheduledDir);
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(elsewhere, link);
     return { elsewhere, id };
   }
+
+  it('should return an empty list without creating a missing state directory', async () => {
+    expect(await createService().service.list({ status: 'all' })).toEqual([]);
+    await expect(fs.stat(mailooState)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.skipIf(process.platform === 'win32').each(queues)(
+    'should refuse to list when the $name directory is a symlink',
+    async ({ dir }) => {
+      await plantedQueue(dir);
+      await expect(createService().service.list({ status: 'all' })).rejects.toThrow(
+        /queue directory/,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32').each(queues)(
+    'should leave the pending record alone when the $name directory is a symlink during cancellation',
+    async ({ dir }) => {
+      const { id } = await plantedQueue(dir);
+      if (dir === sentDir) await writeDue(scheduledDir, id, 'pending');
+      await expect(createService().service.cancel(id)).rejects.toThrow(/queue directory/);
+      expect(await fs.readdir(scheduledDir)).toContain(`${id}.json`);
+    },
+  );
+
+  it.skipIf(process.getuid === undefined).each(queues)(
+    'should refuse to list when another user owns the $name directory',
+    async ({ dir }) => {
+      await fs.mkdir(sentDir, { recursive: true });
+      ownedBySomeoneElse(dir);
+      await expect(createService().service.list()).rejects.toThrow(/queue directory/);
+    },
+  );
+
+  it('should refuse a regular file in place of the sent directory', async () => {
+    await fs.mkdir(scheduledDir, { recursive: true });
+    await fs.writeFile(sentDir, '');
+    await expect(createService().service.list()).rejects.toThrow(/queue directory/);
+  });
 
   it.skipIf(process.platform === 'win32')(
     'should not send from a queue directory that is a symlink',
@@ -131,20 +198,12 @@ describe("scheduler queue directory that is not the user's own", () => {
     },
   );
 
-  // Changing an owner needs root, so the other owner is simulated on the first lstat of the queue.
   it.skipIf(process.platform === 'win32' || process.getuid === undefined)(
     'should not send from a queue directory another user owns',
     async () => {
       await fs.mkdir(scheduledDir, { recursive: true });
       await writeDue(scheduledDir, queueId(5), 'pending');
-      const lstat = fs.lstat.bind(fs);
-      vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
-        const info = await lstat(target, options as { bigint?: false });
-        if (String(target) !== scheduledDir) return info;
-        return Object.assign(Object.create(Object.getPrototypeOf(info)), info, {
-          uid: (process.getuid?.() ?? 0) + 1,
-        });
-      });
+      ownedBySomeoneElse(scheduledDir);
       const { service, smtp } = createService();
       await expect(service.checkAndSend()).rejects.toThrow(/queue directory/);
       expect(smtp.sendEmail).not.toHaveBeenCalled();
@@ -160,5 +219,77 @@ describe("scheduler queue directory that is not the user's own", () => {
     const { service, smtp } = createService();
     expect((await service.checkAndSend()).sent).toBe(1);
     expect(smtp.sendEmail).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('untrusted queue records', () => {
+  const id = queueId(MAX_PENDING_SCHEDULES);
+  const filename = `${id}.json`;
+  const pending = path.join(scheduledDir, filename);
+  const outside = path.join(mailooState, filename);
+
+  beforeEach(async () => {
+    await fs.mkdir(sentDir, { recursive: true });
+    await writeDue(mailooState, id, 'pending');
+  });
+
+  it.each(queues)(
+    'should omit a linked record in the $name directory from the list',
+    async ({ dir }) => {
+      await fs.symlink(outside, path.join(dir, filename));
+      expect(await createService().service.list({ status: 'all' })).toEqual([]);
+    },
+  );
+
+  it('should refuse to cancel a linked record without removing it', async () => {
+    await fs.symlink(outside, pending);
+    await expect(createService().service.cancel(id)).rejects.toThrow(/queue file/);
+    expect(await fs.readlink(pending)).toBe(outside);
+  });
+
+  it('should not follow a link swapped in between the ownership check and the read', async () => {
+    await writeDue(scheduledDir, id, 'pending');
+    const lstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
+      const info = await lstat(file, options as { bigint?: false });
+      if (file === pending && info.isFile()) {
+        await fs.unlink(pending);
+        await fs.symlink(outside, pending);
+      }
+      return info;
+    });
+    expect(await createService().service.list()).toEqual([]);
+    expect(await fs.readlink(pending)).toBe(outside);
+  });
+
+  it('should not deliver mail from a linked record', async () => {
+    await fs.symlink(outside, pending);
+    const { service, smtp } = createService();
+    expect(await service.checkAndSend()).toMatchObject({ sent: 0, failed: 1 });
+    expect(smtp.sendEmail).not.toHaveBeenCalled();
+    expect(await fs.readlink(pending)).toBe(outside);
+  });
+
+  it.skipIf(process.getuid === undefined)(
+    'should not send a record another user owns',
+    async () => {
+      await writeDue(scheduledDir, id, 'pending');
+      ownedBySomeoneElse(pending);
+      const { service, smtp } = createService();
+      expect(await service.checkAndSend()).toMatchObject({ sent: 0, failed: 1 });
+      expect(smtp.sendEmail).not.toHaveBeenCalled();
+    },
+  );
+
+  it('should not count a linked record against the live queue limit', async () => {
+    await fillQueue(scheduledDir, MAX_PENDING_SCHEDULES - 1, 'pending');
+    await fs.symlink(outside, pending);
+    const added = await createService().service.schedule('personal', {
+      to: ['user@example.com'],
+      subject: 'Hello',
+      body: 'Body',
+      sendAt: daysFromNow(2),
+    });
+    expect(added.status).toBe('pending');
   });
 });

@@ -2116,6 +2116,9 @@ export default class ImapService {
    * Download and save all non-ICS attachments from an email to a local directory.
    * Returns metadata including the saved file paths and file:// URLs.
    *
+   * Callers must prepare a trusted, owner-only parent for destDir. Only the
+   * destination itself belongs to this operation, so a custom parent keeps its mode.
+   *
    * Attachments with no valid reported size, an encoded size over maxSizeBytes, or more
    * downloaded bytes than maxSizeBytes are skipped.
    */
