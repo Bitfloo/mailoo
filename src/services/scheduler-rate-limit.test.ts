@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { SendMailOptions } from 'nodemailer';
+import MailComposer from 'nodemailer/lib/mail-composer';
 
 import RateLimiter from '../safety/rate-limiter.js';
 import queueId from '../test-support/queue-id.js';
@@ -138,12 +139,18 @@ describe('scheduled email content', () => {
       html: true,
     });
     expect(
-      sent.map(({ to, cc, bcc, subject, html, text }) => ({ to, cc, bcc, subject, html, text })),
-    ).toEqual([
+      sent.map((mail) => ({
+        ...new MailComposer(mail).compile().getAddresses(),
+        subject: mail.subject,
+        html: mail.html,
+        text: mail.text,
+      })),
+    ).toMatchObject([
       {
-        to: 'to@example.com',
-        cc: 'cc@example.com',
-        bcc: 'bcc@example.com',
+        from: [{ address: 'user@example.com' }],
+        to: [{ address: 'to@example.com' }],
+        cc: [{ address: 'cc@example.com' }],
+        bcc: [{ address: 'bcc@example.com' }],
         subject: 'Quarterly numbers',
         html: '<p>The figures are attached.</p>',
         text: undefined,

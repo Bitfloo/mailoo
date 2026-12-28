@@ -45,7 +45,7 @@ import {
 } from '../utils/email-body.js';
 import formatSize from '../utils/format-size.js';
 import toIsoDate from '../utils/iso-date.js';
-import compileRfc822 from '../utils/mail-compose.js';
+import compileRfc822, { messageAddresses } from '../utils/mail-compose.js';
 import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import ensurePrivateDir, {
   assertOwnDirectory,
@@ -157,7 +157,8 @@ function parseAddress(addr: { name?: string; address?: string } | undefined): Em
 
 function parseAddresses(addrs: { name?: string; address?: string }[] | undefined): EmailAddress[] {
   if (!addrs) return [];
-  return addrs.map(parseAddress);
+  // ImapFlow gives a group name an empty address. Only its members are recipients.
+  return addrs.filter((a) => a.address).map(parseAddress);
 }
 
 /** IMAP servers repeat From as the ENVELOPE reply-to when the message has no Reply-To header. */
@@ -165,9 +166,7 @@ function replyToOf(
   envelope: Record<string, unknown>,
   from: EmailAddress,
 ): EmailAddress[] | undefined {
-  const replyTo = parseAddresses(
-    (envelope.replyTo as Record<string, string>[] | undefined)?.filter((a) => a.address),
-  );
+  const replyTo = parseAddresses(envelope.replyTo as Record<string, string>[] | undefined);
   const isFrom = replyTo.every((a) => a.address.toLowerCase() === from.address.toLowerCase());
   return isFrom ? undefined : replyTo;
 }
@@ -1918,10 +1917,7 @@ export default class ImapService {
     await createMissingMailbox(client, draftsPath, mailboxes);
 
     const draft = {
-      from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
-      to: options.to.join(', '),
-      cc: options.cc?.join(', '),
-      bcc: options.bcc?.join(', '),
+      ...messageAddresses(account, options),
       subject: options.subject,
       inReplyTo: options.inReplyTo,
       attachments: nodemailerAttachments,

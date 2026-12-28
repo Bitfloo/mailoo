@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import MailComposer from 'nodemailer/lib/mail-composer';
 import type RateLimiter from '../safety/rate-limiter.js';
 import {
   createMockConnectionManager,
@@ -38,19 +39,14 @@ describe('SmtpService', () => {
         body: 'World',
       });
 
-      expect(result).toEqual({
-        messageId: '<test@example.com>',
-        status: 'sent',
-        savedToSent: true,
+      const mail = transport.sendMail.mock.calls[0][0];
+      const envelope = new MailComposer(mail).compile().getEnvelope();
+      expect({ result, envelope, subject: mail.subject, text: mail.text }).toEqual({
+        result: { messageId: '<test@example.com>', status: 'sent', savedToSent: true },
+        envelope: { from: 'test@example.com', to: ['recipient@example.com'] },
+        subject: 'Hello',
+        text: 'World',
       });
-      expect(transport.sendMail).toHaveBeenCalledWith(
-        expect.objectContaining({
-          from: '"Test User" <test@example.com>',
-          to: 'recipient@example.com',
-          subject: 'Hello',
-          text: 'World',
-        }),
-      );
     });
 
     it('passes a caller-supplied messageId through to sendMail', async () => {
@@ -214,12 +210,12 @@ describe('SmtpService', () => {
         bcc: ['bcc@example.com'],
       });
 
-      expect(transport.sendMail).toHaveBeenCalledWith(
-        expect.objectContaining({
-          cc: 'cc1@example.com, cc2@example.com',
-          bcc: 'bcc@example.com',
-        }),
-      );
+      const mail = transport.sendMail.mock.calls[0][0];
+      const { cc, bcc } = new MailComposer(mail).compile().getAddresses();
+      expect({ cc, bcc }).toMatchObject({
+        cc: [{ address: 'cc1@example.com' }, { address: 'cc2@example.com' }],
+        bcc: [{ address: 'bcc@example.com' }],
+      });
     });
 
     it('sends as HTML when html=true', async () => {

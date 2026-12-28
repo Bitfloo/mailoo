@@ -15,7 +15,8 @@ import {
 
 describe('Email Send Operations', () => {
   let services: TestServices;
-  const account = buildTestAccount();
+  // RFC 2047 keeps the quotes escaped even on GreenMail, which loses them in ASCII ENVELOPEs.
+  const account = buildTestAccount({ fullName: 'Jó "JJ" Doe \\' });
   const account2 = buildSecondTestAccount();
 
   beforeAll(async () => {
@@ -64,7 +65,7 @@ describe('Email Send Operations', () => {
       expect(result.messageId).toBeTruthy();
     });
 
-    it('should deliver email to recipient inbox', async () => {
+    it('should deliver the sender name with its quotes and trailing backslash intact', async () => {
       await services.smtpService.sendEmail(TEST_ACCOUNT_NAME, {
         to: ['bob@localhost'],
         subject: 'Delivery verification test',
@@ -77,7 +78,7 @@ describe('Email Send Operations', () => {
         subject: 'Delivery verification test',
       });
 
-      expect(result.items.length).toBeGreaterThanOrEqual(1);
+      expect(result.items[0]?.from).toEqual({ address: account.email, name: account.fullName });
     });
 
     it('should deliver a file attachment read from the working directory', async () => {

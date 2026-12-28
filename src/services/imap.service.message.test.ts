@@ -233,6 +233,21 @@ describe('ImapService', () => {
       expect((await service.getEmail('test', '10')).replyTo).toBeUndefined();
     });
 
+    it('should leave IMAP group names out of the list of recipients', async () => {
+      const message = fetchedMessage(['Subject: Report'], 'Hello');
+      fetchOneByUid(client, {
+        ...message,
+        envelope: {
+          ...message.envelope,
+          to: [{ name: 'undisclosed-recipients', address: '' }],
+          cc: [{ name: 'Team', address: '' }, { address: 'carol@example.com' }],
+        },
+      });
+
+      const { to, cc } = await service.getEmail('test', '10');
+      expect({ to, cc }).toEqual({ to: [], cc: [{ address: 'carol@example.com' }] });
+    });
+
     it('should return the envelope Cc, Bcc, In-Reply-To and Message-ID', async () => {
       const message = fetchedMessage(['Subject: Re: quarterly report'], 'Hello');
       fetchOneByUid(client, {

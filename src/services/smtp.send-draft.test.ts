@@ -1,3 +1,4 @@
+import MailComposer from 'nodemailer/lib/mail-composer';
 import type { IConnectionManager } from '../connections/types.js';
 import type RateLimiter from '../safety/rate-limiter.js';
 import type ImapService from './imap.service.js';
@@ -103,19 +104,20 @@ describe('SmtpService.sendDraft', () => {
   it('should send the draft recipients, subject, threading headers and text body', async () => {
     await service().sendDraft('test', 42);
     const mail = sendMail.mock.calls[0]?.[0];
+    const { from, to, cc } = new MailComposer(mail).compile().getAddresses();
     expect({
-      from: mail.from,
-      to: mail.to,
-      cc: mail.cc,
+      from,
+      to,
+      cc,
       subject: mail.subject,
       inReplyTo: mail.inReplyTo,
       references: mail.references,
       text: mail.text,
       html: mail.html,
-    }).toEqual({
-      from: '"Test User" <test@example.com>',
-      to: 'recipient@example.com, legal@example.com',
-      cc: 'manager@example.com, archive@example.com',
+    }).toMatchObject({
+      from: [{ name: 'Test User', address: 'test@example.com' }],
+      to: [{ address: 'recipient@example.com' }, { address: 'legal@example.com' }],
+      cc: [{ address: 'manager@example.com' }, { address: 'archive@example.com' }],
       subject: 'Re: Contract follow-up',
       inReplyTo: '<orig-7@example.com>',
       references: '<root-1@example.com> <orig-7@example.com>',
@@ -129,9 +131,9 @@ describe('SmtpService.sendDraft', () => {
     const [, raw] = imap.appendSentMessage.mock.calls[0];
     const copy = raw.toString();
     expect({
-      recipient: sendMail.mock.calls[0]?.[0].bcc,
+      recipient: new MailComposer(sendMail.mock.calls[0][0]).compile().getAddresses().bcc,
       visible: /^Bcc:/im.test(copy) || copy.includes('hidden@example.com'),
-    }).toEqual({ recipient: 'hidden@example.com', visible: false });
+    }).toMatchObject({ recipient: [{ address: 'hidden@example.com' }], visible: false });
   });
 
   it('should send an HTML draft as html without a text part', async () => {
@@ -178,11 +180,11 @@ describe('SmtpService.sendDraft', () => {
   it('should send from the draft account, through its transport, and file its Sent copy there', async () => {
     await service().sendDraft('test', 42);
     expect({
-      from: sendMail.mock.calls[0]?.[0].from,
+      from: new MailComposer(sendMail.mock.calls[0][0]).compile().getEnvelope().from,
       otherSends: otherSendMail.mock.calls.length,
       sentCopyAccounts: imap.appendSentMessage.mock.calls.map(([name]) => name),
     }).toEqual({
-      from: '"Test User" <test@example.com>',
+      from: 'test@example.com',
       otherSends: 0,
       sentCopyAccounts: ['test'],
     });
