@@ -12,7 +12,7 @@ import { mcpLog } from '../logging.js';
 import RateLimitError from '../safety/rate-limit-error.js';
 import type RateLimiter from '../safety/rate-limiter.js';
 import type { EmailAddress, OutgoingAttachment, SendResult } from '../types/index.js';
-import compileRfc822 from '../utils/mail-compose.js';
+import compileRfc822, { messageAddresses } from '../utils/mail-compose.js';
 import type ImapService from './imap.service.js';
 import {
   MAX_OUTGOING_ATTACHMENT_BYTES,
@@ -103,10 +103,7 @@ export default class SmtpService {
 
     const attachments = await this.resolveAttachments(resolvedAccount, options.attachments);
     const mail = {
-      from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
-      to: options.to.join(', '),
-      cc: options.cc?.join(', '),
-      bcc: options.bcc?.join(', '),
+      ...messageAddresses(account, options),
       subject: options.subject,
       messageId: options.messageId,
       inReplyTo: options.inReplyTo,
@@ -174,9 +171,7 @@ export default class SmtpService {
       : `Re: ${original.subject}`;
 
     const result = await this.sendAndAppend(resolvedAccount, {
-      from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
-      to: to.join(', '),
-      cc: cc.length > 0 ? cc.join(', ') : undefined,
+      ...messageAddresses(account, { to, cc }),
       subject,
       inReplyTo: original.messageId,
       references: references.join(' '),
@@ -217,9 +212,7 @@ export default class SmtpService {
       : original.from.address;
     const toAddresses = original.to.map((a) => a.address).join(', ');
     const mail = {
-      from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
-      to: options.to.join(', '),
-      cc: options.cc?.join(', '),
+      ...messageAddresses(account, { to: options.to, cc: options.cc }),
       subject: original.subject.startsWith('Fwd:') ? original.subject : `Fwd: ${original.subject}`,
       attachments,
       messageId: options.messageId,
@@ -278,15 +271,12 @@ export default class SmtpService {
       MAX_OUTGOING_ATTACHMENT_BYTES,
     );
 
-    const to = draft.to.map((a) => a.address).join(', ');
-    const cc = draft.cc?.map((a) => a.address).join(', ');
-    const bcc = draft.bcc?.map((a) => a.address).join(', ');
-
     const result = await this.sendAndAppend(resolvedAccount, {
-      from: account.fullName ? `"${account.fullName}" <${account.email}>` : account.email,
-      to,
-      cc,
-      bcc,
+      ...messageAddresses(account, {
+        to: draft.to.map((a) => a.address),
+        cc: draft.cc?.map((a) => a.address),
+        bcc: draft.bcc?.map((a) => a.address),
+      }),
       subject: draft.subject,
       inReplyTo: draft.inReplyTo,
       references: draft.references?.join(' '),

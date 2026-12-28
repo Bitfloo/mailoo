@@ -143,7 +143,7 @@ describe('ImapService', () => {
     it('should write From with the full name, Cc, In-Reply-To and an HTML body into the draft', async () => {
       connections.getAccount.mockReturnValue({
         ...connections.getAccount('test'),
-        fullName: 'Test User',
+        fullName: 'Jo "JJ" Doe \\',
       });
       client.list.mockResolvedValue(gmailMailboxes());
 
@@ -163,7 +163,7 @@ describe('ImapService', () => {
         inReplyTo: header('In-Reply-To'),
         contentType: header('Content-Type'),
       }).toEqual({
-        from: 'Test User <test@example.com>',
+        from: '"Jo \\"JJ\\" Doe \\\\" <test@example.com>',
         cc: 'c@example.com, d@example.com',
         inReplyTo: '<parent@example.com>',
         contentType: 'text/html',

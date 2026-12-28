@@ -281,6 +281,11 @@ otherwise. The sender can set `Reply-To` to a different address.
 result of `reply_email` lists the addresses the reply went to. `replyAll` adds
 the original `To` and `Cc`, each address once, without the account's own.
 
+Each recipient must be a single mailbox. If a reply or draft would send to a
+malformed address or a list in one entry, Mailoo stops before SMTP. The error
+identifies the outgoing field and position without exposing the address.
+The draft stays in place for correction.
+
 A server can refuse some recipients and take the mail for the others. The send
 then counts as sent, and the result and the audit entry name the refused
 addresses. Retry only the refused addresses to avoid mailing the others twice.

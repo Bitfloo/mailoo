@@ -48,13 +48,16 @@ async function serviceFor(email: Email, refuse: string[] = []) {
     await connections.closeAll();
     await smtp.close();
   });
+  const deleted: number[] = [];
   const imap = {
     getEmail: async () => email,
-    fetchDraft: async () => ({ mailbox: 'Drafts', email, files: [] }),
-    deleteDraft: async () => undefined,
+    fetchDraft: async () => ({ mailbox: 'Drafts', uidValidity: '123', email, files: [] }),
+    deleteDraft: async (_account: string, id: number) => {
+      deleted.push(id);
+    },
   } as unknown as ImapService;
   const service = new SmtpService(connections, new RateLimiter(), imap, false);
-  return { service, recipients: smtp.recipients };
+  return { service, recipients: smtp.recipients, deleted };
 }
 
 async function repliedTo(email: Email, replyAll: boolean): Promise<string[]> {
@@ -116,9 +119,62 @@ describe('reply recipients', () => {
     const email = { ...original, cc: [{ address: 'boss@example.com' }] };
     expect(await repliedTo(email, false)).toEqual(['noreply@shop.example']);
   });
+
+  it('should stop before SMTP when one Reply-To mailbox expands into two recipients', async () => {
+    const { service, recipients } = await serviceFor({
+      ...original,
+      replyTo: [{ address: 'support@shop.example, extra@shop.example' }],
+    });
+    const error = await service.replyToEmail('test', { emailId: '9', body: 'Thanks' }).then(
+      () => null,
+      (err: Error) => err.message,
+    );
+    expect({ error, recipients }).toEqual({
+      error: 'Invalid To recipient at position 1.',
+      recipients: [],
+    });
+  });
+
+  it('should keep a quoted comma in a single reply address', async () => {
+    const email = { ...original, replyTo: [{ address: '"help,desk"@shop.example' }] };
+    expect(await repliedTo(email, false)).toEqual(['"help,desk"@shop.example']);
+  });
 });
 
 describe('draft recipients', () => {
+  it.each([
+    ['To', 'to', 'customer@example.com (Sales'],
+    ['Cc', 'cc', 'unknown'],
+    ['Bcc', 'bcc', 'hidden@example.com Sales'],
+  ])(
+    'should keep the draft and send nothing for an invalid %s entry',
+    async (field, key, address) => {
+      const { service, recipients, deleted } = await serviceFor({
+        ...original,
+        [key]: [{ address: 'valid@example.com' }, { address }],
+      });
+      const error = await service.sendDraft('test', 9).then(
+        () => null,
+        (err: Error) => err.message,
+      );
+      expect({ error, recipients, deleted }).toEqual({
+        error: `Invalid ${field} recipient at position 2.`,
+        recipients: [],
+        deleted: [],
+      });
+    },
+  );
+
+  it('should deliver a Bcc-only draft to its hidden recipient', async () => {
+    const { service, recipients, deleted } = await serviceFor({
+      ...original,
+      to: [],
+      bcc: [{ address: 'hidden@example.com' }],
+    });
+    await service.sendDraft('test', 9);
+    expect({ recipients, deleted }).toEqual({ recipients: ['hidden@example.com'], deleted: [9] });
+  });
+
   it('should send a draft to its Bcc recipients', async () => {
     const { service, recipients } = await serviceFor({
       ...original,
