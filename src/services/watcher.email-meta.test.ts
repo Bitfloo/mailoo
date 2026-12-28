@@ -1,6 +1,6 @@
 import { nestedInMultipart } from '../test-support/imap-bodystructure.js';
-import type { WatcherFetchMessage } from './watcher.service.js';
-import { buildEmailMeta } from './watcher.service.js';
+import { buildEmailMeta } from './watcher-fetch.js';
+import type {WatcherFetchMessage} from './watcher-fetch.js';
 
 // The shape imapflow's fetch yields for `{ envelope, flags, bodyStructure }`.
 const fetched: WatcherFetchMessage = {

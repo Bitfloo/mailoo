@@ -82,33 +82,28 @@ describe('ImapService', () => {
       ).rejects.toThrow('Email 11 not found');
     });
 
-    it.each(['flag', 'move', 'classify', 'label'])(
-      'should reject a stale mailbox generation before %s',
-      async (step) => {
-        Object.assign(client, { mailbox: { uidValidity: 12n } });
-        fetchOneByUid(client, message);
-        const actions = new Map([
-          ['label', async () => service.addLabel('test', '10', 'INBOX', 'Work', '11')],
-          ['flag', async () => service.setFlags('test', '10', 'INBOX', 'flag', '11')],
-          ['move', async () => service.moveEmail('test', '10', 'INBOX', 'Archive', '11')],
-          [
-            'classify',
-            async () => {
-              await service.getArrivalData('test', '10', 'INBOX', {
-                includeBody: true,
-                expectedUidValidity: '11',
-              });
-            },
-          ],
-        ]);
-        await expect(actions.get(step)?.()).rejects.toThrow(/UIDVALIDITY/);
-        expect([
-          client.messageFlagsAdd.mock.calls,
-          client.messageMove.mock.calls,
-          client.fetchOne.mock.calls,
-        ]).toEqual([[], [], []]);
-      },
-    );
+    it.each<[string, () => Promise<unknown>]>([
+      ['label', async () => service.addLabel('test', '10', 'INBOX', 'Work', '11')],
+      ['flag', async () => service.setFlags('test', '10', 'INBOX', 'flag', '11')],
+      ['move', async () => service.moveEmail('test', '10', 'INBOX', 'Archive', '11')],
+      [
+        'classify',
+        async () =>
+          service.getArrivalData('test', '10', 'INBOX', {
+            includeBody: true,
+            expectedUidValidity: '11',
+          }),
+      ],
+    ])('should reject a stale mailbox generation before %s', async (_step, act) => {
+      Object.assign(client, { mailbox: { uidValidity: 12n } });
+      fetchOneByUid(client, message);
+      await expect(act()).rejects.toThrow(/UIDVALIDITY/);
+      expect([
+        client.messageFlagsAdd.mock.calls,
+        client.messageMove.mock.calls,
+        client.fetchOne.mock.calls,
+      ]).toEqual([[], [], []]);
+    });
 
     it('should list candidate folders without fetching message counts', async () => {
       client.list.mockResolvedValue([{ path: 'INBOX' }, { path: 'Archive' }]);

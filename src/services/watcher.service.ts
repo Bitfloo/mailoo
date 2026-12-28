@@ -23,8 +23,6 @@ import eventBus from './event-bus.js';
 import OAuthService from './oauth.service.js';
 import { batchEnds, FETCH_BATCH, fetchBatch } from './watcher-fetch.js';
 
-export { buildEmailMeta, type WatcherFetchMessage } from './watcher-fetch.js';
-
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
