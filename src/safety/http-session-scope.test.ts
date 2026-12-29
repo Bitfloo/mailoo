@@ -20,12 +20,16 @@ import {
   testConfig,
 } from '../test-support/http-session-harness.js';
 
+function freezeDate() {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2028-01-15T00:00:00.000Z') });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
 describe('HTTP session account state', () => {
   it('should keep scheduled mail in SCHEDULED_DIR after the session that wrote it is disposed', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2028-01-15T00:00:00.000Z') });
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
+    freezeDate();
     const imap = mockImap();
     const session = await startHost(testConfig({}), imap);
     const sid = await openSession(session, 1, false);
@@ -54,6 +58,7 @@ describe('HTTP session account state', () => {
   });
 
   it('should refuse the (N+1)th send across two sessions when the account rate limit is N', async () => {
+    freezeDate();
     const rateLimit = 2;
     const config = testConfig({ rateLimit, accounts: [account()], readOnly: false });
     const connections = new ConnectionManager(config.accounts);
