@@ -19,6 +19,13 @@ export const accountParam = z
   .optional()
   .describe(`Account name or email from list_accounts (${ACCOUNT_OPTIONAL})`);
 
+export const bodyFormatParam = z
+  .enum(['full', 'text', 'stripped'])
+  .default('text')
+  .describe(
+    'Body format: text=plain text (strips HTML, default), full=HTML-safe body (the plain part with & < > escaped, else the HTML part without scripts, styles, event handlers or remote loads), stripped=plain text without quoted replies or signatures',
+  );
+
 /** Single email ID value accepting either string or integer UID. */
 export const emailIdValueSchema = z.union([z.string(), z.number().int()]);
 

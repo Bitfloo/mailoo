@@ -7,12 +7,11 @@ import { z } from 'zod';
 
 import { delimitUntrusted } from '../safety/untrusted-content.js';
 import type ImapService from '../services/imap.service.js';
-import type { Email, EmailMeta } from '../types/index.js';
-import { applyBodyFormatWithDefaultCap } from '../utils/email-body.js';
-import formatSize from '../utils/format-size.js';
+import { formatEmailMeta, renderBatchEmail, renderEmail } from './email-render.js';
 import {
   accountParam,
   attachmentFilterFields,
+  bodyFormatParam,
   emailIdInputFields,
   idArraySchema,
   normalizeStringIds,
@@ -20,39 +19,6 @@ import {
   resolveEmailId,
   resolveHasAttachment,
 } from './schema-helpers.js';
-
-// ---------------------------------------------------------------------------
-// Formatting helpers
-// ---------------------------------------------------------------------------
-
-function formatEmailMeta(email: EmailMeta): string {
-  const flags = [
-    email.seen ? '' : '🔵',
-    email.flagged ? '⭐' : '',
-    email.answered ? '↩️' : '',
-    email.hasAttachments ? '📎' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  const from = email.from.name ? `${email.from.name} <${email.from.address}>` : email.from.address;
-  const labelStr = email.labels.length > 0 ? `\n  🏷️ ${email.labels.join(', ')}` : '';
-
-  // Callers fence the joined page once. A fence on every row repeats the markers.
-  const preview = email.preview ? `\n  ${email.preview}` : '';
-  return `[${email.id}] ${flags} ${email.subject}\n  From: ${from} | ${email.date}${labelStr}${preview}`;
-}
-
-/** Renders the current read/flag/label state as a concise status line. */
-function formatEmailStatus(email: Pick<Email, 'seen' | 'flagged' | 'answered' | 'labels'>): string {
-  const parts: string[] = [email.seen ? '✓ Read' : '🔵 Unread'];
-  if (email.flagged) parts.push('⭐ Flagged');
-  if (email.answered) parts.push('↩️ Replied');
-  const labelStr = email.labels.length > 0 ? ` · 🏷️ ${email.labels.join(', ')}` : '';
-  return `${parts.join(' · ')}${labelStr}`;
-}
-
-// ---------------------------------------------------------------------------
 
 export default function registerEmailsTools(
   server: McpServer,
@@ -163,12 +129,7 @@ export default function registerEmailsTools(
         account: accountParam,
         ...emailIdInputFields('Email ID from list_emails or search_emails'),
         mailbox: z.string().default('INBOX').describe('Mailbox path (default: INBOX)'),
-        format: z
-          .enum(['full', 'text', 'stripped'])
-          .default('text')
-          .describe(
-            'Body format: text=plain text (strips HTML, default), full=HTML-safe body (the plain part with & < > escaped, else the HTML part without scripts, styles, event handlers or remote loads), stripped=plain text without quoted replies or signatures',
-          ),
+        format: bodyFormatParam,
         maxLength: z
           .number()
           .int()
@@ -199,45 +160,13 @@ export default function registerEmailsTools(
         const { mailbox, format, maxLength, markRead } = params;
         const email = await imapService.getEmail(account, emailId, mailbox);
 
-        const parts: string[] = [
-          `📧 ${email.subject}`,
-          `Status: ${formatEmailStatus(email)}`,
-          `From:   ${email.from.name ? `${email.from.name} <${email.from.address}>` : email.from.address}`,
-          `To:     ${email.to.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', ')}`,
-        ];
-
-        if (email.cc?.length) {
-          parts.push(`CC:     ${email.cc.map((a) => a.address).join(', ')}`);
-        }
-        // reply_email answers this address, not From, and the sender chose it.
-        if (email.replyTo) {
-          parts.push(`Reply-To: ${email.replyTo.map((a) => a.address).join(', ')}`);
-        }
-
-        parts.push(`Date:   ${email.date}`);
-        parts.push(`ID:     ${email.messageId}`);
-
-        if (email.inReplyTo) {
-          parts.push(`Reply:  ${email.inReplyTo}`);
-        }
-
-        if (email.attachments.length > 0) {
-          parts.push(
-            `📎 Attachments: ${email.attachments.map((a) => `${a.filename} (${a.mimeType}, ${a.sizeIsEstimate ? '~' : ''}${formatSize(a.size)})`).join(', ')}`,
-          );
-        }
-
-        parts.push('', '--- Body ---', '');
-        parts.push(
-          applyBodyFormatWithDefaultCap(email.bodyText, email.bodyHtml, format, maxLength),
-        );
-
+        const text = renderEmail(email, format, maxLength);
         if (markRead && !readOnly) {
           await imapService.setFlags(account, emailId, mailbox, 'read');
         }
 
         return {
-          content: [{ type: 'text' as const, text: delimitUntrusted(parts.join('\n')) }],
+          content: [{ type: 'text' as const, text }],
         };
       } catch (err) {
         return {
@@ -272,12 +201,7 @@ export default function registerEmailsTools(
           'Email IDs to fetch (max 20). Obtain IDs from list_emails or search_emails.',
         ),
         mailbox: z.string().default('INBOX').describe('Mailbox path (default: INBOX)'),
-        format: z
-          .enum(['full', 'text', 'stripped'])
-          .default('text')
-          .describe(
-            'Body format (default: text — strips HTML for efficient AI reading). Use stripped to also remove quoted replies.',
-          ),
+        format: bodyFormatParam,
         maxLength: z
           .number()
           .int()
@@ -317,37 +241,7 @@ export default function registerEmailsTools(
       settled.forEach((outcome, i) => {
         const emailId = normalizedIds[i];
         if (outcome.status === 'fulfilled') {
-          const email = outcome.value;
-          const from = email.from.name
-            ? `${email.from.name} <${email.from.address}>`
-            : email.from.address;
-          const body = applyBodyFormatWithDefaultCap(
-            email.bodyText,
-            email.bodyHtml,
-            format,
-            maxLength,
-          );
-          const attachLine =
-            email.attachments.length > 0
-              ? `📎 ${email.attachments.map((a) => a.filename).join(', ')}`
-              : '';
-
-          results.push(
-            delimitUntrusted(
-              [
-                `━━━ [${emailId}] ${email.subject}`,
-                `Status: ${formatEmailStatus(email)}`,
-                `From:   ${from}`,
-                email.replyTo ? `Reply-To: ${email.replyTo.map((a) => a.address).join(', ')}` : '',
-                `Date:   ${email.date}`,
-                attachLine,
-                '',
-                body,
-              ]
-                .filter((l) => l !== '')
-                .join('\n'),
-            ),
-          );
+          results.push(renderBatchEmail(outcome.value, emailId, format, maxLength));
         } else {
           const err = outcome.reason as unknown;
           errors.push(`[${emailId}] Error: ${err instanceof Error ? err.message : String(err)}`);
