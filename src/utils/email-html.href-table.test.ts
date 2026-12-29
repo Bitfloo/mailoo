@@ -16,8 +16,7 @@ const dec = (char: string) => String(char.codePointAt(0) ?? 0);
 const NAMED: Record<string, string> = { ':': '&colon;', '\t': '&Tab;', '\n': '&NewLine;' };
 
 /** One-pass spellings: a browser decodes each back to the character it spells. */
-const ONE_PASS: [string, Spell][] = [
-  ['as written', (char) => char],
+const REFERENCES: [string, Spell][] = [
   ['decimal references', (char) => `&#${dec(char)};`],
   ['decimal references without a semicolon', (char) => `&#${dec(char)}`],
   ['decimal references with leading zeros', (char) => `&#${'0'.repeat(20)}${dec(char)};`],
@@ -27,6 +26,8 @@ const ONE_PASS: [string, Spell][] = [
   ['hex references with leading zeros', (char) => `&#x${'0'.repeat(20)}${hex(char)};`],
   ['named references where HTML has one, else the character', (char) => NAMED[char] ?? char],
 ];
+
+const ONE_PASS: [string, Spell][] = [['as written', (char) => char], ...REFERENCES];
 
 // The rest of each URL starts with a character that cannot extend a reference without a
 // semicolon, and each URL is also tried with nothing after its scheme.
@@ -54,8 +55,8 @@ function spellEach(text: string, spell: Spell): string {
   return text.replace(/./gs, (char) => spell(char));
 }
 
-function spellings([scheme, rest]: [string, string]): [string, string][] {
-  return ONE_PASS.flatMap(([how, spell]) => {
+function spellings([scheme, rest]: [string, string], forms: [string, Spell][]): [string, string][] {
+  return forms.flatMap(([how, spell]) => {
     const spelled = spellEach(scheme, spell);
     const padded = LEADING.map(spell).join('');
     const split = spellEach(scheme.slice(0, 2), spell) + INSIDE.map(spell).join('');
@@ -67,13 +68,6 @@ function spellings([scheme, rest]: [string, string]): [string, string][] {
       [`${scheme} in ${how} with a tab, newline and return inside`, split + tail + rest],
     ];
   });
-}
-
-/** Each layer escapes every ampersand once more, as `&amp;` or `&#38;`; a browser reads one. */
-function layered(value: string, layers: number, ampersand: string): string {
-  let current = value;
-  for (let layer = 0; layer < layers; layer += 1) current = current.replaceAll('&', ampersand);
-  return current;
 }
 
 /** Characters and references a browser neither skips nor reads as the scheme character. */
@@ -107,20 +101,20 @@ const named = (reference: string) => JSON.stringify(reference).slice(1, -1);
 const hrefOf = (value: string) => `<a href="${value}">x</a>`;
 
 describe('href scheme reading, generated from the character-reference rules', () => {
-  const safe = SAFE_URLS.flatMap(spellings);
-  const unsafe = UNSAFE_URLS.flatMap(spellings);
-  const nested = [...SAFE_URLS, ...UNSAFE_URLS].flatMap((url) =>
-    spellings(url)
-      .filter(([form]) => !form.includes('as written'))
-      .flatMap(([form, value]) =>
-        ['&amp;', '&#38;'].flatMap((ampersand) =>
-          Array.from({ length: MAX_DECODE_PASSES + 1 }, (_, i): [string, string] => [
-            `${form} behind ${i + 1} more ${ampersand} layer(s)`,
-            layered(value, i + 1, ampersand),
-          ]),
-        ),
-      ),
-  );
+  const safe = SAFE_URLS.flatMap((url) => spellings(url, ONE_PASS));
+  const unsafe = UNSAFE_URLS.flatMap((url) => spellings(url, ONE_PASS));
+  const encoded = [...SAFE_URLS, ...UNSAFE_URLS].flatMap((url) => spellings(url, REFERENCES));
+  const nested: [string, string][] = [];
+  // A browser decodes one layer. Keep each further escape through one beyond the reader's limit.
+  for (const [form, value] of encoded) {
+    for (const ampersand of ['&amp;', '&#38;']) {
+      let escaped = value;
+      for (let layer = 1; layer <= MAX_DECODE_PASSES + 1; layer += 1) {
+        escaped = escaped.replaceAll('&', ampersand);
+        nested.push([`${form} behind ${layer} more ${ampersand} layer(s)`, escaped]);
+      }
+    }
+  }
   const broken = SAFE_URLS.flatMap(([scheme, rest]) =>
     NOT_A_SCHEME_CHARACTER.flatMap((reference): [string, string][] => [
       [`${scheme} after ${named(reference)}`, `${reference}${scheme}${rest}`],
@@ -143,7 +137,6 @@ describe('href scheme reading, generated from the character-reference rules', ()
   const controlName = (ch: string) =>
     CONTROL_NAME[ch] ?? `U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
   // Generated from LEADING so a new leading control cannot drift out of this table.
-  // The space-then-tab prefix is kept from the first follow-up rows; it is two characters, not one.
   const NUL_BEHIND_LEADING: [string, string][] = [
     ['a space, a tab, then a raw null', ' \t\0'],
     ...LEADING.flatMap((ch) =>

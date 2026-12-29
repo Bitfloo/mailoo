@@ -1,4 +1,5 @@
 import { applyBodyFormat } from './email-body.js';
+import { FETCH_ATTRIBUTE_NAMES } from './email-html.js';
 
 describe('applyBodyFormat', () => {
   it('for full format, removes a spaced event handler', () => {
@@ -187,23 +188,6 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     expect(applyBodyFormat(undefined, html, 'full')).toBe(expected);
   });
 
-  // Every fetching name crossed with every way its value can be written: none of them may survive.
-  const FETCH_NAMES = [
-    'src',
-    'srcset',
-    'lowsrc',
-    'dynsrc',
-    'background',
-    'poster',
-    'ping',
-    'action',
-    'formaction',
-    'xlink:href',
-    'data',
-    'codebase',
-    'imagesrcset',
-    'manifest',
-  ];
   const VALUE_FORMS: [string, string][] = [
     ['an https URL', '="https://evil.example/a"'],
     ['an http URL', '="http://evil.example/a"'],
@@ -244,7 +228,7 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
     ],
   ];
   it.each(
-    FETCH_NAMES.flatMap((name) =>
+    FETCH_ATTRIBUTE_NAMES.flatMap((name) =>
       NAME_FORMS.flatMap(([nameForm, spell]) =>
         VALUE_FORMS.map(([valueForm, value]) => [
           name,
@@ -262,7 +246,7 @@ describe('applyBodyFormat full format, attributes that fetch a remote resource',
 
   // Decoding stops after MAX_DECODE_PASSES (3) passes, so a fifth layer is left as text. No HTML
   // parser decodes references in an attribute name, so the name it leaves is not a fetching one.
-  it.each(FETCH_NAMES)('leaves %s behind five layers of encoding as written', (name) => {
+  it.each(FETCH_ATTRIBUTE_NAMES)('leaves %s behind five layers of encoding as written', (name) => {
     const html = `<span class="k" &amp;amp;amp;amp;#${name.codePointAt(0)};${name.slice(1)}="https://evil.example/a" title="t">x</span>`;
     expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
   });
