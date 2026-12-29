@@ -14,13 +14,10 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PRIVATE_FILE_MODE } from './atomic-write.js';
+import hasGroupOrOtherBits from './file-mode.js';
+import { errnoCode } from './fs-errors.js';
 
 export const PRIVATE_DIR_MODE = 0o700;
-
-function errnoCode(err: unknown): string | undefined {
-  const code = (err as { code?: unknown } | null)?.code;
-  return typeof code === 'string' ? code : undefined;
-}
 
 // Where there is no O_NOFOLLOW, modes are not enforced either.
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
@@ -48,8 +45,7 @@ export async function tightenPrivateDir(dir: string): Promise<void> {
   }
   try {
     const info = await handle.stat();
-    // eslint-disable-next-line no-bitwise
-    if ((info.mode & 0o077) !== 0) await handle.chmod(PRIVATE_DIR_MODE);
+    if (hasGroupOrOtherBits(info.mode)) await handle.chmod(PRIVATE_DIR_MODE);
   } finally {
     await handle.close();
   }
@@ -91,8 +87,9 @@ export async function ensureAttachmentDirectory(dir: string): Promise<void> {
 }
 
 export async function restrictFileMode(handle: fs.FileHandle, mode: number): Promise<void> {
-  // eslint-disable-next-line no-bitwise
-  if (process.platform !== 'win32' && (mode & 0o077) !== 0) await handle.chmod(PRIVATE_FILE_MODE);
+  if (process.platform !== 'win32' && hasGroupOrOtherBits(mode)) {
+    await handle.chmod(PRIVATE_FILE_MODE);
+  }
 }
 
 /**

@@ -1,13 +1,11 @@
 /**
- * The state directory holds the writer lease, queued mail and calendar state.
- * Whatever runs against it leaves an existing one owner-only first: the server
- * on stdio or HTTP, read-only included, and the scheduler check that cron runs
- * as a separate process. A missing one is not created here: a read-only start
- * writes nothing, and what creates it later makes it owner-only. A directory
- * that cannot be changed does not stop the caller; one line says so.
+ * The writer lease, queued mail and calendar state share this directory. Restrict
+ * it on server startup (including read-only) and on separate scheduler checks.
+ * Leave a missing directory to its first writer, including the opt-in install counter.
+ * If permissions cannot be tightened, report the error without stopping the caller.
  */
 
-import { errnoCode } from '../utils/file-claim.js';
+import { errnoCode } from '../utils/fs-errors.js';
 import { tightenPrivateDir } from '../utils/private-dir.js';
 import { xdg } from './xdg.js';
 

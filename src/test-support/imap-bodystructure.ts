@@ -1,5 +1,13 @@
 /** BODYSTRUCTURE trees for the ImapService attachment and calendar suites. */
 
+/**
+ * Measured, not derived: for every n in 1..20000, decodedBase64Size(S) - n is in -1..2
+ * when S is the 76-column CRLF-wrapped length without a trailing CRLF (what nodemailer
+ * writes) and in 0..3 with one. 3 is the widest observed error and no wider: n = 1 with
+ * a trailing CRLF gives S = 6, which rounds to 4 (error 3) but would ceil to 5.
+ */
+export const BASE64_SIZE_TOLERANCE_BYTES = 3;
+
 /** An attachment node as imapflow parses it from GreenMail BODYSTRUCTURE. */
 export function attachmentNode(part: string, name: string, overrides: object = {}) {
   return {
@@ -66,8 +74,8 @@ export function nestedInMultipart(depth: number, leaf: object): object {
 }
 
 /**
- * `depth` multipart/mixed containers around `leaf`, as imapflow nests them, with `leaf` inside a
- * message/rfc822 part numbered `part`: the wrapper sits `depth` levels down, its body one more.
+ * The message/rfc822 wrapper sits `depth` levels down inside multipart/mixed containers.
+ * Its `body` sits one level deeper and can itself be multipart.
  */
 export function embeddedAtDepth(depth: number, part: string, body: object): object {
   return nestedInMultipart(depth, {
@@ -79,7 +87,7 @@ export function embeddedAtDepth(depth: number, part: string, body: object): obje
 
 /**
  * `levels` message/rfc822 parts one inside the other, each holding a multipart/mixed whose
- * second child is the next message, and `leaf` inside the innermost; built without recursion.
+ * only child is the next message, and `leaf` inside the innermost; built without recursion.
  */
 export function forwardedChain(levels: number, leaf: object): object {
   let node: object = leaf;

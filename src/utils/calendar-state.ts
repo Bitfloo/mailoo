@@ -14,7 +14,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CALENDAR_STATE_FILE } from '../config/xdg.js';
 import writeFileAtomic from './atomic-write.js';
-import { acquireClaim, errnoCode, releaseClaim, startClaimRenewal } from './file-claim.js';
+import { acquireClaim, releaseClaim, startClaimRenewal } from './file-claim.js';
+import { errnoCode } from './fs-errors.js';
 import { mailboxIdentity } from './mailbox-identity.js';
 import ensurePrivateDir from './private-dir.js';
 

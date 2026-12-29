@@ -1,8 +1,6 @@
 /**
- * How many multipart containers deep a bodyStructure walk goes. Real mail nests a few levels
- * (mixed, related, alternative). A server-sent structure can nest without end, and a walk with no
- * limit would overflow the stack, so parts below this depth are ignored: the body is then read
- * from the message source, and an attachment or calendar part down there is not listed.
+ * Bound recursive walks of multipart and embedded messages to protect the stack.
+ * Deeper body, calendar and attachment parts are ignored.
  */
 const MAX_MIME_DEPTH = 32;
 

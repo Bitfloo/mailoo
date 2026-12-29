@@ -176,7 +176,8 @@ startCommand:
       args: ["-y", "@bitfloo/mailoo@latest"],
       env: Object.fromEntries(
         Object.entries(config).filter(
-          ([key, value]) => /^MCP_EMAIL_/.test(key) && value !== undefined && value !== ""
+          ([key, value]) => key.startsWith("MCP_EMAIL_") && value !== undefined &&
+            (value !== "" || key === "MCP_EMAIL_HOOK_ACCOUNTS")
         )
       )
     })

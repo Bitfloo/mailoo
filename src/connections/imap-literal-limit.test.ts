@@ -37,24 +37,30 @@ async function startScriptedServer(answer: FetchAnswer) {
       pending += data.toString('latin1');
       let end = pending.indexOf('\r\n');
       while (end >= 0) {
-        const [tag, command] = pending.slice(0, end).split(' ');
+        const [tag, command = ''] = pending.slice(0, end).split(' ');
         pending = pending.slice(end + 2);
         end = pending.indexOf('\r\n');
-        const verb = (command ?? '').toUpperCase();
-        if (verb === 'CAPABILITY') {
-          socket.write(`* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\n${tag} OK done\r\n`);
-        } else if (verb === 'LOGIN') {
-          socket.write(`${tag} OK logged in\r\n`);
-        } else if (verb === 'SELECT' || verb === 'EXAMINE') {
-          socket.write(
-            `* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] selected\r\n`,
-          );
-        } else if (verb === 'UID') {
-          answer(socket, tag ?? '');
-        } else if (verb === 'LOGOUT') {
-          socket.end(`* BYE bye\r\n${tag} OK bye\r\n`);
-        } else {
-          socket.write(`${tag} OK done\r\n`);
+        switch (command.toUpperCase()) {
+          case 'CAPABILITY':
+            socket.write(`* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\n${tag} OK done\r\n`);
+            break;
+          case 'LOGIN':
+            socket.write(`${tag} OK logged in\r\n`);
+            break;
+          case 'SELECT':
+          case 'EXAMINE':
+            socket.write(
+              `* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] selected\r\n`,
+            );
+            break;
+          case 'UID':
+            answer(socket, tag);
+            break;
+          case 'LOGOUT':
+            socket.end(`* BYE bye\r\n${tag} OK bye\r\n`);
+            break;
+          default:
+            socket.write(`${tag} OK done\r\n`);
         }
       }
     });
@@ -80,10 +86,10 @@ async function startScriptedServer(answer: FetchAnswer) {
  * Withhold the BODY[TEXT] octets for oversized literals so only the announcement can trigger
  * the refusal.
  */
-function literalAnswer(literalBytes: number, sendOctets: boolean): FetchAnswer {
+function literalAnswer(literalBytes: number, mode: 'announce' | 'complete'): FetchAnswer {
   return (socket, tag) => {
     socket.write(`* 1 FETCH (UID 1 BODY[TEXT] {${literalBytes}}\r\n`);
-    if (sendOctets) {
+    if (mode === 'complete') {
       socket.write(Buffer.alloc(literalBytes, 0x61));
       socket.write(`)\r\n${tag} OK fetched\r\n`);
     }
@@ -164,16 +170,13 @@ async function fetchWith(answer: FetchAnswer, extra: Record<string, unknown> = {
   }
 }
 
-const fetchLiteral = async (literalBytes: number, sendOctets: boolean) =>
-  fetchWith(literalAnswer(literalBytes, sendOctets));
-
 const MIB = 1024 * 1024;
 
 describe('IMAP literal ceiling', () => {
   // A server that ignores a partial FETCH sends the whole part as one literal, and imapflow's own
   // default ceiling is 1 GiB: without a lower one, a single text part could fill the heap.
   it('should refuse a literal one byte over the ceiling before its octets arrive', async () => {
-    expect(await fetchLiteral(IMAP_MAX_LITERAL_BYTES + 1, false)).toEqual({
+    expect(await fetchWith(literalAnswer(IMAP_MAX_LITERAL_BYTES + 1, 'announce'))).toEqual({
       connectionError: 'LiteralTooLarge',
     });
   });
@@ -192,7 +195,7 @@ describe('IMAP literal ceiling', () => {
 
   // The largest part download_attachment accepts with savePath arrives whole from such a server.
   it('should accept a literal the size of the largest saved attachment', async () => {
-    expect(await fetchLiteral(SAVE_PATH_MAX_BYTES, true)).toEqual({
+    expect(await fetchWith(literalAnswer(SAVE_PATH_MAX_BYTES, 'complete'))).toEqual({
       length: SAVE_PATH_MAX_BYTES,
     });
   });
@@ -242,7 +245,9 @@ describe('IMAP response ceilings', () => {
   };
 
   it('should keep the literal ceiling when a caller passes an unlimited one', async () => {
-    expect(await fetchWith(literalAnswer(IMAP_MAX_LITERAL_BYTES + 1, false), unlimited)).toEqual({
+    expect(
+      await fetchWith(literalAnswer(IMAP_MAX_LITERAL_BYTES + 1, 'announce'), unlimited),
+    ).toEqual({
       connectionError: 'LiteralTooLarge',
     });
   });
@@ -262,7 +267,7 @@ describe('IMAP response ceilings', () => {
   // The response cap sits above the literal cap, as imapflow asks: a literal exactly at the
   // ceiling still fits in its response with the framing around it.
   it('should accept a literal of exactly 64 MiB', async () => {
-    expect(await fetchLiteral(IMAP_MAX_LITERAL_BYTES, true)).toEqual({
+    expect(await fetchWith(literalAnswer(IMAP_MAX_LITERAL_BYTES, 'complete'))).toEqual({
       length: IMAP_MAX_LITERAL_BYTES,
     });
   });

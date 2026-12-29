@@ -10,14 +10,12 @@ import { MAILBOX_LOCK_TIMEOUT_MS } from './mailbox-lock.js';
 
 describe('ImapService', () => {
   let client: ReturnType<typeof createMockImapClient>;
-  let connections: ReturnType<typeof createMockConnectionManager>;
   let service: ImapService;
 
   beforeEach(() => {
     client = createMockImapClient();
     client.fetchAll.mockImplementation(fetchUidRows(1, 3, 5, 42, 99));
-    connections = createMockConnectionManager(client);
-    service = new ImapService(connections);
+    service = new ImapService(createMockConnectionManager(client));
   });
 
   it.each<[string, () => Promise<unknown>]>([
@@ -166,10 +164,6 @@ describe('ImapService', () => {
     );
   });
 
-  // -----------------------------------------------------------------------
-  // deleteEmail
-  // -----------------------------------------------------------------------
-
   describe('deleteEmail', () => {
     it('permanently deletes when permanent=true', async () => {
       await service.deleteEmail('test', '99', 'INBOX', true);
@@ -289,32 +283,20 @@ describe('ImapService', () => {
       expect(client.messageMove).not.toHaveBeenCalled();
     });
 
-    it('should report every id failed when the server refuses the move to Trash', async () => {
-      client.list.mockResolvedValue(gmailMailboxes());
-      client.messageMove.mockResolvedValue(false);
+    it.each([
+      ['move to Trash', undefined, 'messageMove', 'IMAP server rejected the move to Trash.'],
+      ['expunge', true, 'messageDelete', 'IMAP server rejected the delete operation.'],
+    ] as const)(
+      'should report every id failed when the server refuses the %s',
+      async (_, permanent, command, error) => {
+        client.list.mockResolvedValue(gmailMailboxes());
+        client[command].mockResolvedValue(false);
 
-      const result = await service.bulkDelete('test', [3, 5], 'INBOX');
+        const result = await service.bulkDelete('test', [3, 5], 'INBOX', permanent);
 
-      expect(result).toEqual({
-        total: 2,
-        succeeded: 0,
-        failed: 2,
-        errors: ['IMAP server rejected the move to Trash.'],
-      });
-    });
-
-    it('should report every id failed when the server refuses the expunge', async () => {
-      client.messageDelete.mockResolvedValue(false);
-
-      const result = await service.bulkDelete('test', [3, 5], 'INBOX', true);
-
-      expect(result).toEqual({
-        total: 2,
-        succeeded: 0,
-        failed: 2,
-        errors: ['IMAP server rejected the delete operation.'],
-      });
-    });
+        expect(result).toEqual({ total: 2, succeeded: 0, failed: 2, errors: [error] });
+      },
+    );
 
     it.each([
       ['an expunge', true, 'messageDelete'],

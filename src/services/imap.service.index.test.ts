@@ -1,18 +1,21 @@
 import type { FetchMessageObject, FetchQueryObject } from 'imapflow';
 
+import { singlePartAttachment } from '../test-support/imap-bodystructure.js';
 import {
   createMockConnectionManager,
   createMockImapClient,
   requireUidRange,
 } from '../test-support/imap-client-fake.js';
 import ImapService from './imap.service.js';
+import { INDEX_LIMIT } from './imap-index.js';
 
 it('should reuse dates and attachment data when three of 100,000 unread messages change', async () => {
   const client = createMockImapClient();
   Object.assign(client, { mailbox: { uidValidity: 8n, path: 'INBOX' } });
   const service = new ImapService(createMockConnectionManager(client));
   // The measured regression occurs at 100,000 matches. Gaps distinguish UIDs from sequence numbers.
-  const ids = Array.from({ length: 100_000 }, (_, i) => (i + 1) * 2);
+  expect(INDEX_LIMIT).toBe(100_000);
+  const ids = Array.from({ length: INDEX_LIMIT }, (_, i) => (i + 1) * 2);
   client.search.mockResolvedValue(ids);
   client.fetch.mockImplementation(async function* fetchRows(
     range: string,
@@ -23,17 +26,17 @@ it('should reuse dates and attachment data when three of 100,000 unread messages
     yield* range
       .split(',')
       .map(Number)
-      .map(
-        (uid): FetchMessageObject => ({
-          seq: uid / 2,
-          uid,
-          ...(query.envelope
-            ? { envelope: { date: new Date(uid * 1000), subject: uid === 2 ? 'Message' : 'Other' } }
-            : {}),
-          ...(query.flags ? { flags: new Set(uid <= 6 ? ['\\Seen'] : []) } : {}),
-          ...(query.bodyStructure ? { bodyStructure: { type: 'text/plain' } } : {}),
-        }),
-      );
+      .map((uid): FetchMessageObject => {
+        const row: FetchMessageObject = { seq: uid / 2, uid };
+        if (query.envelope) {
+          row.envelope = { date: new Date(uid * 1000), subject: uid === 2 ? 'Message' : 'Other' };
+        }
+        if (query.flags) row.flags = new Set(uid <= 6 ? ['\\Seen'] : []);
+        if (query.bodyStructure) {
+          row.bodyStructure = uid === 200_004 ? singlePartAttachment : { type: 'text/plain' };
+        }
+        return row;
+      });
   });
   const indexReads = () =>
     client.fetch.mock.calls
@@ -54,11 +57,13 @@ it('should reuse dates and attachment data when three of 100,000 unread messages
   await service.searchEmails('test', 'Message');
   await service.searchEmails('test', 'Message', { hasAttachment: false });
   expect({
+    total: first.total,
     order: [...first.items, ...second.items].map(({ id }) => id),
     newEntries,
     restored: indexReads(),
   }).toEqual({
-    order: ['200006', '200004', '200002', '200000'],
+    total: INDEX_LIMIT - 1,
+    order: ['200006', '200002', '200000', '199998'],
     newEntries: ['200002,200004,200006'],
     restored: ['2', '2'],
   });

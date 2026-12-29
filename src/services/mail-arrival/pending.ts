@@ -5,7 +5,7 @@ import { xdg } from '../../config/xdg.js';
 import { mcpLog } from '../../logging.js';
 import { parseMessageUid } from '../../safety/validation.js';
 import { PRIVATE_FILE_MODE } from '../../utils/atomic-write.js';
-import { errnoCode } from '../../utils/file-claim.js';
+import { errnoCode } from '../../utils/fs-errors.js';
 import { messageUidKey } from '../../utils/mailbox-identity.js';
 import ensurePrivateDir, { assertOwnDirectory } from '../../utils/private-dir.js';
 

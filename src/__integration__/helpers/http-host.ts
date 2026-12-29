@@ -178,6 +178,10 @@ export function openEventStream(
 
 export const BODY_LIMIT_BYTES = 1024 * 1024;
 
+export async function removeQueueRoot(queueRoot: string): Promise<void> {
+  await fs.rm(queueRoot, { recursive: true, force: true });
+}
+
 export async function startHost(
   clock: { now: number },
   ttlMs: number,
@@ -211,9 +215,7 @@ export async function startHost(
       await host.close();
       await listener.close();
       await connections.closeAll();
-      // close() only stops the timer: a check the first tick started may still be creating the
-      // queue directories, which makes the removal see a directory that is not empty.
-      await fs.rm(queueRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await removeQueueRoot(queueRoot);
     },
   };
 }

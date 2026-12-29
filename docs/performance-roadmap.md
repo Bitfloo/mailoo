@@ -1,7 +1,7 @@
 # Performance Improvements Roadmap
 
 > **Status**: Active  
-> **Last Updated**: 2026-12-28
+> **Last Updated**: 2026-12-29
 
 Performance for Mailoo operates across **three distinct layers**, each with different bottlenecks and optimization strategies. This roadmap tracks shipped optimizations and remaining improvements against the current implementation, ordered by impact.
 
@@ -21,10 +21,10 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 |-----------|--------|-------|
 | ENVELOPE fetching for listings | ✅ Done | `imap.service.ts` — uses `{ envelope: true }` |
 | BODYSTRUCTURE for attachment detection | ✅ Done | `imap.service.ts` — uses `{ bodyStructure: true }` |
-| Selective MIME part fetching | ✅ Done | Message reads and arrival classification share MIME part selection in `imap.service.ts` (P2.1). |
+| Selective MIME part fetching | ✅ Done | Message reads and arrival classification share MIME part selection in [`imap-mime.ts`](../src/services/imap-mime.ts) (P2.1). |
 | Date order across pages | ✅ Done | List and search share an index of message dates and attachment presence. See [paging](#paging-and-metadata) below. |
-| Bounded preview part fetch | ✅ Done | `imap.service.ts` — after the page FETCH, `listEmails()` and `searchEmails()` fetch the first `PREVIEW_PART_MAX_BYTES` of each message's text part, one partial FETCH per text section on the page, decode its transfer encoding and charset (`decodePartPrefix`), and cap the preview at `PREVIEW_MAX_CHARS` |
-| Body truncation & quote/signature stripping | ✅ Done | `email-body.ts`, `emails.tool.ts`, `thread.tool.ts` — default `format="text"` converts HTML to plain text; `format="stripped"` also cuts the signature and drops `>` quote lines (`stripReplyChain`); a default 20,000-character cap applies when `maxLength` is omitted (`applyBodyFormatWithDefaultCap`) |
+| Bounded preview part fetch | ✅ Done | After the page FETCH, `fetchPreviews()` in `imap-mime.ts` reads a bounded prefix per text section. It allows extra room for embedded headers, decodes up to `PREVIEW_PART_MAX_BYTES` of text and returns at most `PREVIEW_MAX_CHARS` characters. |
+| Body truncation & quote/signature stripping | ✅ Done | `email-render.ts` uses `applyBodyFormatWithDefaultCap` in `email-body.ts`. The default `format="text"` converts HTML to plain text. `format="stripped"` also removes the signature and quoted lines. See P2.3 for the default cap. |
 | Real-time IMAP IDLE watcher | ✅ Done | `watcher.service.ts` (`WatcherService`) — dedicated IDLE connections per monitored folder with exponential backoff reconnect (`1s` → `60s`) |
 | Nodemailer SMTP connection pooling | ✅ Done | `manager.ts` — `pool: true` enabled by default (`max_connections = 1`, `max_messages = 100`) |
 | Batch flag, move & delete operations | ✅ Done | `imap.service.ts` — `bulkSetFlags()` / `bulkMove()` / `bulkDelete()` using UID ranges (`ids.join(',')`) |
@@ -47,7 +47,7 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 | Cold mailbox index | The first page may need all matching dates | High for large cold queries |
 | Full UID list on `SEARCH` | Each page checks current membership | Large queries still transfer many UIDs |
 | No IMAP command pipelining | ImapFlow runs one command at a time per connection, so calls on one account queue | Medium — see P3.1 |
-| `get_emails` fetches one message at a time | Up to 20 `getEmail()` calls, each with its own FETCH and part downloads | Medium — `ImapService.getEmails()` batches the FETCH, but no tool calls it |
+| `get_emails` issues a separate FETCH per message | The [batch tool](../src/tools/emails.tool.ts) starts one `getEmail()` call per requested ID, each with its own FETCH and part downloads | Medium — `ImapService.getEmails()` batches the FETCH, but no tool calls it |
 | Client-side attachment filter | The first filtered listing needs BODYSTRUCTURE for every match. Later pages reuse the stored attachment status. | High on large folders without other filters |
 
 ---
@@ -82,7 +82,7 @@ const transport = nodemailer.createTransport({
 List and search order the full match set by date and UID. Mailoo fetches missing
 metadata in batches and retains dates and attachment presence for the most recent
 folder per connection. See `INDEX_BATCH` and `INDEX_LIMIT` in
-[`imap.service.ts`](../src/services/imap.service.ts) for the batch and retention limits.
+[`imap-index.ts`](../src/services/imap-index.ts) for the batch and retention limits.
 A folder or UIDVALIDITY change drops the index. When an update would exceed the limit,
 Mailoo first removes entries outside the current result if the result itself fits.
 Without a valid UIDVALIDITY or for a result over the limit, Mailoo sorts the full
@@ -105,7 +105,7 @@ These improvements reduce AI context window consumption — the true bottleneck.
 
 **Impact**: High | **Effort**: Medium
 
-In `src/services/imap.service.ts`, `findTextMimeLeaves()` selects the message's own plain text and HTML. If both are missing, it looks for the first embedded message with text. It skips attachments.
+In `src/services/imap-mime.ts`, `findTextMimeLeaves()` selects the message's own plain text and HTML. If both are missing, it looks for the first embedded message with text. It skips attachments.
 
 - `messageToEmail()` downloads the selected parts. If neither exists and no source is available, it requests a prefix of the message source bounded by `FALLBACK_SOURCE_MAX_BYTES`.
 - `getArrivalData()` reads headers and MIME structure in one read-only FETCH. It downloads text parts only when `includeBody` is enabled and never falls back to the full source.
@@ -131,7 +131,7 @@ In `src/services/imap.service.ts`, `findTextMimeLeaves()` selects the message's 
 
 **Impact**: High | **Effort**: Medium
 
-**Current behavior**: `get_thread` applies `applyBodyFormatWithDefaultCap` (defaulting to `format="text"`, which keeps quotes and signatures, with the 20,000-character per-message cap) and caps threads at 50 messages (`MAX_THREAD_MESSAGES = 50`) and 100 Message-IDs looked up (`MAX_THREAD_IDS`). `newestFirst=true` returns the newest message in full and older ones as header-only summaries.
+By default, `get_thread` keeps quotes and signatures and applies the per-message cap described in P2.3. The [current limits](#current-state-assessment) bound both the number of messages and the number of Message-IDs followed. With `newestFirst=true`, only the newest message includes a body. Older messages appear as header summaries.
 
 **Remaining target**: Add 150-character snippets to those summaries, so a 20-message thread can be read before expanding individual messages with `get_email`.
 
@@ -189,7 +189,7 @@ class ImapConnectionPool {
 
 #### P4.1 — IMAP MOVE Command (RFC 6851) ✅ Implemented
 
-**Current**: `moveEmail()`, `deleteEmail()`, `bulkMove()`, and `bulkDelete()` in `src/services/imap.service.ts` use ImapFlow's `client.messageMove()`, which uses native `MOVE` when supported by the server and falls back automatically.
+For single and bulk moves, including moves to Trash, Mailoo uses the server's native `MOVE` when available. It allows a copy-and-delete fallback only with [selective removal](../src/services/imap-writes.ts). Otherwise it refuses the move because a folder-wide expunge could remove messages another client marked for deletion.
 
 #### P4.2 — CONDSTORE/QRESYNC Change Detection
 

@@ -6,7 +6,10 @@ import type { ImapFlow } from 'imapflow';
 import { CALENDAR_ATTACHMENTS_DIR, xdg } from '../config/xdg.js';
 import { MAX_MESSAGE_UID } from '../safety/validation.js';
 import { INLINE_MAX_BYTES, SAVE_PATH_MAX_BYTES } from '../tools/attachments.tool.js';
+import { FETCH_ATTRIBUTE_NAMES } from '../utils/email-html.js';
+import MAX_MIME_DEPTH from '../utils/mime-depth.js';
 import { MAX_THREAD_IDS, MAX_THREAD_MESSAGES, SAVED_ATTACHMENT_MAX_BYTES } from './imap.service.js';
+import { EMBEDDED_HEADERS_MAX_BYTES, PREVIEW_PART_MAX_BYTES } from './imap-mime.js';
 import lockMailbox, { MAILBOX_LOCK_TIMEOUT_MS } from './mailbox-lock.js';
 import { MAX_OUTGOING_ATTACHMENT_BYTES } from './outgoing-attachments.js';
 import { PROTECTED_SPECIAL_USE } from './protected-mailboxes.js';
@@ -24,6 +27,28 @@ async function docSection(heading: string): Promise<string> {
 
 // docs/tools.md restates these values for users; a change on one side alone fails here.
 describe('docs/tools.md', () => {
+  it('should list exactly the HTML attributes removed to prevent remote requests', async () => {
+    const text = await docSection('HTML bodies');
+    const list = /the following attributes \(([^)]+)\)/.exec(text)?.[1] ?? '';
+    const names = [...list.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+
+    expect(names.sort()).toEqual([...FETCH_ATTRIBUTE_NAMES].sort());
+  });
+
+  it('should state the maximum nesting depth of MIME containers', async () => {
+    const text = await docSection('HTML bodies');
+
+    expect(text.match(/at most \d+ containers/g)).toEqual([`at most ${MAX_MIME_DEPTH} containers`]);
+  });
+
+  it('should state the fetch window for an embedded message preview', async () => {
+    const text = await docSection('Forwarded and embedded messages');
+
+    expect(text.match(/\d+ KiB plus \d+ octets for a preview/g)).toEqual([
+      `${EMBEDDED_HEADERS_MAX_BYTES / 1024} KiB plus ${PREVIEW_PART_MAX_BYTES} octets for a preview`,
+    ]);
+  });
+
   it('should list exactly the special-use roles delete_mailbox refuses', async () => {
     const text = await docSection('`delete_mailbox`');
 

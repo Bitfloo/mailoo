@@ -20,8 +20,31 @@ export type MimeSpec =
       charset?: string;
     } & MimeDisposition);
 
-function quoted(text: string): string {
-  return `"${text.toUpperCase()}"`;
+export const text = (encoding = '7bit', charset = 'utf-8'): MimeSpec => ({
+  type: 'text/plain',
+  encoding,
+  charset,
+});
+export const html: MimeSpec = { type: 'text/html', charset: 'utf-8' };
+export const image: MimeSpec = { type: 'image/png', disposition: 'inline' };
+export const mixed = (...parts: MimeSpec[]): MimeSpec => ({ type: 'multipart/mixed', parts });
+export const alternative = (...parts: MimeSpec[]): MimeSpec => ({
+  type: 'multipart/alternative',
+  parts,
+});
+export const message = (
+  body: MimeSpec,
+  disposition?: 'inline' | 'attachment',
+  labels: { filename?: string; name?: string } = {},
+): MimeSpec => ({
+  type: 'message/rfc822',
+  body,
+  disposition,
+  ...labels,
+});
+
+function quoted(value: string): string {
+  return `"${value.toUpperCase()}"`;
 }
 
 /** body-fld-dsp: `(disposition (filename))`, or NIL when the part has none. */

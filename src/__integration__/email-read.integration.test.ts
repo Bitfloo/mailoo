@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import createServer from '../server.js';
+import { BASE64_SIZE_TOLERANCE_BYTES } from '../test-support/imap-bodystructure.js';
 import { MAX_HEADER_LINE_OCTETS, relayHeaders } from '../test-support/mail-headers.js';
 import registerEmailsTools from '../tools/emails.tool.js';
 import type { TestServices } from './helpers/index.js';
@@ -144,8 +145,6 @@ describe('Email Read Operations', () => {
 
     describe('attachment size', () => {
       const ATTACHMENT_BYTES = 200_000;
-      /** nodemailer's 76-column CRLF body decodes to within 3 bytes of the estimate (imap.service.attachments.test.ts). */
-      const ESTIMATE_TOLERANCE_BYTES = 3;
       const FILENAME = 'próbka-ąę.bin';
       const subject = 'Attachment size is the decoded size';
 
@@ -178,7 +177,7 @@ describe('Email Read Operations', () => {
         const [attachment] = email.attachments;
 
         expect(Math.abs((attachment?.size ?? 0) - ATTACHMENT_BYTES)).toBeLessThanOrEqual(
-          ESTIMATE_TOLERANCE_BYTES,
+          BASE64_SIZE_TOLERANCE_BYTES,
         );
       });
 

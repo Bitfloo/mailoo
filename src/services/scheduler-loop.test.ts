@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 
+import hold from '../test-support/hold.js';
 import queueId from '../test-support/queue-id.js';
 import type SchedulerService from './scheduler.service.js';
 import { SCHEDULER_INTERVAL_MS, startSchedulerLoop } from './scheduler.service.js';
@@ -42,8 +43,40 @@ describe('scheduler loop', () => {
     };
     const stop = startSchedulerLoop(scheduler, recorder().log);
     await vi.advanceTimersByTimeAsync(10 * SCHEDULER_INTERVAL_MS);
-    stop();
+    const stopped = stop();
+    // The last check is still sleeping on the fake clock when the interval is cleared.
+    await vi.runOnlyPendingTimersAsync();
+    await stopped;
     expect(maxInFlight).toBe(1);
+  });
+
+  it('should clear the interval immediately and wait for the active check on every stop', async () => {
+    const { held, release } = hold();
+    const events: string[] = [];
+    const stop = startSchedulerLoop(
+      {
+        checkAndSend: async () => {
+          events.push('checking');
+          await held;
+          events.push('checked');
+          return quiet;
+        },
+      },
+      recorder().log,
+    );
+    const first = stop();
+    const timers = vi.getTimerCount();
+    const stops = [first, stop()].map(async (pending) => {
+      await pending;
+      events.push('stopped');
+    });
+    await vi.advanceTimersByTimeAsync(SCHEDULER_INTERVAL_MS);
+    release();
+    await Promise.all(stops);
+    expect({ timers, events }).toEqual({
+      timers: 0,
+      events: ['checking', 'checked', 'stopped', 'stopped'],
+    });
   });
 
   it('should check again on the next interval after a check finishes', async () => {
@@ -56,7 +89,7 @@ describe('scheduler loop', () => {
     };
     const stop = startSchedulerLoop(scheduler, recorder().log);
     await vi.advanceTimersByTimeAsync(3 * SCHEDULER_INTERVAL_MS);
-    stop();
+    await stop();
     expect(checks).toBe(4);
   });
 
@@ -69,7 +102,7 @@ describe('scheduler loop', () => {
     };
     const stop = startSchedulerLoop(scheduler, log);
     await vi.advanceTimersByTimeAsync(0);
-    stop();
+    await stop();
     expect(lines).toEqual([
       ['warning', 'Scheduled send check failed: EACCES: permission denied, scandir'],
     ]);
@@ -84,7 +117,7 @@ describe('scheduler loop', () => {
     };
     const stop = startSchedulerLoop({ checkAndSend: async () => failed }, log);
     await vi.advanceTimersByTimeAsync(0);
-    stop();
+    await stop();
     expect(lines).toEqual([
       ['warning', '1 scheduled email(s) failed'],
       ['warning', `Scheduled send error: ${queueId(1)}.json: 550 mailbox unavailable`],
@@ -95,7 +128,7 @@ describe('scheduler loop', () => {
     const { lines, log } = recorder();
     const stop = startSchedulerLoop({ checkAndSend: async () => ({ ...quiet, sent: 2 }) }, log);
     await vi.advanceTimersByTimeAsync(0);
-    stop();
+    await stop();
     expect(lines).toEqual([['info', 'Sent 2 scheduled email(s)']]);
   });
 
@@ -103,7 +136,7 @@ describe('scheduler loop', () => {
     const { lines, log } = recorder();
     const stop = startSchedulerLoop({ checkAndSend: async () => ({ ...quiet, deferred: 2 }) }, log);
     await vi.advanceTimersByTimeAsync(0);
-    stop();
+    await stop();
     expect(lines).toEqual([['info', '2 scheduled email(s) held back by the rate limit']]);
   });
 
@@ -127,7 +160,7 @@ describe('scheduler loop', () => {
     try {
       const stop = startSchedulerLoop(scheduler, brokenLog);
       await vi.advanceTimersByTimeAsync(SCHEDULER_INTERVAL_MS);
-      stop();
+      await stop();
       // Node reports unhandled rejections after the microtask queue drains.
       vi.useRealTimers();
       await new Promise((resolve) => {
@@ -140,14 +173,14 @@ describe('scheduler loop', () => {
   });
 
   // The check timer must not keep the server process alive once its transport has closed.
-  it('should not hold the process open with its check timer', () => {
+  it('should not hold the process open with its check timer', async () => {
     const intervals = vi.spyOn(globalThis, 'setInterval');
     const stop = startSchedulerLoop({ checkAndSend: async () => quiet }, recorder().log);
     try {
       const timer = intervals.mock.results[0]?.value as NodeJS.Timeout | undefined;
       expect(timer?.hasRef()).toBe(false);
     } finally {
-      stop();
+      await stop();
       intervals.mockRestore();
     }
   });
@@ -162,7 +195,7 @@ describe('scheduler loop', () => {
     };
     const stop = startSchedulerLoop(scheduler, recorder().log);
     await vi.advanceTimersByTimeAsync(0);
-    stop();
+    await stop();
     await vi.advanceTimersByTimeAsync(5 * SCHEDULER_INTERVAL_MS);
     expect(checks).toBe(1);
   });

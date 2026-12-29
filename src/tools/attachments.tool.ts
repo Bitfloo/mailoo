@@ -21,7 +21,7 @@ import {
   specificRoot,
 } from '../safety/local-paths.js';
 import type ImapService from '../services/imap.service.js';
-import isEnoent from '../utils/fs-errors.js';
+import isEnoent, { errnoCode } from '../utils/fs-errors.js';
 import { accountParam, emailIdInputFields, resolveEmailId } from './schema-helpers.js';
 
 const BYTES_PER_MEBIBYTE = 1024 * 1024;
@@ -60,14 +60,8 @@ export function assertPathInsideRoot(resolvedPath: string, root: string): void {
   }
 }
 
-function errnoOf(err: unknown): string | undefined {
-  if (typeof err !== 'object' || err === null || !('code' in err)) return undefined;
-  const { code } = err as { code?: unknown };
-  return typeof code === 'string' ? code : undefined;
-}
-
 export function attachmentOpenFailure(err: unknown): Error {
-  const code = errnoOf(err);
+  const code = errnoCode(err);
   if (code === 'ELOOP') return new Error('savePath must not be a symlink');
   if (code === 'EEXIST') return new Error('savePath already exists');
   return new Error(`Could not write savePath (${code ?? 'UNKNOWN'})`);
@@ -90,7 +84,7 @@ async function ensurePathSegment(parent: string, part: string, rootReal: string)
       await fs.mkdir(current, { mode: 0o700 });
     } catch (err) {
       // A parallel save into the same new directory created it first.
-      if (errnoOf(err) !== 'EEXIST') throw attachmentOpenFailure(err);
+      if (errnoCode(err) !== 'EEXIST') throw attachmentOpenFailure(err);
       try {
         existing = await fs.lstat(current);
       } catch (statErr) {
@@ -118,7 +112,7 @@ async function resolveExistingPrefix(filePath: string): Promise<string> {
       return path.join(real, ...missing);
     } catch (err) {
       // A name past PATH_MAX is not an existing directory. Keep walking so open() can report ENAMETOOLONG.
-      if (errnoOf(err) !== 'ENOENT' && errnoOf(err) !== 'ENAMETOOLONG') throw err;
+      if (errnoCode(err) !== 'ENOENT' && errnoCode(err) !== 'ENAMETOOLONG') throw err;
       missing.unshift(path.basename(current));
       current = path.dirname(current);
     }
@@ -196,7 +190,7 @@ export async function writeAttachmentFile(
   } catch (err) {
     // Filesystem errors include the absolute path. Refusals thrown above have no errno.
     if (!isEnoent(err)) {
-      if (errnoOf(err) !== undefined) throw attachmentOpenFailure(err);
+      if (errnoCode(err) !== undefined) throw attachmentOpenFailure(err);
       throw err;
     }
   }

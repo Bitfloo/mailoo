@@ -9,7 +9,12 @@ import type { ChildProcess } from 'node:child_process';
 import { chmod, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import freeLoopbackPort from './test-support/free-loopback-port.js';
-import { SPAWN_TEST_MS, startMailoo, withinMs } from './test-support/install-count-child.js';
+import {
+  SERVER_START_MS,
+  SPAWN_TEST_MS,
+  startMailoo,
+  withinMs,
+} from './test-support/install-count-child.js';
 
 const ENTRY_CONFIG = `
 [settings]
@@ -41,9 +46,7 @@ const INITIALIZE = `${JSON.stringify({
   },
 })}\n`;
 
-const START_WAIT_MS = 30_000;
-
-/** The directory modes a start leaves are those of the umask it ran under, so this pins it. */
+// A restrictive umask would hide a failure to create owner-only directories.
 async function startUnderUmask(
   args: string[],
   existing: number | undefined,
@@ -68,7 +71,6 @@ async function modeOf(dir: string): Promise<number> {
   return (await stat(dir)).mode & 0o777;
 }
 
-/** Resolves once the child's `stream` has printed `text`. */
 async function printed(child: ChildProcess, stream: 'stdout' | 'stderr', text: string) {
   return withinMs(
     new Promise<void>((resolve, reject) => {
@@ -79,7 +81,7 @@ async function printed(child: ChildProcess, stream: 'stdout' | 'stderr', text: s
       });
       child.once('exit', () => reject(new Error(`the server exited before it printed ${text}`)));
     }),
-    START_WAIT_MS,
+    SERVER_START_MS,
     `the server's ${text}`,
   );
 }

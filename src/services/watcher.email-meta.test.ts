@@ -1,3 +1,5 @@
+import { parser } from 'imapflow/lib/handler/imap-handler';
+import { parseEnvelope } from 'imapflow/lib/tools';
 import { nestedInMultipart } from '../test-support/imap-bodystructure.js';
 import type { WatcherFetchMessage } from './watcher-fetch.js';
 import { buildEmailMeta } from './watcher-fetch.js';
@@ -44,6 +46,35 @@ describe('buildEmailMeta', () => {
       labels: ['$Important'],
       messageId: '<id@example.com>',
     });
+  });
+
+  it.each([
+    {
+      group: 'an empty group',
+      to: '(NIL NIL "undisclosed-recipients" NIL)(NIL NIL NIL NIL)',
+      expected: [],
+    },
+    {
+      group: 'a group after an individual recipient',
+      to: '("Bob" NIL "bob" "example.test")(NIL NIL "Team" NIL)("Ada" NIL "ada" "example.test")(NIL NIL NIL NIL)',
+      expected: [
+        { name: 'Bob', address: 'bob@example.test' },
+        { name: 'Ada', address: 'ada@example.test' },
+      ],
+    },
+  ])('should keep only individual recipients in order for $group', async ({ to, expected }) => {
+    const response = await parser(
+      Buffer.from(`* 1 FETCH (ENVELOPE (NIL "Hello" NIL NIL NIL (${to}) NIL NIL NIL NIL))`),
+    );
+    const items = response.attributes?.find(Array.isArray);
+    const envelope = Array.isArray(items) ? items[1] : undefined;
+    if (!Array.isArray(envelope)) throw new Error('imapflow parsed no ENVELOPE');
+
+    const meta = buildEmailMeta({
+      ...fetched,
+      envelope: { ...fetched.envelope, to: parseEnvelope(envelope).to },
+    });
+    expect(meta.to).toEqual(expected);
   });
 
   it('should date a message whose Date header imapflow could not parse when it was seen', () => {

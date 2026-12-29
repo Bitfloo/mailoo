@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import hold from '../test-support/hold.js';
 import { SHUTDOWN_DEADLINE_MS } from './shutdown.js';
 import type { StdioWriterServices } from './stdio-writers.js';
 import createStdioWriters from './stdio-writers.js';
@@ -114,6 +115,32 @@ describe('stdio mailbox writers', () => {
       ['connections', ['close connections'], false],
       ['server', ['close server'], false],
     ]);
+  });
+
+  it('should keep the lease and connections until the scheduler finishes stopping', async () => {
+    const events: string[] = [];
+    const services = fakeServices(events);
+    const { held, release } = hold();
+    services.startScheduler = () => async () => {
+      events.push('stopping scheduler');
+      await held;
+    };
+    const writers = createStdioWriters({ lockPath, services, log: async () => undefined });
+    await writers.lease.tick();
+    events.length = 0;
+    const shutdown = (async () => {
+      for (const [, step] of writers.shutdownSteps) {
+        await step(); // eslint-disable-line no-await-in-loop -- shutdown runs these in sequence
+      }
+    })();
+    await new Promise(setImmediate);
+    const during = { leading: writers.lease.leading, events: events.slice() };
+    release();
+    await shutdown;
+
+    expect(during).toEqual({ leading: true, events: ['stopping scheduler'] });
+    expect(writers.lease.leading).toBe(false);
+    expect(events).toContain('close connections');
   });
 
   it('should not win the lease again once shutdown has halted it', async () => {

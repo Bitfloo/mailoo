@@ -33,9 +33,10 @@ export const {
   MAX_SCHEDULE_AHEAD_MS,
   MAX_SCHEDULE_BODY_CHARS,
   MAX_SCHEDULE_RECIPIENTS,
-  SCHEDULE_CLAIM_SUFFIX,
   STALE_LOCK_MS,
 } = await import('../services/scheduler.service.js');
+
+export const { SCHEDULE_CLAIM_SUFFIX } = await import('../services/scheduler-queue.js');
 
 export function daysFromNow(days: number): string {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();

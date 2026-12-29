@@ -112,8 +112,9 @@ export async function createHttpMcpHost(options: HttpMcpHostOptions): Promise<Ht
   let samplingOrder = 0;
   let hooksListening = false;
   let bootStarted = false;
+  let closing = false;
   let ready: Promise<void> = Promise.resolve();
-  let stopScheduler: (() => void) | undefined;
+  let stopScheduler: ReturnType<typeof startSchedulerLoop> | undefined;
 
   const pickSamplingTarget = (): Server | null => {
     const best = [...candidates.values()]
@@ -157,6 +158,8 @@ export async function createHttpMcpHost(options: HttpMcpHostOptions): Promise<Ht
         );
       }
 
+      // The session can close the host while the arrival rules are loading.
+      if (closing) return;
       const started = await maybeStartMailboxWriters(canWrite, {
         startHooks: () => {
           // Register hooks once for the process so the HTTP path also wires up
@@ -168,7 +171,7 @@ export async function createHttpMcpHost(options: HttpMcpHostOptions): Promise<Ht
           hooksListening = true;
         },
         startWatcher: async () => {
-          await watcher.start();
+          if (!closing) await watcher.start();
         },
         startScheduler: () => {
           armScheduler();
@@ -319,11 +322,13 @@ export async function createHttpMcpHost(options: HttpMcpHostOptions): Promise<Ht
     scheduler,
     events,
     async close() {
+      closing = true;
+      const lastCheck = stopScheduler?.();
       await Promise.allSettled(sessions.values().map(async (transport) => transport.close()));
-      stopScheduler?.();
-      stopScheduler = undefined;
       hooks.stop();
       await watcher.stop();
+      await lastCheck;
+      stopScheduler = undefined;
       await Promise.allSettled([...disposing]);
       await Promise.allSettled([...scopes.values()].map(async (scope) => scope.dispose()));
     },

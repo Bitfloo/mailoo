@@ -41,12 +41,21 @@ async function scheduleHello(service: InstanceType<typeof SchedulerService>) {
 }
 
 describe('SchedulerService queue files', () => {
+  const mailooState = path.join(stateHome, 'mailoo');
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2028-01-15T00:00:00.000Z') });
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await fs.rm(mailooState, { recursive: true, force: true });
+  });
+
   // The first schedule may be what creates the Mailoo state directory, which also holds the lease.
   it.skipIf(process.platform === 'win32')(
     'should create the state directory and the queue for their owner only',
     async () => {
-      const mailooState = path.join(stateHome, 'mailoo');
-      await fs.rm(mailooState, { recursive: true, force: true });
       const { service } = createService();
       const previous = process.umask(0o022);
       try {
@@ -65,19 +74,26 @@ describe('SchedulerService queue files', () => {
     },
   );
 
+  // An existing record can reach the lock check, which rejects the same id with the same error.
+  it('should reject a malformed schedule id before looking up a missing record', async () => {
+    await fs.mkdir(scheduledDir, { recursive: true });
+    const { service } = createService();
+    await expect(service.cancel('not-a-uuid')).rejects.toThrow(/^Schedule id is not valid$/);
+  });
+
   it('does not delete a file outside the queue when the schedule id leaves the directory', async () => {
-    const canaryDir = path.join(stateHome, 'mailoo', 'canary');
+    const canaryDir = path.join(mailooState, 'canary');
     await fs.mkdir(canaryDir, { recursive: true });
     const canary = path.join(canaryDir, 'secret.json');
     await fs.writeFile(canary, `${JSON.stringify(pendingRecord('x', daysFromNow(1)))}\n`);
     const { service } = createService();
 
-    await expect(service.cancel('../canary/secret')).rejects.toThrow(/id/);
+    await expect(service.cancel('../canary/secret')).rejects.toThrow(/^Schedule id is not valid$/);
     expect(await fs.readFile(canary, 'utf8')).toContain('"status":"pending"');
   });
 
   it('does not write outside the queue when a stored id leaves the directory', async () => {
-    const outside = path.join(stateHome, 'mailoo', 'escaped.json');
+    const outside = path.join(mailooState, 'escaped.json');
     await fs.mkdir(scheduledDir, { recursive: true });
     const filename = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.json';
     await fs.writeFile(

@@ -37,11 +37,9 @@ import { parseSenderAuth } from '../utils/auth-headers.js';
 import {
   BASE64_QUANTUM_BYTES,
   BASE64_QUANTUM_CHARS,
-  decodePartPrefix,
   looksLikeRawMime,
   MAX_HTML_INPUT_CHARS,
   preferRicherPlain,
-  stripHtml,
 } from '../utils/email-body.js';
 import formatSize from '../utils/format-size.js';
 import toIsoDate from '../utils/iso-date.js';
@@ -52,6 +50,20 @@ import {
   tightenFilesIn,
   writePrivateFile,
 } from '../utils/private-dir.js';
+import { parseAddress, parseAddresses } from './imap-addresses.js';
+import indexMatches from './imap-index.js';
+
+import type { TextMimeLeaf } from './imap-mime.js';
+import {
+  cleanPreviewCandidate,
+  decodeLeafText,
+  EMBEDDED_HEADERS_MAX_BYTES,
+  fetchPreviews,
+  findTextMimeLeaves,
+  hasAttachments,
+  messageBody,
+  mimeTypeOf,
+} from './imap-mime.js';
 import {
   checkUidValidity,
   fetchPresentUids,
@@ -148,19 +160,6 @@ function searchSize(kind: 'larger' | 'smaller', kib: number): number {
   return Math.max(kind === 'larger' ? 0 : 1, limit);
 }
 
-function parseAddress(addr: { name?: string; address?: string } | undefined): EmailAddress {
-  return {
-    name: addr?.name ?? undefined,
-    address: addr?.address ?? 'unknown',
-  };
-}
-
-function parseAddresses(addrs: { name?: string; address?: string }[] | undefined): EmailAddress[] {
-  if (!addrs) return [];
-  // ImapFlow gives a group name an empty address. Only its members are recipients.
-  return addrs.filter((a) => a.address).map(parseAddress);
-}
-
 /** IMAP servers repeat From as the ENVELOPE reply-to when the message has no Reply-To header. */
 function replyToOf(
   envelope: Record<string, unknown>,
@@ -169,24 +168,6 @@ function replyToOf(
   const replyTo = parseAddresses(envelope.replyTo as Record<string, string>[] | undefined);
   const isFrom = replyTo.every((a) => a.address.toLowerCase() === from.address.toLowerCase());
   return isFrom ? undefined : replyTo;
-}
-
-function hasAttachments(bodyStructure: unknown, depth = 0): boolean {
-  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return false;
-  const bs = bodyStructure as Record<string, unknown>;
-  if (bs.disposition === 'attachment') return true;
-  if (Array.isArray(bs.childNodes)) {
-    return bs.childNodes.some((child: unknown) => hasAttachments(child, depth + 1));
-  }
-  return false;
-}
-
-function mimeTypeOf(bs: Record<string, unknown>): string {
-  const raw = String(bs.type ?? '');
-  if (raw.includes('/')) return raw.toLowerCase();
-  const subtype = String(bs.subtype ?? '');
-  if (raw && subtype) return `${raw.toLowerCase()}/${subtype.toLowerCase()}`;
-  return raw.toLowerCase();
 }
 
 /**
@@ -286,6 +267,54 @@ function attachmentMeta({
   return { filename, mimeType, size: decodedBase64Size(size), sizeIsEstimate: true };
 }
 
+function attachmentForDownload(
+  bodyStructure: unknown,
+  uidText: string,
+  filename: string,
+  maxSizeBytes: number,
+) {
+  // Names come from the sender's BODYSTRUCTURE and may carry newlines and instructions, so an
+  // error, which is otherwise the tool's own sentence, fences every name it repeats.
+  const name = delimitUntrusted(filename);
+  const attachments = listAttachmentParts(bodyStructure);
+  const matches = attachments.filter((a) => a.filename === filename);
+  if (matches.length === 0) {
+    const available = attachments.map((a) => a.filename).join(', ');
+    throw new Error(
+      `Attachment ${name} not found. Available: ${available ? delimitUntrusted(available) : 'none'}`,
+    );
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Attachment name ${name} matches ${matches.length} attachments in email ${uidText} (MIME parts ${matches.map((a) => a.part).join(', ')}); refusing to guess which one to return.`,
+    );
+  }
+  const [attachment] = matches;
+  const { encodedSize } = attachment;
+  const limitMb = Math.round(maxSizeBytes / 1024 / 1024);
+
+  // Without a size the cap below would compare nothing and let any part through.
+  if (encodedSize === undefined) {
+    throw new Error(
+      `Attachment ${name} reports no valid size in the message structure; refusing to download it against the ${limitMb}MB limit`,
+    );
+  }
+
+  // The encoded size, not the decoded estimate: the inline cap bounds the base64 response.
+  if (encodedSize > maxSizeBytes) {
+    // Leads with the size get_email showed, so a "~3.7MB" file refused at 5MB reads as one story.
+    const shown = attachmentMeta(attachment);
+    const encoded = `${formatSize(encodedSize)} encoded`;
+    const size = shown.sizeIsEstimate ? `~${formatSize(shown.size)} (${encoded})` : encoded;
+    throw new Error(`Attachment ${name} is ${size}, exceeds ${limitMb}MB limit`);
+  }
+
+  if (!attachment.part) {
+    throw new Error(`Could not locate MIME part for ${name}`);
+  }
+  return { attachment, name, limitMb };
+}
+
 /** A file of a draft, in the shape nodemailer attaches it. */
 export interface DraftFile {
   filename: string | false;
@@ -333,107 +362,6 @@ export interface TextMimeParts {
   html?: string;
 }
 
-interface TextMimeLeaf {
-  part: string;
-  node: Record<string, unknown>;
-  /**
-   * `part` is a message/rfc822 part whose body is this one text part. Its section is the whole
-   * encapsulated message, header block first, which is not decoded: the reader cuts the headers
-   * off and decodes the rest by `node`.
-   */
-  wholeMessage?: true;
-}
-
-interface TextMimeLeaves {
-  plain?: TextMimeLeaf;
-  html?: TextMimeLeaf;
-}
-
-/** A message/rfc822 part the body walk passed, to be read when the enclosing message has no text. */
-interface EmbeddedMessage {
-  part: string;
-  body: Record<string, unknown>;
-  depth: number;
-}
-
-/**
- * The leaves findTextMimeParts names, with their bodyStructure nodes: a listing preview is
- * decoded by the encoding and charset of the node its part was fetched from. Attachments and
- * message/* parts are not text of this message; each message/rfc822 that is not an attachment is
- * added to `embedded` for findTextMimeLeaves to fall back on.
- */
-function collectTextMimeLeaves(
-  bodyStructure: unknown,
-  partPath: string,
-  depth: number,
-  embedded: EmbeddedMessage[],
-): TextMimeLeaves {
-  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return {};
-  const bs = bodyStructure as Record<string, unknown>;
-  const mime = mimeTypeOf(bs);
-  if (bs.disposition === 'attachment') return {};
-  if (mime.startsWith('message/')) {
-    const [body] = Array.isArray(bs.childNodes) ? bs.childNodes : [];
-    // imapflow numbers the body of a root message/rfc822 as if it were the message itself.
-    if (
-      mime === 'message/rfc822' &&
-      typeof bs.part === 'string' &&
-      body &&
-      typeof body === 'object'
-    ) {
-      embedded.push({ part: bs.part, body: body as Record<string, unknown>, depth });
-    }
-    return {};
-  }
-
-  const currentPart = (typeof bs.part === 'string' && bs.part ? bs.part : partPath) || '1';
-  const here: TextMimeLeaves = {};
-  if (mime === 'text/plain') here.plain = { part: currentPart, node: bs };
-  if (mime === 'text/html') here.html = { part: currentPart, node: bs };
-
-  if (!Array.isArray(bs.childNodes)) return here;
-
-  return bs.childNodes.reduce<TextMimeLeaves>((acc, child: unknown, i: number) => {
-    const childRecord = child as Record<string, unknown> | undefined;
-    const childPart =
-      (typeof childRecord?.part === 'string' && childRecord.part) ||
-      (currentPart && currentPart !== '1' ? `${currentPart}.${i + 1}` : String(i + 1));
-    const nested = collectTextMimeLeaves(child, childPart, depth + 1, embedded);
-    return {
-      plain: acc.plain ?? nested.plain,
-      html: acc.html ?? nested.html,
-    };
-  }, here);
-}
-
-/** The leaf for the text of a message/rfc822 part whose body is that one text part. */
-function wholeMessageLeaf(part: string, leaf: TextMimeLeaf | undefined): TextMimeLeaf | undefined {
-  return leaf && { ...leaf, part, wholeMessage: true };
-}
-
-/**
- * What the walk names for a message: its own text, else the text of the first message inside it.
- *
- * imapflow numbers the body of an encapsulated multipart message as RFC 3501 does (2.1, 2.2). It
- * gives a single-part body the number of its wrapper, whose section is the whole encapsulated
- * message with its headers, so that is a leaf of its own kind. A body that is itself
- * message/rfc822 shares the number too and is left unread.
- */
-function findTextMimeLeaves(bodyStructure: unknown, partPath = '', depth = 0): TextMimeLeaves {
-  const embedded: EmbeddedMessage[] = [];
-  const own = collectTextMimeLeaves(bodyStructure, partPath, depth, embedded);
-  if (own.plain || own.html) return own;
-  // Never plain from one message and html from another: the first embedded message with text wins.
-  return embedded.reduce<TextMimeLeaves>((found, { part, body, depth: at }) => {
-    if (found.plain || found.html) return found;
-    const mime = mimeTypeOf(body);
-    if (mime.startsWith('multipart/')) return findTextMimeLeaves(body, part, at + 1);
-    if (!mime.startsWith('text/')) return found;
-    const { plain, html } = findTextMimeLeaves(body, part, at + 1);
-    return { plain: wholeMessageLeaf(part, plain), html: wholeMessageLeaf(part, html) };
-  }, {});
-}
-
 /**
  * Walk ImapFlow bodyStructure and return the first non-attachment text/plain and text/html leaf
  * part numbers. A message/rfc822 part is read only when the message has no text of its own, and
@@ -478,38 +406,6 @@ async function downloadPart(
     }
   }
   return { content: Buffer.concat(chunks), truncated: false };
-}
-
-/**
- * Extra octets fetched ahead of the text (or preview) ceiling of an encapsulated
- * message, so a long header block does not eat the text after it. The blank line
- * that ends the headers is searched in the whole download: this many bytes plus
- * the ceiling. A blank line past this many bytes still yields the body; when no
- * blank line is in the window, the text is left unread.
- */
-export const EMBEDDED_HEADERS_MAX_BYTES = 64 * 1024;
-
-/** The octets after the header block of a message, or undefined when no blank line ends it. */
-function messageBody(message: Buffer): Buffer | undefined {
-  // No header at all: the message starts with the blank line.
-  if (message[0] === 0x0a) return message.subarray(1);
-  if (message[0] === 0x0d && message[1] === 0x0a) return message.subarray(2);
-  const ends = [
-    { at: message.indexOf('\r\n\r\n'), length: 4 },
-    { at: message.indexOf('\n\n'), length: 2 },
-  ].filter(({ at }) => at >= 0);
-  const [first] = ends.sort((x, y) => x.at - y.at);
-  return first && message.subarray(first.at + first.length);
-}
-
-/** A text leaf's octets as text, by the transfer encoding and charset its bodyStructure node gives. */
-function decodeLeafText(octets: Buffer, leaf: TextMimeLeaf): string {
-  const { encoding, parameters } = leaf.node;
-  return decodePartPrefix(
-    octets,
-    typeof encoding === 'string' ? encoding : undefined,
-    (parameters as Record<string, string> | undefined)?.charset,
-  );
 }
 
 /**
@@ -747,15 +643,6 @@ async function findThreadUids(
 
 export const FALLBACK_SOURCE_MAX_BYTES = 65_536;
 export const FALLBACK_SOURCE_TRUNCATED_NOTE = `\n\n… (message source cut at ${FALLBACK_SOURCE_MAX_BYTES} bytes when downloaded)`;
-const PREVIEW_MAX_CHARS = 200;
-/**
- * Octets of a listed message's text part fetched for its preview. Dense text costs at most 12.5
- * octets a character, the quoted-printable worst case: up to 4 octets of UTF-8 written as 3-octet
- * escapes, and a 3-octet soft break per 72 such octets on 76-column lines. PREVIEW_MAX_CHARS
- * characters fit with room left for white space or markup ahead of the text; text that starts
- * past the cap gets no preview.
- */
-const PREVIEW_PART_MAX_BYTES = 4096;
 // In-Reply-To rides along because some servers (GreenMail among them) leave it out of ENVELOPE.
 const MESSAGE_HEADER_FIELDS = ['references', 'in-reply-to', 'content-type'];
 
@@ -798,197 +685,6 @@ export function extractReferences(
   }
 
   return undefined;
-}
-
-function cleanPreviewCandidate(raw: string): string | undefined {
-  let text = raw;
-  // If candidate starts with a MIME boundary, skip boundary + MIME part headers
-  for (let depth = 0; depth < 3 && text.trimStart().startsWith('--'); depth += 1) {
-    const trimmed = text.trimStart();
-    const partBodySep = trimmed.indexOf('\r\n\r\n');
-    const lfPartSep = trimmed.indexOf('\n\n');
-    if (partBodySep >= 0) {
-      text = trimmed.slice(partBodySep + 4);
-    } else if (lfPartSep >= 0) {
-      text = trimmed.slice(lfPartSep + 2);
-    } else {
-      break;
-    }
-  }
-  const nextBoundary = text.search(/\r?\n--[^\s]/);
-  if (nextBoundary >= 0) {
-    text = text.slice(0, nextBoundary);
-  }
-  if (looksLikeRawMime(text)) return undefined;
-  const stripped = stripHtml(text).replace(/\s+/g, ' ').trim();
-  return stripped ? stripped.slice(0, PREVIEW_MAX_CHARS) : undefined;
-}
-
-/** The preview of one listed message from the octets its section FETCH returned. */
-function previewOf(octets: Buffer, leaf: TextMimeLeaf): string | undefined {
-  // A server that ignores the partial FETCH sends the whole part; only the prefix is read.
-  const body = leaf.wholeMessage ? messageBody(octets) : octets;
-  if (!body) return undefined;
-  return cleanPreviewCandidate(decodeLeafText(body.subarray(0, PREVIEW_PART_MAX_BYTES), leaf));
-}
-
-/** One section of listed messages, fetched with one FETCH. */
-interface PreviewSection {
-  section: string;
-  maxLength: number;
-  leaves: Map<number, TextMimeLeaf>;
-}
-
-/**
- * Previews of listed messages by UID. Each text section the page uses is fetched once for all
- * its messages, cut at PREVIEW_PART_MAX_BYTES, so a page of single-part mail costs one FETCH.
- * A message whose text is the body of an encapsulated message is fetched whole, headers
- * included, so its window starts with room for them. Part 2 of one message is not part 2 of
- * another then, so those are sections of their own.
- * The answers are read one message at a time, as imapflow's fetch() hands them over, so an
- * oversized answer is dropped before the next one arrives.
- */
-async function fetchPreviews(
-  client: ImapFlow,
-  rows: FetchMessageObject[],
-): Promise<Map<number, string>> {
-  const sections = new Map<string, PreviewSection>();
-  rows.forEach((row) => {
-    const { plain, html } = findTextMimeLeaves(row.bodyStructure);
-    const leaf = plain ?? html;
-    if (!leaf) return;
-    // A single-part body is fetched as TEXT, as imapflow's download() fetches it.
-    const section = row.bodyStructure?.childNodes ? leaf.part : 'TEXT';
-    const maxLength = leaf.wholeMessage
-      ? EMBEDDED_HEADERS_MAX_BYTES + PREVIEW_PART_MAX_BYTES
-      : PREVIEW_PART_MAX_BYTES;
-    const key = `${maxLength}:${section}`;
-    const entry = sections.get(key) ?? { section, maxLength, leaves: new Map() };
-    sections.set(key, entry);
-    entry.leaves.set(row.uid, leaf);
-  });
-
-  const previews = new Map<number, string>();
-  /* eslint-disable no-await-in-loop, no-restricted-syntax -- one FETCH at a time per connection */
-  for (const { section, maxLength, leaves } of sections.values()) {
-    try {
-      for await (const { uid, bodyParts } of client.fetch(
-        [...leaves.keys()].join(','),
-        { uid: true, bodyParts: [{ key: section, start: 0, maxLength }] },
-        { uid: true },
-      )) {
-        const leaf = leaves.get(uid);
-        const octets = bodyParts?.get(section.toLowerCase());
-        // Typed Map<string, Buffer>, but imapflow answers a NIL section with false.
-        const preview = leaf && Buffer.isBuffer(octets) ? previewOf(octets, leaf) : undefined;
-        if (preview) previews.set(uid, preview);
-      }
-    } catch {
-      // A preview must never cost the listing: a refused section, or one that failed at a later
-      // message, leaves the messages it had not answered without one.
-    }
-  }
-  /* eslint-enable no-await-in-loop, no-restricted-syntax */
-  return previews;
-}
-
-// A 10-digit UID plus separator fits 500 times in a command smaller than 8 KiB.
-const INDEX_BATCH = 500;
-const INDEX_LIMIT = 100_000;
-
-interface MailIndex {
-  mailbox: string;
-  uidValidity: bigint;
-  dates: Map<number, number>;
-  attachments: Map<number, boolean>;
-  last?: { matches: number[]; filter?: boolean; ordered: number[] };
-}
-
-// A UID can be reused after a folder reset. Only immutable facts survive between
-// requests, scoped to the last selected mailbox on this account's connection.
-const indexes = new WeakMap<ImapFlow, MailIndex>();
-
-function mailIndex(client: ImapFlow, mailbox: string): MailIndex {
-  const uidValidity = client.mailbox ? client.mailbox.uidValidity : 0n;
-  const old = indexes.get(client);
-  if (old?.mailbox === mailbox && old.uidValidity === uidValidity) return old;
-  const index = {
-    mailbox,
-    uidValidity,
-    dates: new Map<number, number>(),
-    attachments: new Map<number, boolean>(),
-  };
-  indexes.delete(client);
-  return index;
-}
-
-async function fetchIndexMetadata(
-  client: ImapFlow,
-  { dates, attachments }: MailIndex,
-  missing: number[],
-  { withAttachments }: { withAttachments: boolean },
-): Promise<void> {
-  for (let start = 0; start < missing.length; start += INDEX_BATCH) {
-    const range = missing.slice(start, start + INDEX_BATCH).join(',');
-    // eslint-disable-next-line no-restricted-syntax, no-await-in-loop
-    for await (const row of client.fetch(
-      range,
-      { uid: true, envelope: true, ...(withAttachments ? { bodyStructure: true } : {}) },
-      { uid: true },
-    )) {
-      const date = row.envelope?.date;
-      const time = date ? new Date(date).getTime() : Number.NaN;
-      dates.set(row.uid, Number.isNaN(time) ? -Infinity : time);
-      if (withAttachments) attachments.set(row.uid, hasAttachments(row.bodyStructure));
-    }
-  }
-}
-
-async function indexMatches(
-  client: ImapFlow,
-  index: MailIndex,
-  matches: number[],
-  filter?: boolean,
-) {
-  const { dates, attachments, last } = index;
-  if (
-    last &&
-    last.filter === filter &&
-    matches.length === last.matches.length &&
-    matches.every((uid, i) => uid === last.matches[i])
-  ) {
-    return { ordered: last.ordered, incomplete: false };
-  }
-
-  function needsMetadata(uid: number) {
-    return !dates.has(uid) || (filter !== undefined && !attachments.has(uid));
-  }
-  const missing = matches.filter(needsMetadata);
-  if (dates.size + missing.length > INDEX_LIMIT) {
-    // At capacity, a few arrivals would otherwise force a full refetch on the next page.
-    // Drop the saved order before eviction in case the following FETCH fails.
-    indexes.delete(client);
-    if (matches.length <= INDEX_LIMIT) {
-      const keep = new Set(matches);
-      dates.forEach((_, uid) => {
-        if (keep.has(uid)) return;
-        dates.delete(uid);
-        attachments.delete(uid);
-      });
-    }
-  }
-  // A larger date window on a later page can promote imported mail onto an
-  // earlier page. Rank all matches before slicing, including very old UIDs.
-  await fetchIndexMetadata(client, index, missing, { withAttachments: filter !== undefined });
-  const incomplete = missing.some(needsMetadata);
-  // IMAP SEARCH has no portable attachment criterion. Check BODYSTRUCTURE before paging.
-  const ordered = matches.filter((uid) => filter === undefined || attachments.get(uid) === filter);
-  const time = (uid: number) => dates.get(uid) ?? -Infinity;
-  ordered.sort((a, b) => time(b) - time(a) || b - a);
-  if (!incomplete && index.uidValidity && dates.size <= INDEX_LIMIT) {
-    indexes.set(client, { ...index, last: { matches, filter, ordered } });
-  }
-  return { ordered, incomplete };
 }
 
 function messageToEmailMeta(msg: Record<string, unknown>, preview?: string): EmailMeta {
@@ -1046,8 +742,7 @@ async function pageMatches(
   }: { page?: number; pageSize?: number; hasAttachment?: boolean },
 ): Promise<PaginatedResult<EmailMeta>> {
   const { uids, truncated } = await searchUids(client, search);
-  const index = mailIndex(client, mailbox);
-  const { ordered, incomplete } = await indexMatches(client, index, uids, hasAttachment);
+  const { ordered, incomplete } = await indexMatches(client, mailbox, uids, hasAttachment);
   const start = (page - 1) * pageSize;
   const ids = ordered.slice(start, start + pageSize);
   const items = ids.length ? await fetchPage(client, ids) : [];
@@ -1171,6 +866,31 @@ async function messageToEmail(
     attachments: extractAttachments(msg.bodyStructure),
     headers,
   };
+}
+
+async function fetchEmails(client: ImapFlow, uids: string[] | number[]): Promise<Email[]> {
+  if (!uids.length) return [];
+  // messageToEmail downloads body parts, and a command issued while a FETCH iterator is open
+  // never starts, so the rows are collected first.
+  const rows = await client.fetchAll(
+    uids.join(','),
+    {
+      uid: true,
+      envelope: true,
+      flags: true,
+      bodyStructure: true,
+      headers: MESSAGE_HEADER_FIELDS,
+    },
+    { uid: true },
+  );
+  const emails: Email[] = [];
+  // eslint-disable-next-line no-restricted-syntax
+  for (const msg of rows) {
+    const raw = msg as unknown as Record<string, unknown>;
+    // eslint-disable-next-line no-await-in-loop
+    emails.push(await messageToEmail(raw, client, msg.uid));
+  }
+  return emails;
 }
 
 /**
@@ -1392,27 +1112,7 @@ export default class ImapService {
 
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      // messageToEmail downloads body parts, and a command issued while a FETCH iterator is open
-      // never starts, so the rows are collected first.
-      const rows = await client.fetchAll(
-        uidList.join(','),
-        {
-          uid: true,
-          envelope: true,
-          flags: true,
-          bodyStructure: true,
-          headers: MESSAGE_HEADER_FIELDS,
-        },
-        { uid: true },
-      );
-      const emails: Email[] = [];
-      // eslint-disable-next-line no-restricted-syntax
-      for (const msg of rows) {
-        const raw = msg as unknown as Record<string, unknown>;
-        // eslint-disable-next-line no-await-in-loop
-        emails.push(await messageToEmail(raw, client, raw.uid as number));
-      }
-      return emails;
+      return await fetchEmails(client, uidList);
     } finally {
       lock.release();
     }
@@ -2140,52 +1840,18 @@ export default class ImapService {
 
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      // Fetch bodyStructure to find the MIME part
       const msg = await client.fetchOne(uidText, { uid: true, bodyStructure: true }, { uid: true });
 
       if (!msg) {
         throw new Error(`Email ${emailId} not found in ${mailbox}`);
       }
 
-      // Names come from the sender's BODYSTRUCTURE and may carry newlines and instructions, so an
-      // error, which is otherwise the tool's own sentence, fences every name it repeats.
-      const name = delimitUntrusted(filename);
-      const attachments = listAttachmentParts(msg.bodyStructure);
-      const matches = attachments.filter((a) => a.filename === filename);
-      if (matches.length === 0) {
-        const available = attachments.map((a) => a.filename).join(', ');
-        throw new Error(
-          `Attachment ${name} not found. Available: ${available ? delimitUntrusted(available) : 'none'}`,
-        );
-      }
-      if (matches.length > 1) {
-        throw new Error(
-          `Attachment name ${name} matches ${matches.length} attachments in email ${uidText} (MIME parts ${matches.map((a) => a.part).join(', ')}); refusing to guess which one to return.`,
-        );
-      }
-      const [attachment] = matches;
-      const { encodedSize } = attachment;
-      const limitMb = Math.round(maxSizeBytes / 1024 / 1024);
-
-      // Without a size the cap below would compare nothing and let any part through.
-      if (encodedSize === undefined) {
-        throw new Error(
-          `Attachment ${name} reports no valid size in the message structure; refusing to download it against the ${limitMb}MB limit`,
-        );
-      }
-
-      // The encoded size, not the decoded estimate: the inline cap bounds the base64 response.
-      if (encodedSize > maxSizeBytes) {
-        // Leads with the size get_email showed, so a "~3.7MB" file refused at 5MB reads as one story.
-        const shown = attachmentMeta(attachment);
-        const encoded = `${formatSize(encodedSize)} encoded`;
-        const size = shown.sizeIsEstimate ? `~${formatSize(shown.size)} (${encoded})` : encoded;
-        throw new Error(`Attachment ${name} is ${size}, exceeds ${limitMb}MB limit`);
-      }
-
-      if (!attachment.part) {
-        throw new Error(`Could not locate MIME part for ${name}`);
-      }
+      const { attachment, name, limitMb } = attachmentForDownload(
+        msg.bodyStructure,
+        uidText,
+        filename,
+        maxSizeBytes,
+      );
 
       // The reported size is the server's claim. The bytes are returned base64-encoded, so the
       // cap also holds for that form: 7bit, 8bit and binary parts grow by a third in it. savePath
@@ -2335,42 +2001,8 @@ export default class ImapService {
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      const { uids: uidList, truncated } = await findThreadUids(client, messageId);
-      if (uidList.length === 0) {
-        return {
-          threadId: messageId,
-          messages: [],
-          participants: [],
-          messageCount: 0,
-          truncated,
-        };
-      }
-
-      // Fetch full content for all thread messages
-      const range = uidList.join(',');
-      const messages: Email[] = [];
-
-      // imapflow runs one command at a time and a FETCH stays in flight until
-      // its loop ends, so the body downloads in messageToEmail must start after it.
-      const rows = await client.fetchAll(
-        range,
-        {
-          uid: true,
-          envelope: true,
-          flags: true,
-          bodyStructure: true,
-          headers: MESSAGE_HEADER_FIELDS,
-        },
-        { uid: true },
-      );
-      // eslint-disable-next-line no-restricted-syntax
-      for (const msg of rows) {
-        const raw = msg as unknown as Record<string, unknown>;
-        // eslint-disable-next-line no-await-in-loop
-        messages.push(await messageToEmail(raw, client, raw.uid as number));
-      }
-
-      // Sort chronologically
+      const { uids, truncated } = await findThreadUids(client, messageId);
+      const messages = await fetchEmails(client, uids);
       messages.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
       // Extract unique participants

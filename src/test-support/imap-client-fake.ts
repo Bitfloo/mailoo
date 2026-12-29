@@ -2,7 +2,7 @@
 
 import { Readable } from 'node:stream';
 
-import type { ImapFlow } from 'imapflow';
+import type { FetchQueryObject, ImapFlow } from 'imapflow';
 import type { Mock } from 'vitest';
 
 import type { IConnectionManager } from '../connections/types.js';
@@ -196,13 +196,20 @@ export function fetchServesRows(
   client: MockImapClient,
   rows: ({ uid: number } & Record<string, unknown>)[],
 ) {
-  client.fetch.mockImplementation((range: string, _query: unknown, options?: { uid?: boolean }) => {
+  client.fetch.mockImplementation(async function* fetchRows(
+    range: string,
+    query: FetchQueryObject,
+    options?: { uid?: boolean },
+  ) {
     requireUidRange('fetch', range, options);
     const uids = new Set(range.split(',').map(Number));
-    async function* uidFetch() {
-      yield* rows.filter((row) => uids.has(row.uid)).sort((a, b) => a.uid - b.uid);
+    const selected = rows.filter((row) => uids.has(row.uid)).sort((a, b) => a.uid - b.uid);
+    for (const row of selected) {
+      // The index and page FETCHes request BODYSTRUCTURE independently for the same UID.
+      const result: typeof row = { ...row };
+      if (!query.bodyStructure) delete result.bodyStructure;
+      yield result;
     }
-    return uidFetch();
   });
 }
 
