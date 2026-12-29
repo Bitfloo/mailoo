@@ -83,6 +83,13 @@ export async function assertOwnDirectory(dir: string, what: string): Promise<voi
   }
 }
 
+export async function ensureAttachmentDirectory(dir: string): Promise<void> {
+  const description = 'calendar attachments directory';
+  await assertOwnDirectory(dir, description);
+  await ensurePrivateDir(dir);
+  await assertOwnDirectory(dir, description);
+}
+
 export async function restrictFileMode(handle: fs.FileHandle, mode: number): Promise<void> {
   // eslint-disable-next-line no-bitwise
   if (process.platform !== 'win32' && (mode & 0o077) !== 0) await handle.chmod(PRIVATE_FILE_MODE);

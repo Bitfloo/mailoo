@@ -9,14 +9,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
 import { mailboxIdentity } from './mailbox-identity.js';
-import ensurePrivateDir, { assertOwnDirectory } from './private-dir.js';
-
-export async function ensureAttachmentDirectory(dir: string): Promise<void> {
-  const description = 'calendar attachments directory';
-  await assertOwnDirectory(dir, description);
-  await ensurePrivateDir(dir);
-  await assertOwnDirectory(dir, description);
-}
+import { ensureAttachmentDirectory } from './private-dir.js';
 
 /**
  * A UID repeats across mailboxes. The mailbox goes in as a hash because its name can be longer

@@ -34,7 +34,6 @@ import type {
   SenderStat,
 } from '../types/index.js';
 import { parseSenderAuth } from '../utils/auth-headers.js';
-import { ensureAttachmentDirectory } from '../utils/calendar-attachments.js';
 import {
   BASE64_QUANTUM_BYTES,
   BASE64_QUANTUM_CHARS,
@@ -48,7 +47,11 @@ import formatSize from '../utils/format-size.js';
 import toIsoDate from '../utils/iso-date.js';
 import compileRfc822, { messageAddresses } from '../utils/mail-compose.js';
 import MAX_MIME_DEPTH from '../utils/mime-depth.js';
-import { tightenFilesIn, writePrivateFile } from '../utils/private-dir.js';
+import {
+  ensureAttachmentDirectory,
+  tightenFilesIn,
+  writePrivateFile,
+} from '../utils/private-dir.js';
 import {
   checkUidValidity,
   fetchPresentUids,
