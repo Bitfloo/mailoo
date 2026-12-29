@@ -21,10 +21,10 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 |-----------|--------|-------|
 | ENVELOPE fetching for listings | ✅ Done | `imap.service.ts` — uses `{ envelope: true }` |
 | BODYSTRUCTURE for attachment detection | ✅ Done | `imap.service.ts` — uses `{ bodyStructure: true }` |
-| Selective MIME part fetching | ✅ Done | Message reads and arrival classification share MIME part selection in `imap.service.ts` (P2.1). |
+| Selective MIME part fetching | ✅ Done | Message reads and arrival classification share MIME part selection in [`imap-mime.ts`](../src/services/imap-mime.ts) (P2.1). |
 | Date order across pages | ✅ Done | List and search share an index of message dates and attachment presence. See [paging](#paging-and-metadata) below. |
-| Bounded preview part fetch | ✅ Done | `imap.service.ts` — after the page FETCH, `listEmails()` and `searchEmails()` fetch the first `PREVIEW_PART_MAX_BYTES` of each message's text part, one partial FETCH per text section on the page, decode its transfer encoding and charset (`decodePartPrefix`), and cap the preview at `PREVIEW_MAX_CHARS` |
-| Body truncation & quote/signature stripping | ✅ Done | `email-body.ts`, `emails.tool.ts`, `thread.tool.ts` — default `format="text"` converts HTML to plain text; `format="stripped"` also cuts the signature and drops `>` quote lines (`stripReplyChain`); a default 20,000-character cap applies when `maxLength` is omitted (`applyBodyFormatWithDefaultCap`) |
+| Bounded preview part fetch | ✅ Done | After the page FETCH, `fetchPreviews()` in `imap-mime.ts` reads a bounded prefix per text section. It allows extra room for embedded headers, decodes up to `PREVIEW_PART_MAX_BYTES` of text and returns at most `PREVIEW_MAX_CHARS` characters. |
+| Body truncation & quote/signature stripping | ✅ Done | `email-render.ts` uses `applyBodyFormatWithDefaultCap` in `email-body.ts`. The default `format="text"` converts HTML to plain text. `format="stripped"` also removes the signature and quoted lines. See P2.3 for the default cap. |
 | Real-time IMAP IDLE watcher | ✅ Done | `watcher.service.ts` (`WatcherService`) — dedicated IDLE connections per monitored folder with exponential backoff reconnect (`1s` → `60s`) |
 | Nodemailer SMTP connection pooling | ✅ Done | `manager.ts` — `pool: true` enabled by default (`max_connections = 1`, `max_messages = 100`) |
 | Batch flag, move & delete operations | ✅ Done | `imap.service.ts` — `bulkSetFlags()` / `bulkMove()` / `bulkDelete()` using UID ranges (`ids.join(',')`) |
@@ -82,7 +82,7 @@ const transport = nodemailer.createTransport({
 List and search order the full match set by date and UID. Mailoo fetches missing
 metadata in batches and retains dates and attachment presence for the most recent
 folder per connection. See `INDEX_BATCH` and `INDEX_LIMIT` in
-[`imap.service.ts`](../src/services/imap.service.ts) for the batch and retention limits.
+[`imap-index.ts`](../src/services/imap-index.ts) for the batch and retention limits.
 A folder or UIDVALIDITY change drops the index. When an update would exceed the limit,
 Mailoo first removes entries outside the current result if the result itself fits.
 Without a valid UIDVALIDITY or for a result over the limit, Mailoo sorts the full
@@ -105,7 +105,7 @@ These improvements reduce AI context window consumption — the true bottleneck.
 
 **Impact**: High | **Effort**: Medium
 
-In `src/services/imap.service.ts`, `findTextMimeLeaves()` selects the message's own plain text and HTML. If both are missing, it looks for the first embedded message with text. It skips attachments.
+In `src/services/imap-mime.ts`, `findTextMimeLeaves()` selects the message's own plain text and HTML. If both are missing, it looks for the first embedded message with text. It skips attachments.
 
 - `messageToEmail()` downloads the selected parts. If neither exists and no source is available, it requests a prefix of the message source bounded by `FALLBACK_SOURCE_MAX_BYTES`.
 - `getArrivalData()` reads headers and MIME structure in one read-only FETCH. It downloads text parts only when `includeBody` is enabled and never falls back to the full source.

@@ -119,15 +119,14 @@ export function findTextMimeLeaves(
   for (const { part, body, depth: at } of embedded) {
     const mime = mimeTypeOf(body);
     const multipart = mime.startsWith('multipart/');
-    if (multipart || mime.startsWith('text/')) {
-      const leaves = findTextMimeLeaves(body, part, at + 1);
-      if (leaves.plain || leaves.html) {
-        if (multipart) return leaves;
-        return {
-          plain: wholeMessageLeaf(part, leaves.plain),
-          html: wholeMessageLeaf(part, leaves.html),
-        };
-      }
+    const leaves =
+      multipart || mime.startsWith('text/') ? findTextMimeLeaves(body, part, at + 1) : undefined;
+    if (leaves?.plain || leaves?.html) {
+      if (multipart) return leaves;
+      return {
+        plain: wholeMessageLeaf(part, leaves.plain),
+        html: wholeMessageLeaf(part, leaves.html),
+      };
     }
   }
   return {};
