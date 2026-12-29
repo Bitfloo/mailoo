@@ -11,6 +11,44 @@ Mailoo is a fork of [email-mcp](https://github.com/codefuturist/email-mcp);
 its history before the fork is at the end of this file.
 
 - - -
+## [v0.3.7](https://github.com/bitfloo/mailoo/compare/v0.3.6..v0.3.7) - 2026-12-29
+
+Mailoo 0.3.7 keeps search results in order across pages, sends the complete draft and tells you when a mail server accepted only part of a request. Existing MCP tool names, input parameters and resource URIs stay the same.
+
+### Search and filing
+
+- `list_emails` and `search_emails` sort by message date across the entire result set. Newer dates come first, higher UIDs break ties and undated messages come last. If a message disappears during a fetch, the page carries a warning. [#171](https://github.com/Bitfloo/mailoo/pull/171)
+- On large folders, Mailoo reuses dates and attachment flags while the index is valid. When new mail arrives, it can evict old entries and fetch only the missing metadata.
+- Filter-only searches work without a query. Invalid dates fail before IMAP SEARCH, and fractional size limits keep their strict byte boundaries.
+- `find_email_folder` returns the message ID for each real folder. Pass the folder and its ID together when moving or deleting mail found through a virtual folder.
+- Mailoo reports missing UIDs and incomplete moves, flag changes and deletions as errors. After an interrupted automatic filing, Mailoo remembers the affected message across restarts. [Filing recovery](https://github.com/Bitfloo/mailoo/blob/v0.3.7/README.md#interrupted-filing)
+
+### Reading, sending and calendar events
+
+- `get_thread` warns when a lookup limit leaves a conversation incomplete. With `newestFirst=true`, only the newest message includes a body.
+- `get_email` reads text from inline forwarded messages. In `format=full`, plain text is escaped and HTML is filtered to remove active content and automatic resource loads. [#146](https://github.com/Bitfloo/mailoo/pull/146) · [#151](https://github.com/Bitfloo/mailoo/pull/151)
+- `send_draft` carries attachments, inline images and hidden Bcc recipients through delivery. An unreadable draft stays in Drafts. Replies follow the sender’s `Reply-To` when present. [#175](https://github.com/Bitfloo/mailoo/pull/175)
+- Arrival hooks now list the same `To` recipients as the message reader. A group name no longer adds an empty address to the list.
+- Calendar rules skip cancellations and meeting replies, keep complete Zoom links and use `Message-ID` to recognize a moved invitation within the same account.
+
+### Behaviour changes
+
+- **Use one mailbox per recipient.** A malformed or ambiguous entry stops delivery before SMTP. For replies and drafts, the error identifies the field and position to correct. [#176](https://github.com/Bitfloo/mailoo/pull/176)
+- **Retry only refused addresses.** When SMTP accepts some recipients, Mailoo reports which ones it refused. If a scheduled send stops with **Delivery unknown**, check Sent and confirm delivery before resending.
+- **Check scheduled jobs when enabling read-only mode.** `mailoo scheduler check` leaves the queue untouched in read-only mode. Give cron or launchd the same setting as the MCP server. Overdue messages become eligible when writes resume.
+- During graceful shutdown, HTTP and stdio wait for the active queue check before closing mail connections. The existing 10-second shutdown deadline still applies.
+- **Smithery users can disable arrival hooks** by setting `MCP_EMAIL_HOOK_ACCOUNTS` to an empty string. Omitting it allows all configured accounts. [#180](https://github.com/Bitfloo/mailoo/pull/180)
+
+### Client setup and storage
+
+- The MCP `initialize` response now explains how to handle sender-provided text, mailbox-specific IDs and account selection. It also tells clients which actions can be previewed or whether the server is read-only.
+- Running `mailoo install` again preserves environment settings on an existing local command, including `MCP_EMAIL_READ_ONLY` and `MCP_EMAIL_TOOLSET`. Changing mail hosts restores certificate checks.
+- Streamable HTTP sessions start their idle timer after a request finishes. A long mailbox operation no longer consumes the next idle interval.
+- On POSIX, Mailoo restores owner-only permissions when renewing a lock. Queue and calendar attachment checks reject linked or foreign directories. [Storage and platform limits](https://github.com/Bitfloo/mailoo/blob/v0.3.7/SECURITY.md#security-considerations) · [#155](https://github.com/Bitfloo/mailoo/issues/155) · [#179](https://github.com/Bitfloo/mailoo/pull/179)
+- The mail transports now use Nodemailer 11.2.0 and ImapFlow 2.15.2. Regression checks cover STARTTLS negotiation and large recipient lists. [#177](https://github.com/Bitfloo/mailoo/pull/177)
+
+- - -
+
 ## [v0.3.6](https://github.com/bitfloo/mailoo/compare/v0.3.5..v0.3.6) - 2026-11-24
 #### 🐛 Bug Fixes
 - (**deps**) require imapflow 2.12 for the strict SEARCH option (#140) - ([84b5bff](https://github.com/bitfloo/mailoo/commit/84b5bffa71a079125704ac9b9386369dfb353a05)) - Mike
