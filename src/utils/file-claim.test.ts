@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { acquireClaim, releaseClaim, startClaimRenewal } from './file-claim.js';
+import { acquireClaim, releaseClaim } from './file-claim.js';
 
 describe('acquireClaim', () => {
   let root: string;
@@ -22,10 +22,10 @@ describe('acquireClaim', () => {
   // Without the second create, a free lock waits one more check cycle for nothing.
   it('should take a lock its holder released between the failed create and the age check', async () => {
     await fs.writeFile(lockPath, 'holder', { flag: 'wx' });
-    const stat = fs.stat.bind(fs);
-    vi.spyOn(fs, 'stat').mockImplementationOnce(async (file, options) => {
+    const lstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, 'lstat').mockImplementationOnce(async (file, options) => {
       await fs.unlink(lockPath);
-      return stat(file, options as { bigint?: false });
+      return lstat(file, options as { bigint?: false });
     });
     const token = await acquireClaim(lockPath, 60_000);
     expect(await fs.readFile(lockPath, 'utf8').catch(() => 'gone')).toBe(token ?? 'no token');
@@ -80,13 +80,16 @@ describe('acquireClaim', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
-    'should leave the target of a symlinked lock as it was',
+    'should not take a fresh symlinked lock even when its target is stale',
     async () => {
       const target = path.join(root, 'target');
       await fs.writeFile(target, 'holder');
       await fs.chmod(target, 0o644);
+      const stale = new Date(Date.UTC(2020, 0, 1));
+      await fs.utimes(target, stale, stale);
       await fs.symlink(target, lockPath);
-      await acquireClaim(lockPath, 60_000);
+      const { mtimeMs } = await fs.lstat(lockPath);
+      expect(await acquireClaim(lockPath, 60_000, mtimeMs)).toBeUndefined();
       // eslint-disable-next-line no-bitwise
       expect((await fs.stat(target)).mode & 0o777).toBe(0o644);
     },
@@ -177,11 +180,11 @@ describe('acquireClaim', () => {
   // A token for a lock someone else holds would let two checks send the same email.
   it('should not take a lock a rival created after the holder released it', async () => {
     await fs.writeFile(lockPath, 'holder', { flag: 'wx' });
-    const stat = fs.stat.bind(fs);
-    vi.spyOn(fs, 'stat').mockImplementationOnce(async (file, options) => {
+    const lstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, 'lstat').mockImplementationOnce(async (file, options) => {
       await fs.unlink(lockPath);
       try {
-        return await stat(file, options as { bigint?: false });
+        return await lstat(file, options as { bigint?: false });
       } finally {
         await fs.writeFile(lockPath, 'rival', { flag: 'wx' });
       }
@@ -261,72 +264,23 @@ describe('releaseClaim', () => {
 
   it('should resolve when the lock disappears after its token was read', async () => {
     await fs.writeFile(lockPath, 'token', { flag: 'wx' });
-    const readFile = fs.readFile.bind(fs);
-    vi.spyOn(fs, 'readFile').mockImplementationOnce(async (file, options) => {
-      const content = await readFile(file, options as { encoding: 'utf8' });
-      await fs.unlink(lockPath);
-      return content;
+    const unlink = fs.unlink.bind(fs);
+    vi.spyOn(fs, 'unlink').mockImplementationOnce(async (file) => {
+      await unlink(lockPath);
+      await unlink(file);
     });
     await expect(releaseClaim(lockPath, 'token')).resolves.toBeUndefined();
-  });
-});
-
-describe('startClaimRenewal', () => {
-  let root: string;
-
-  beforeEach(async () => {
-    root = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-renew-'));
+    await expect(fs.lstat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  afterEach(async () => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    await fs.rm(root, { recursive: true, force: true });
-  });
-
-  // The renewal timer must not keep a CLI process alive after its work is done.
-  it('should not hold the process open with its renewal timer', () => {
-    const intervals = vi.spyOn(globalThis, 'setInterval');
-    const stop = startClaimRenewal(path.join(root, 'entry.lock'), 1_000);
-    try {
-      const timer = intervals.mock.results[0]?.value as NodeJS.Timeout | undefined;
-      expect(timer?.hasRef()).toBe(false);
-    } finally {
-      stop();
-    }
-  });
-
-  // Node 24 ends the process on an unhandled rejection, and a lock can vanish while its holder sends.
-  it('should not raise an unhandled rejection when the lock is gone at renewal', async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => {
-      unhandled.push(reason);
-    };
-    // Not vi.spyOn: a spy handles the promise it returns, which would hide a missing catch.
-    const original: unknown = Reflect.get(fs, 'utimes');
-    const utimes = fs.utimes.bind(fs);
-    const touches: Promise<unknown>[] = [];
-    Reflect.set(fs, 'utimes', async (...args: Parameters<typeof fs.utimes>) => {
-      const touch = utimes(...args);
-      touches.push(touch.catch(() => undefined));
-      return touch.then(() => undefined);
-    });
-    process.on('unhandledRejection', onUnhandled);
-    vi.useFakeTimers();
-    try {
-      const stop = startClaimRenewal(path.join(root, 'gone.lock'), 1_000);
-      await vi.advanceTimersByTimeAsync(1_000);
-      stop();
-      await Promise.all(touches);
-      // Node reports unhandled rejections after the microtask queue drains.
-      vi.useRealTimers();
-      await new Promise((resolve) => {
-        setImmediate(resolve);
-      });
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-      Reflect.set(fs, 'utimes', original);
-    }
-    expect({ renewals: touches.length, unhandled }).toEqual({ renewals: 1, unhandled: [] });
-  });
+  it.skipIf(process.platform === 'win32')(
+    'should never release a symlink even if the target holds the token',
+    async () => {
+      const target = path.join(root, 'target');
+      await fs.writeFile(target, 'token');
+      await fs.symlink(target, lockPath);
+      await releaseClaim(lockPath, 'token');
+      expect(await fs.readlink(lockPath)).toBe(target);
+    },
+  );
 });

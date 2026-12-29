@@ -28,7 +28,6 @@ if (queueFromHome.startsWith('..') || path.isAbsolute(queueFromHome)) {
 
 export const {
   default: SchedulerService,
-  CLAIM_RENEW_MS,
   MAX_ATTEMPTS,
   MAX_PENDING_SCHEDULES,
   MAX_SCHEDULE_AHEAD_MS,

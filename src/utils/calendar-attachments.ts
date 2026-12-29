@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { CALENDAR_ATTACHMENTS_DIR } from '../config/xdg.js';
 import { mailboxIdentity } from './mailbox-identity.js';
-import ensurePrivateDir from './private-dir.js';
+import { ensureAttachmentDirectory } from './private-dir.js';
 
 /**
  * A UID repeats across mailboxes. The mailbox goes in as a hash because its name can be longer
@@ -34,6 +34,6 @@ export default async function prepareCalendarAttachmentDir(
   emailId: string,
   mailbox = 'INBOX',
 ): Promise<string> {
-  await ensurePrivateDir(CALENDAR_ATTACHMENTS_DIR);
+  await ensureAttachmentDirectory(CALENDAR_ATTACHMENTS_DIR);
   return calendarAttachmentFolder(account, emailId, mailbox);
 }

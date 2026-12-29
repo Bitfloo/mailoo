@@ -77,9 +77,8 @@ async function startScriptedServer(answer: FetchAnswer) {
 }
 
 /**
- * A BODY[TEXT] literal announced at `literalBytes`. Its octets are sent only when `sendOctets` is
- * set, so an announced size the client must refuse costs no transfer; otherwise the server hangs
- * up right after the announcement.
+ * Withhold the BODY[TEXT] octets for oversized literals so only the announcement can trigger
+ * the refusal.
  */
 function literalAnswer(literalBytes: number, sendOctets: boolean): FetchAnswer {
   return (socket, tag) => {
@@ -87,29 +86,17 @@ function literalAnswer(literalBytes: number, sendOctets: boolean): FetchAnswer {
     if (sendOctets) {
       socket.write(Buffer.alloc(literalBytes, 0x61));
       socket.write(`)\r\n${tag} OK fetched\r\n`);
-    } else {
-      // A client that waits for the octets then sees the connection close instead.
-      socket.end();
     }
   };
 }
 
-/** A FETCH line with no literal, `lineBytes` long before its CRLF, from a server that then hangs up. */
-function longLineAnswer(lineBytes: number): FetchAnswer {
-  return (socket) => {
-    const head = '* 1 FETCH (UID 1 BODY[TEXT] "';
-    socket.write(head);
-    socket.write(Buffer.alloc(lineBytes - head.length - 2, 0x61));
-    socket.end('")\r\n');
-  };
-}
-
-/** One FETCH response carrying a full first literal, then announcing a second one and hanging up. */
+/** The client must reject the second literal on its announcement, before receiving its octets. */
 function twoLiteralAnswer(firstBytes: number, secondBytes: number): FetchAnswer {
   return (socket) => {
     socket.write(`* 1 FETCH (UID 1 BODY[1] {${firstBytes}}\r\n`);
     socket.write(Buffer.alloc(firstBytes, 0x61));
-    socket.end(` BODY[2] {${secondBytes}}\r\n`);
+    // EOF can tear down imapflow's parser while it is still draining the first literal.
+    socket.write(` BODY[2] {${secondBytes}}\r\n`);
   };
 }
 
@@ -158,6 +145,11 @@ async function fetchWith(answer: FetchAnswer, extra: Record<string, unknown> = {
     ...buildImapFlowOptions(account, extra),
     auth: { user: account.username, pass: 'not-a-secret' },
   });
+  // A client that waits for the withheld octets must still be closed when the test times out.
+  onTestFinished(async () => {
+    client.close();
+    await server.close();
+  });
   let connectionError: string | undefined;
   client.on('error', (err: { code?: string }) => {
     connectionError = err.code;
@@ -169,9 +161,6 @@ async function fetchWith(answer: FetchAnswer, extra: Record<string, unknown> = {
     return { length: message ? message.bodyParts?.get('text')?.length : undefined };
   } catch {
     return { connectionError };
-  } finally {
-    client.close();
-    await server.close();
   }
 }
 
@@ -212,7 +201,7 @@ describe('IMAP literal ceiling', () => {
 // The literal ceiling alone leaves imapflow's other defaults: a 1 GiB line and a 2 GiB response.
 describe('IMAP response ceilings', () => {
   it('should refuse a line without a literal one byte over 64 MiB', async () => {
-    expect(await fetchWith(longLineAnswer(IMAP_MAX_LITERAL_BYTES + 1))).toEqual({
+    expect(await fetchWith(quotedLineAnswer(IMAP_MAX_LITERAL_BYTES + 1))).toEqual({
       connectionError: 'LineTooLarge',
     });
   });
@@ -259,7 +248,7 @@ describe('IMAP response ceilings', () => {
   });
 
   it('should keep the line ceiling when a caller passes an unlimited one', async () => {
-    expect(await fetchWith(longLineAnswer(IMAP_MAX_LITERAL_BYTES + 1), unlimited)).toEqual({
+    expect(await fetchWith(quotedLineAnswer(IMAP_MAX_LITERAL_BYTES + 1), unlimited)).toEqual({
       connectionError: 'LineTooLarge',
     });
   });

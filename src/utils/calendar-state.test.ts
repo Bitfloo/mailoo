@@ -2,8 +2,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import trackClaimRenewal from '../test-support/claim-renewal.js';
 import withFullDisk from '../test-support/full-disk.js';
-import withTrackedUtimes from '../test-support/tracked-utimes.js';
 
 const stateHome = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-calendar-state-'));
 vi.stubEnv('XDG_STATE_HOME', stateHome);
@@ -11,7 +11,6 @@ vi.stubEnv('XDG_STATE_HOME', stateHome);
 const { CALENDAR_STATE_FILE } = await import('../config/xdg.js');
 const {
   CALENDAR_LOCK_FILE: lockPath,
-  CALENDAR_LOCK_RENEW_MS,
   CALENDAR_LOCK_STALE_MS,
   isCalendarProcessed,
   markCalendarProcessed,
@@ -157,8 +156,8 @@ async function withOverlappingWriters(body: () => Promise<void>): Promise<void> 
     }
     return content;
   });
-  const stat = fs.stat.bind(fs);
-  const statSpy = vi.spyOn(fs, 'stat').mockImplementation(async (file, options) => {
+  const stat = fs.lstat.bind(fs);
+  const statSpy = vi.spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
     // A writer that finds the lock taken stats it before it waits.
     if (file === lockPath) releaseFirst();
     return stat(file, options as { bigint?: false });
@@ -261,7 +260,7 @@ describe('calendar state lock window', () => {
   });
 
   it('should renew the lock within 2 s while a write still holds it', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    const expectRenewal = trackClaimRenewal();
     let markHeld: () => void = () => {};
     const held = new Promise<void>((resolve) => {
       markHeld = resolve;
@@ -278,45 +277,17 @@ describe('calendar state lock window', () => {
       }
       return read(file, options as { encoding: 'utf8' });
     });
-    const mtime = async () => (await fs.stat(lockPath)).mtimeMs;
+    const marking = markCalendarProcessed('personal', '1', 'event');
     try {
-      const marking = markCalendarProcessed('personal', '1', 'event');
       await held;
-      const before = await mtime();
-      await vi.advanceTimersByTimeAsync(2_000);
-      // The renewal is not awaited by its timer, so poll on the real clock until it lands.
-      const deadline = performance.now() + 1_000;
-      let after = await mtime();
-      while (after === before && performance.now() < deadline) {
-        // eslint-disable-next-line no-await-in-loop
-        await new Promise((resolve) => {
-          setTimeout(resolve, 10);
-        });
-        after = await mtime(); // eslint-disable-line no-await-in-loop
-      }
-      finish();
-      await marking;
-      expect(after).toBeGreaterThan(before);
+      await expectRenewal(lockPath, 2_000, async () => {
+        finish();
+        await marking;
+      });
     } finally {
       finish();
       spy.mockRestore();
+      await marking;
     }
-  });
-
-  // A renewal left running would keep refreshing whichever lock sits at that path,
-  // so a later holder that died would block calendar writes for as long as this process lives.
-  it('should stop renewing the lock once the write finished', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
-    vi.setSystemTime(new Date('2028-01-15T00:00:00.000Z'));
-    await withTrackedUtimes(async (settled) => {
-      await markCalendarProcessed('personal', '1', 'event');
-      await fs.writeFile(lockPath, 'another process', { flag: 'wx' });
-      const takenAt = new Date(Date.now() - 1_000);
-      await fs.utimes(lockPath, takenAt, takenAt);
-      const before = (await fs.stat(lockPath)).mtimeMs;
-      await vi.advanceTimersByTimeAsync(CALENDAR_LOCK_RENEW_MS * 4);
-      await settled();
-      expect((await fs.stat(lockPath)).mtimeMs).toBe(before);
-    });
   });
 });

@@ -83,6 +83,18 @@ export async function assertOwnDirectory(dir: string, what: string): Promise<voi
   }
 }
 
+export async function ensureAttachmentDirectory(dir: string): Promise<void> {
+  const description = 'calendar attachments directory';
+  await assertOwnDirectory(dir, description);
+  await ensurePrivateDir(dir);
+  await assertOwnDirectory(dir, description);
+}
+
+export async function restrictFileMode(handle: fs.FileHandle, mode: number): Promise<void> {
+  // eslint-disable-next-line no-bitwise
+  if (process.platform !== 'win32' && (mode & 0o077) !== 0) await handle.chmod(PRIVATE_FILE_MODE);
+}
+
 /**
  * Sets a file that exists to the owner-only mode when group or others have
  * access to it. Not followed through a symlink, never waited on, and a file
@@ -99,8 +111,7 @@ export async function tightenPrivateFile(file: string): Promise<void> {
   }
   try {
     const info = await handle.stat();
-    // eslint-disable-next-line no-bitwise
-    if (info.isFile() && (info.mode & 0o077) !== 0) await handle.chmod(PRIVATE_FILE_MODE);
+    if (info.isFile()) await restrictFileMode(handle, info.mode);
   } catch {
     // Another user's file: not ours to change.
   } finally {
@@ -125,9 +136,7 @@ export async function writePrivateFile(file: string, data: string | Uint8Array):
   try {
     await handle.truncate(0);
     await handle.writeFile(data);
-    const info = await handle.stat();
-    // eslint-disable-next-line no-bitwise
-    if ((info.mode & 0o077) !== 0) await handle.chmod(PRIVATE_FILE_MODE);
+    await restrictFileMode(handle, (await handle.stat()).mode);
   } finally {
     await handle.close();
   }
