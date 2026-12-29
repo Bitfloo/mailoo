@@ -243,15 +243,17 @@ describe('ImapService', () => {
       }
 
       // Calendar attachments are mail content: only their owner may read them.
-      it('should create the destination for its owner only and write the files for their owner only', async () => {
+      it('should create a private destination and files without changing the existing parent', async () => {
         const destDir = path.join(root, 'out');
+        await fs.chmod(root, 0o755);
         await save(destDir);
         const names = await fs.readdir(destDir);
         expect(names.length).toBeGreaterThan(0);
         expect([
+          await modeOf(root),
           await modeOf(destDir),
           ...(await Promise.all(names.map(async (name) => modeOf(path.join(destDir, name))))),
-        ]).toEqual([0o700, ...names.map(() => 0o600)]);
+        ]).toEqual([0o755, 0o700, ...names.map(() => 0o600)]);
       });
 
       it('should set an existing destination left open to others to owner-only', async () => {

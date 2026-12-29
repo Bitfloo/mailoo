@@ -3,26 +3,18 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import trackClaimRenewal from '../test-support/claim-renewal.js';
 import queueId from '../test-support/queue-id.js';
 import {
-  CLAIM_RENEW_MS,
   createService,
   SCHEDULE_CLAIM_SUFFIX,
   STALE_LOCK_MS,
   writeDue,
 } from '../test-support/scheduler-fixtures.js';
-import withTrackedUtimes from '../test-support/tracked-utimes.js';
 
 describe('overlapping queue checks', () => {
-  async function mtimeOf(lockPath: string): Promise<number> {
-    const stat = await fs.stat(lockPath);
-    return stat.mtimeMs;
-  }
-
   it('sends a due email once when a second check runs while SMTP is still sending', async () => {
-    // The claim mtime is the filesystem clock. Fake timers start at that same
-    // time and are not pinned with setSystemTime, so a renewal is a newer mtime.
-    vi.useFakeTimers();
+    const expectRenewal = trackClaimRenewal();
     const queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-renew-'));
     const id = queueId(2);
     const lockPath = path.join(queueDir, `${id}${SCHEDULE_CLAIM_SUFFIX}`);
@@ -42,18 +34,9 @@ describe('overlapping queue checks', () => {
     let sending: Promise<unknown> = Promise.resolve();
     try {
       await writeDue(queueDir, id, 'pending');
-      // No vi.waitFor here: under fake timers each poll moves the clock, so a
-      // renewal due only at the stale window would land inside the wait.
-      let renewed = false;
-      await withTrackedUtimes(async (settled) => {
-        sending = first.service.checkAndSend();
-        await sendStarted;
-        const before = await mtimeOf(lockPath);
-        // Short of one stale window, so a renewal slower than the window would not land.
-        await vi.advanceTimersByTimeAsync(STALE_LOCK_MS - 1);
-        await settled();
-        renewed = (await mtimeOf(lockPath)) > before;
-      });
+      sending = first.service.checkAndSend();
+      await sendStarted;
+      await expectRenewal(lockPath, STALE_LOCK_MS - 1);
       const second = createService(queueDir);
       await second.service.checkAndSend();
       releaseSend({ messageId: '<scheduled@example.com>' });
@@ -61,7 +44,11 @@ describe('overlapping queue checks', () => {
       const calls =
         first.smtp.sendEmail.mock.calls.length + second.smtp.sendEmail.mock.calls.length;
       const sent = await first.service.list({ status: 'sent' });
-      expect({ renewed, calls, sent: sent.length }).toEqual({ renewed: true, calls: 1, sent: 1 });
+      expect({ calls, sent: sent.length, timers: vi.getTimerCount() }).toEqual({
+        calls: 1,
+        sent: 1,
+        timers: 0,
+      });
     } finally {
       releaseSend({ messageId: '<scheduled@example.com>' });
       await sending.catch(() => undefined);
@@ -73,7 +60,7 @@ describe('overlapping queue checks', () => {
   // The sent record is the commit point. A claim that went stale while it is
   // written would let a second check send the email again.
   it('should keep renewing the claim while the sent record is written', async () => {
-    vi.useFakeTimers();
+    const expectRenewal = trackClaimRenewal();
     const queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-renew-record-'));
     const id = queueId(9);
     const lockPath = path.join(queueDir, `${id}${SCHEDULE_CLAIM_SUFFIX}`);
@@ -104,49 +91,16 @@ describe('overlapping queue checks', () => {
     try {
       await writeDue(queueDir, id, 'pending');
       const { service } = createService(queueDir);
-      let renewed = false;
-      await withTrackedUtimes(async (settled) => {
-        checking = service.checkAndSend();
-        await writing;
-        const before = await mtimeOf(lockPath);
-        await vi.advanceTimersByTimeAsync(STALE_LOCK_MS - 1);
-        await settled();
-        renewed = (await mtimeOf(lockPath)) > before;
-      });
+      checking = service.checkAndSend();
+      await writing;
+      await expectRenewal(lockPath, STALE_LOCK_MS - 1);
       releaseWrite();
       await checking;
-      expect(renewed).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       releaseWrite();
       await checking.catch(() => undefined);
       spy.mockRestore();
-      vi.useRealTimers();
-      await fs.rm(queueDir, { recursive: true, force: true });
-    }
-  });
-
-  // A renewal left running would keep a later holder's claim fresh after that
-  // holder died, so the email would stay held back for as long as this process lives.
-  it('should stop renewing the claim once the send finished', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
-    vi.setSystemTime(new Date('2028-01-15T00:00:00.000Z'));
-    const queueDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-sched-renew-stop-'));
-    const id = queueId(8);
-    const lockPath = path.join(queueDir, `${id}${SCHEDULE_CLAIM_SUFFIX}`);
-    try {
-      await writeDue(queueDir, id, 'pending');
-      const { service } = createService(queueDir);
-      await withTrackedUtimes(async (settled) => {
-        await service.checkAndSend();
-        await fs.writeFile(lockPath, 'another check', { flag: 'wx' });
-        const takenAt = new Date(Date.now() - 1_000);
-        await fs.utimes(lockPath, takenAt, takenAt);
-        const before = await mtimeOf(lockPath);
-        await vi.advanceTimersByTimeAsync(CLAIM_RENEW_MS * 2);
-        await settled();
-        expect(await mtimeOf(lockPath)).toBe(before);
-      });
-    } finally {
       vi.useRealTimers();
       await fs.rm(queueDir, { recursive: true, force: true });
     }

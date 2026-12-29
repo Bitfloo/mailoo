@@ -198,6 +198,27 @@ describe("scheduler queue directory that is not the user's own", () => {
     },
   );
 
+  it.skipIf(process.getuid === undefined)(
+    'should reject another user’s queue before counting live schedules or changing permissions',
+    async () => {
+      await fs.mkdir(scheduledDir, { recursive: true });
+      await fs.chmod(scheduledDir, 0o755);
+      await writeDue(scheduledDir, queueId(5), 'pending');
+      ownedBySomeoneElse(scheduledDir);
+      const reads = vi.spyOn(fs, 'readdir');
+      await expect(
+        createService().service.schedule('personal', {
+          to: ['user@example.com'],
+          subject: 'Hello',
+          body: 'Body',
+          sendAt: daysFromNow(2),
+        }),
+      ).rejects.toThrow(/queue directory/);
+      expect(reads.mock.calls.map(([dir]) => dir)).not.toContain(scheduledDir);
+      expect(await modeOf(scheduledDir)).toBe(0o755);
+    },
+  );
+
   it.skipIf(process.platform === 'win32' || process.getuid === undefined)(
     'should not send from a queue directory another user owns',
     async () => {

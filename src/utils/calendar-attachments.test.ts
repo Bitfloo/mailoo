@@ -3,7 +3,7 @@
  * used, so a group member cannot swap that folder for a symlink and catch the write.
  */
 
-import { chmod, lstat, mkdir, readdir, rm, symlink } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, readdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -43,6 +43,7 @@ describe.skipIf(process.platform === 'win32')('prepareCalendarAttachmentDir', ()
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await rm(CALENDAR_ATTACHMENTS_DIR, { recursive: true, force: true });
   });
 
@@ -85,6 +86,47 @@ describe.skipIf(process.platform === 'win32')('prepareCalendarAttachmentDir', ()
     await prepareCalendarAttachmentDir('work', '7');
     expect(await modeOf(CALENDAR_ATTACHMENTS_DIR)).toBe(0o700);
   });
+
+  it.skipIf(process.getuid === undefined)(
+    'should reject another user’s directory before changing its permissions',
+    async () => {
+      await mkdir(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
+      await chmod(CALENDAR_ATTACHMENTS_DIR, 0o775);
+      const { uid } = await lstat(CALENDAR_ATTACHMENTS_DIR);
+      vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+      await expect(prepareCalendarAttachmentDir('work', '7')).rejects.toThrow(
+        /attachments directory/,
+      );
+      expect(await modeOf(CALENDAR_ATTACHMENTS_DIR)).toBe(0o775);
+    },
+  );
+
+  it.each(['before', 'after'])(
+    'should reject a link planted %s mkdir without touching its target',
+    async (when) => {
+      const target = await fs.mkdtemp(path.join(dataHome, 'outside-'));
+      await chmod(target, 0o775);
+      if (when === 'before') {
+        await mkdir(path.dirname(CALENDAR_ATTACHMENTS_DIR), { recursive: true });
+        await symlink(target, CALENDAR_ATTACHMENTS_DIR);
+      } else {
+        vi.spyOn(fs, 'mkdir').mockImplementation(async (dir, options) => {
+          const created = await mkdir(dir, options);
+          if (dir === CALENDAR_ATTACHMENTS_DIR) {
+            await fs.rmdir(dir);
+            await symlink(target, dir);
+          }
+          return created;
+        });
+      }
+      await expect(prepareCalendarAttachmentDir('work', '7')).rejects.toThrow(
+        /attachments directory/,
+      );
+      expect(await modeOf(target)).toBe(0o775);
+      expect(await readdir(target)).toEqual([]);
+      expect(await fs.readlink(CALENDAR_ATTACHMENTS_DIR)).toBe(target);
+    },
+  );
 
   it('should refuse a write when the per-message folder is a symlink under a 0775 parent', async () => {
     const elsewhere = path.join(tmpdir(), `mailoo-cal-planted-${Date.now()}`);

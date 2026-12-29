@@ -6,11 +6,10 @@
  * the leader releases its lock or stops renewing it.
  */
 
-import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { xdg } from '../config/xdg.js';
-import { acquireClaim, errnoCode, releaseClaim } from '../utils/file-claim.js';
+import { acquireClaim, releaseClaim, renewClaim } from '../utils/file-claim.js';
 import ensurePrivateDir from '../utils/private-dir.js';
 
 export const WRITER_LEASE_FILE = path.join(xdg.state, 'mailbox-writers.lock');
@@ -38,15 +37,6 @@ export interface WriterLease {
   release: () => Promise<void>;
 }
 
-async function stillHeld(lockPath: string, token: string): Promise<boolean> {
-  try {
-    return (await fs.readFile(lockPath, 'utf8')) === token;
-  } catch (err) {
-    if (errnoCode(err) === 'ENOENT') return false;
-    throw err;
-  }
-}
-
 export function createWriterLease(options: WriterLeaseOptions): WriterLease {
   const now = options.now ?? Date.now;
   let token: string | undefined;
@@ -67,11 +57,7 @@ export function createWriterLease(options: WriterLeaseOptions): WriterLease {
       await options.onLead();
       return;
     }
-    if (await stillHeld(options.lockPath, token)) {
-      const at = new Date(now());
-      await fs.utimes(options.lockPath, at, at);
-      return;
-    }
+    if (await renewClaim(options.lockPath, token, now())) return;
     token = undefined;
     await options.onLose();
   };

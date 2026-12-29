@@ -32,7 +32,7 @@ export const SCHEDULER_INTERVAL_MS = 60_000;
 export const STALE_LOCK_MS = 5 * 60 * 1000;
 
 // Renew well inside the stale window so only a dead holder's claim goes stale.
-export const CLAIM_RENEW_MS = STALE_LOCK_MS / 5;
+const CLAIM_RENEW_MS = STALE_LOCK_MS / 5;
 
 /** Beside `<id>.json`. Exclusive create (`wx`) is the only claim. */
 export const SCHEDULE_CLAIM_SUFFIX = '.lock';
@@ -202,28 +202,6 @@ function assertAddresses(values: string[] | undefined): void {
   });
 }
 
-/**
- * Failed files stay in this directory and cancel accepts only pending,
- * so they must not consume the cap. The claim file is not a second entry:
- * the queue json stays, with status pending or sending, until send or cancel.
- */
-async function countLiveSchedules(dir: string): Promise<number> {
-  const names = await fs.readdir(dir);
-  const statuses = await Promise.all(
-    names.map(async (name) => {
-      const id = scheduleIdFromFilename(name);
-      if (!id) return undefined;
-      try {
-        const scheduled = await readQueueRecord(queueFile(dir, id));
-        return scheduled.status;
-      } catch {
-        return undefined;
-      }
-    }),
-  );
-  return statuses.filter((status) => status === 'pending' || status === 'sending').length;
-}
-
 function daysInMonth(year: number, month: number): number {
   if (month === 2) {
     const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
@@ -367,8 +345,7 @@ export default class SchedulerService {
     const sendAtDate = parseSendAt(options.sendAt);
 
     return this.enqueueSchedule(async () => {
-      await this.prepareQueue('create');
-      const pendingCount = await countLiveSchedules(this.pendingDir);
+      const pendingCount = await this.countLiveSchedules();
       if (pendingCount >= MAX_PENDING_SCHEDULES) {
         throw new Error(`Too many scheduled emails (maximum ${MAX_PENDING_SCHEDULES})`);
       }
@@ -542,6 +519,29 @@ export default class SchedulerService {
     await prepare(this.sentDir);
   }
 
+  /**
+   * Failed files stay in this directory and cancel accepts only pending,
+   * so they must not consume the cap. The claim file is not a second entry:
+   * the queue json stays, with status pending or sending, until send or cancel.
+   */
+  private async countLiveSchedules(): Promise<number> {
+    await this.prepareQueue('create');
+    const names = await fs.readdir(this.pendingDir);
+    const statuses = await Promise.all(
+      names.map(async (name) => {
+        const id = scheduleIdFromFilename(name);
+        if (!id) return undefined;
+        try {
+          const scheduled = await readQueueRecord(queueFile(this.pendingDir, id));
+          return scheduled.status;
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    return statuses.filter((status) => status === 'pending' || status === 'sending').length;
+  }
+
   private async writeScheduledFile(scheduled: ScheduledEmail): Promise<void> {
     await this.prepareQueue('create');
     const filePath = queueFile(this.pendingDir, scheduled.id);
@@ -553,6 +553,7 @@ export default class SchedulerService {
     if (!id) return { outcome: 'skipped' };
     const filePath = queueFile(this.pendingDir, id);
     let claimToken: string | undefined;
+    let stopRenewal: (() => Promise<void>) | undefined;
 
     try {
       const scheduled = await readQueueRecord(filePath);
@@ -561,12 +562,15 @@ export default class SchedulerService {
 
       claimToken = await claimSchedule(this.pendingDir, id, now);
       if (!claimToken) return { outcome: 'skipped' };
+      // Keep the claim fresh through the sent-record write, not just the SMTP exchange.
+      stopRenewal = startClaimRenewal(lockFile(this.pendingDir, id), claimToken, CLAIM_RENEW_MS);
       if (delivered) return await this.settleDelivered(id);
       return await this.sendIfStillDue(filePath, id, now);
     } catch (err) {
       const errorMsg = errorMessage(err);
       return { outcome: 'failed', error: errorMsg };
     } finally {
+      await stopRenewal?.();
       if (claimToken) await releaseClaim(lockFile(this.pendingDir, id), claimToken);
     }
   }
@@ -605,38 +609,32 @@ export default class SchedulerService {
     };
     await this.writeScheduledFile(sending);
 
-    const stopRenewal = startClaimRenewal(lockFile(this.pendingDir, id), CLAIM_RENEW_MS);
+    let sendResult: SendResult;
     try {
-      let sendResult: SendResult;
-      try {
-        sendResult = await this.smtpService.sendEmail(sending.account, {
-          to: sending.to,
-          subject: sending.subject,
-          body: sending.body,
-          cc: sending.cc,
-          bcc: sending.bcc,
-          html: sending.html,
-          messageId: this.smtpService.messageIdFor(sending.account, id),
-          inReplyTo: sending.inReplyTo,
-          references: sending.references,
-        });
-      } catch (err) {
-        if (!(err instanceof RateLimitError)) {
-          const error = errorMessage(err);
-          await this.writeSendFailure(id, error);
-          await auditDelivery(sending, 'error', error);
-          return { outcome: 'failed', error };
-        }
-        // Nothing reached SMTP, so this check is not an attempt. Restore the record as it was queued.
-        await this.writeScheduledFile({ ...queued, lastError: err.message });
-        return { outcome: 'deferred' };
+      sendResult = await this.smtpService.sendEmail(sending.account, {
+        to: sending.to,
+        subject: sending.subject,
+        body: sending.body,
+        cc: sending.cc,
+        bcc: sending.bcc,
+        html: sending.html,
+        messageId: this.smtpService.messageIdFor(sending.account, id),
+        inReplyTo: sending.inReplyTo,
+        references: sending.references,
+      });
+    } catch (err) {
+      if (!(err instanceof RateLimitError)) {
+        const error = errorMessage(err);
+        await this.writeSendFailure(id, error);
+        await auditDelivery(sending, 'error', error);
+        return { outcome: 'failed', error };
       }
-
-      // Inside the try, so the claim stays fresh while the record is written.
-      return await this.recordDelivery(sending, sendResult);
-    } finally {
-      stopRenewal();
+      // Nothing reached SMTP, so this check is not an attempt. Restore the record as it was queued.
+      await this.writeScheduledFile({ ...queued, lastError: err.message });
+      return { outcome: 'deferred' };
     }
+
+    return this.recordDelivery(sending, sendResult);
   }
 
   private async removeDraftMirror(entry: ScheduledEmail): Promise<boolean> {
