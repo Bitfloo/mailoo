@@ -189,7 +189,7 @@ class ImapConnectionPool {
 
 #### P4.1 — IMAP MOVE Command (RFC 6851) ✅ Implemented
 
-**Current**: `moveEmail()`, `deleteEmail()`, `bulkMove()`, and `bulkDelete()` in `src/services/imap.service.ts` use ImapFlow's `client.messageMove()`, which uses native `MOVE` when supported by the server and falls back automatically.
+For single and bulk moves, including moves to Trash, Mailoo uses the server's native `MOVE` when available. It allows a copy-and-delete fallback only with [selective removal](../src/services/imap-writes.ts). Otherwise it refuses the move because a folder-wide expunge could remove messages another client marked for deletion.
 
 #### P4.2 — CONDSTORE/QRESYNC Change Detection
 
