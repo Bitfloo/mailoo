@@ -3,12 +3,15 @@ import {
   installStep,
   mcpHarness,
   npmNotShownYet,
+  PUBLISH_STEP_TIMEOUT_MS,
   type Publisher,
   publish,
 } from './mcp-harness.js';
 import { harnessedStep, requireTools, runBlock } from './workflow-yaml.js';
 
 requireTools(['bash', 'cat', 'cp', 'grep', 'mktemp', 'rm', 'sha256sum', 'tar']);
+
+const scanTimeout = { timeout: PUBLISH_STEP_TIMEOUT_MS };
 
 function retries(publisher: Publisher) {
   const { status, calls, pauses, elapsedSeconds } = publish(publisher);
@@ -87,13 +90,13 @@ describe('MCP Registry publish', () => {
     });
   });
 
-  it('should publish when npm becomes available after five minutes of scanning', () => {
+  it('should publish after five minutes of npm scanning', scanTimeout, () => {
     const result = publish({ reply: npmNotShownYet, status: 7, availableAfter: 5 * 60 });
     expect(result.status).toBe(0);
     expect(result.elapsedSeconds).toBeGreaterThanOrEqual(5 * 60);
   });
 
-  it('should renew the five-minute registry token before every publish during a longer npm scan', () => {
+  it('should renew the token before every publish over a ten-minute scan', scanTimeout, () => {
     const result = publish({ reply: npmNotShownYet, status: 7, availableAfter: 10 * 60 });
     expect(result.status).toBe(0);
     expect(result.elapsedSeconds).toBeGreaterThanOrEqual(10 * 60);
@@ -103,11 +106,15 @@ describe('MCP Registry publish', () => {
     );
   });
 
-  it('should fail within a fifteen-to-thirty-minute window when npm never shows the version', () => {
-    const result = publish({ reply: npmNotShownYet, status: 7 });
-    expect(result.status).toBe(7);
-    expect(result.elapsedSeconds).toBeGreaterThanOrEqual(15 * 60);
-    expect(result.elapsedSeconds).toBeLessThanOrEqual(30 * 60);
+  it('should report exhaustion and fail after 30 minutes of npm 404s', scanTimeout, () => {
+    const { status, calls, elapsedSeconds, stderr } = publish({ reply: npmNotShownYet, status: 7 });
+    const finalLine = stderr.trim().split('\n').at(-1);
+    expect({ status, calls, elapsedSeconds, finalLine }).toEqual({
+      status: 7,
+      calls: 91,
+      elapsedSeconds: 30 * 60,
+      finalLine: `npm has not shown this version after ${calls} attempts`,
+    });
   });
 
   it('should retry when the npm message arrives on stderr', () => {
@@ -135,12 +142,6 @@ describe('MCP Registry publish', () => {
     );
     expect(announcement?.[1]).toBe(result.pauses[0]);
     expect(result.elapsedSeconds).toBeGreaterThan(0);
-  });
-
-  it('should report exhaustion after the final propagation 404', () => {
-    const result = publish({ reply: npmNotShownYet, status: 7 });
-    const finalLine = result.stderr.trim().split('\n').at(-1);
-    expect(finalLine).toBe(`npm has not shown this version after ${result.calls} attempts`);
   });
 
   it('should keep the registry reply in one temp file and remove it when the step ends', () => {

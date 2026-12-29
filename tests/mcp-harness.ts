@@ -24,10 +24,9 @@ export const installStep = harnessedStep(mcpHarness, 'Install mcp-publisher');
 const stampStep = harnessedStep(mcpHarness, 'Set version in server.json');
 const publishStep = harnessedStep(mcpHarness, 'Publish to MCP Registry');
 
-// Every wait is virtual; a broken shell loop must still terminate the fixture.
-// A hang guard, not a speed bound: the longest case takes ~3 s alone, but past 10 s
-// under the full parallel suite on a loaded machine, so 10 s failed healthy runs.
-const PUBLISH_STEP_TIMEOUT_MS = 60_000;
+// Waits are virtual, but spawning each attempt can take the scan past Vitest's 10 s
+// under parallel load. Give the scan tests and the shell the same guard against hangs.
+export const PUBLISH_STEP_TIMEOUT_MS = 60_000;
 
 /**
  * The registry's reply when npm 404s a version it has just published, worded as npmVersion404Error
@@ -78,7 +77,6 @@ export function publish(
 } {
   const temp = mkdtempSync(join(tmpdir(), 'mailoo-mcp-publish-'));
   try {
-    writeFileSync(join(temp, 'message'), `Error: ${publisher.reply}\n`);
     writeFileSync(join(temp, 'calls'), '0');
     writeFileSync(join(temp, 'args'), '');
     writeFileSync(join(temp, 'login-calls'), '0');
@@ -95,7 +93,7 @@ export function publish(
       '    echo "Error: fixture registry login rejected" >&2',
       `    exit ${publisher.loginFailure?.status ?? 1}`,
       '  fi',
-      '  cat clock > issued-at',
+      '  echo "$(<clock)" > issued-at',
       '  exit 0',
       'fi',
       'n=$(($(<calls) + 1)); echo "$n" > calls',
@@ -108,7 +106,7 @@ export function publish(
       ...(publisher.availableAfter === undefined
         ? []
         : [`if [ "$(<clock)" -ge ${publisher.availableAfter} ]; then exit 0; fi`]),
-      `cat message >&${publisher.stream === 'stderr' ? 2 : 1}`,
+      `printf 'Error: %s\\n' "$PUBLISHER_REPLY" >&${publisher.stream === 'stderr' ? 2 : 1}`,
       `exit ${publisher.status}`,
     ]);
     mkdirSync(join(temp, 'bin'));
@@ -126,6 +124,7 @@ export function publish(
       cwd: temp,
       env: {
         PATH: `${join(temp, 'bin')}:/usr/bin:/bin`,
+        PUBLISHER_REPLY: publisher.reply,
         HOME: temp,
         TMPDIR: temp,
         LANG: 'C',
