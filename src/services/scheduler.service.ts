@@ -6,20 +6,27 @@
  */
 
 import crypto from 'node:crypto';
-import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import restrictStateDir from '../config/state-dir.js';
 import { SCHEDULED_DIR } from '../config/xdg.js';
 import audit from '../safety/audit.js';
 import RateLimitError from '../safety/rate-limit-error.js';
 import { parseMessageUid, recipientEmail, validateInputLength } from '../safety/validation.js';
 import type { ScheduledEmail, SendResult } from '../types/index.js';
 import writeFileAtomic from '../utils/atomic-write.js';
-import { acquireClaim, errnoCode, releaseClaim, startClaimRenewal } from '../utils/file-claim.js';
-import ensurePrivateDir, { assertOwnDirectory, tightenPrivateDir } from '../utils/private-dir.js';
+import { acquireClaim, releaseClaim, startClaimRenewal } from '../utils/file-claim.js';
+import isEnoent from '../utils/fs-errors.js';
 import type ImapService from './imap.service.js';
+import {
+  listQueueRecords,
+  lockFile,
+  prepareQueue,
+  queueFile,
+  readQueueRecord,
+  readQueueRecordIfPresent,
+  scheduleIdFromFilename,
+} from './scheduler-queue.js';
 import type SmtpService from './smtp.service.js';
 
 /**
@@ -33,9 +40,6 @@ export const STALE_LOCK_MS = 5 * 60 * 1000;
 
 // Renew well inside the stale window so only a dead holder's claim goes stale.
 const CLAIM_RENEW_MS = STALE_LOCK_MS / 5;
-
-/** Beside `<id>.json`. Exclusive create (`wx`) is the only claim. */
-export const SCHEDULE_CLAIM_SUFFIX = '.lock';
 
 /** Send attempts before an entry is marked `failed`. */
 export const MAX_ATTEMPTS = 3;
@@ -60,35 +64,11 @@ export const MAX_SCHEDULE_BODY_CHARS = 5_000_000;
 /** Chosen cap. Each schedule call and each tick reads every live queue file. */
 export const MAX_PENDING_SCHEDULES = 100;
 
-/** crypto.randomUUID() values. Anything else is not a safe filename. */
-const SCHEDULE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
 /** Seconds may be omitted. An offset is required because the server's local zone is ambiguous. */
 export const SEND_AT_FORMAT = 'ISO 8601 date-time with UTC offset, e.g. 2026-10-01T09:00:00+02:00';
 
 const SEND_AT_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
-
-function scheduleIdFromFilename(filename: string): string | undefined {
-  if (!filename.endsWith('.json')) return undefined;
-  const id = filename.slice(0, -'.json'.length);
-  if (!SCHEDULE_ID_RE.test(id)) return undefined;
-  return id;
-}
-
-function queueFile(dir: string, id: string): string {
-  if (!SCHEDULE_ID_RE.test(id)) {
-    throw new Error('Schedule id is not valid');
-  }
-  return path.resolve(dir, `${id}.json`);
-}
-
-function lockFile(dir: string, id: string): string {
-  if (!SCHEDULE_ID_RE.test(id)) {
-    throw new Error('Schedule id is not valid');
-  }
-  return path.resolve(dir, `${id}${SCHEDULE_CLAIM_SUFFIX}`);
-}
 
 /**
  * Exclusive right to send or cancel this id.
@@ -103,27 +83,6 @@ async function claimSchedule(
   now = Date.now(),
 ): Promise<string | undefined> {
   return acquireClaim(lockFile(dir, id), STALE_LOCK_MS, now);
-}
-
-async function readQueueRecord(filePath: string): Promise<ScheduledEmail> {
-  const info = await fs.lstat(filePath);
-  const uid = process.getuid?.();
-  if (!info.isFile() || (uid !== undefined && info.uid !== uid)) {
-    throw new Error('The scheduled queue file is not a regular file owned by this user');
-  }
-  // Refuse a link swapped in after lstat, even in a queue that used to be writable by others.
-  // eslint-disable-next-line no-bitwise -- open flags are a bitmask
-  const flag = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
-  return JSON.parse(await fs.readFile(filePath, { encoding: 'utf8', flag })) as ScheduledEmail;
-}
-
-async function readQueueRecordIfPresent(filePath: string): Promise<ScheduledEmail | undefined> {
-  try {
-    return await readQueueRecord(filePath);
-  } catch (err) {
-    if (errnoCode(err) === 'ENOENT') return undefined;
-    throw err;
-  }
 }
 
 /** SMTP accepted it and the sent record was written; only the move into sent/ may be missing. */
@@ -397,17 +356,17 @@ export default class SchedulerService {
   ): Promise<ScheduledEmail[]> {
     const status = options.status ?? 'pending';
     const emails: ScheduledEmail[] = [];
-    await this.prepareQueue('existing');
+    await prepareQueue(this.pendingDir, this.sentDir, 'existing');
 
     // Read pending/sending/failed from main dir
     if (status !== 'sent') {
-      const pending = await SchedulerService.readDir(this.pendingDir);
+      const pending = await listQueueRecords(this.pendingDir);
       emails.push(...pending);
     }
 
     // Read sent from sent/ subdir
     if (status === 'sent' || status === 'all') {
-      const sent = await SchedulerService.readDir(this.sentDir);
+      const sent = await listQueueRecords(this.sentDir);
       emails.push(...sent);
     }
 
@@ -426,7 +385,7 @@ export default class SchedulerService {
   async cancel(scheduleId: string): Promise<{ cancelled: boolean; draftDeleted: boolean }> {
     const filePath = queueFile(this.pendingDir, scheduleId);
     let claimToken: string | undefined;
-    await this.prepareQueue('existing');
+    await prepareQueue(this.pendingDir, this.sentDir, 'existing');
 
     try {
       const scheduled = await readQueueRecord(filePath);
@@ -447,7 +406,7 @@ export default class SchedulerService {
       await fs.unlink(filePath);
       return { cancelled: true, draftDeleted };
     } catch (err) {
-      if (errnoCode(err) === 'ENOENT') {
+      if (isEnoent(err)) {
         throw new Error(scheduledEmailNotFound(scheduleId));
       }
       throw err;
@@ -469,7 +428,7 @@ export default class SchedulerService {
     errors: string[];
   }> {
     const result = { sent: 0, failed: 0, deferred: 0, errors: [] as string[] };
-    await this.prepareQueue('create');
+    await prepareQueue(this.pendingDir, this.sentDir, 'create');
 
     let files: string[];
     try {
@@ -508,24 +467,13 @@ export default class SchedulerService {
     return run;
   }
 
-  private async prepareQueue(mode: 'existing' | 'create'): Promise<void> {
-    // CLI processes skip server startup. Restrict each parent before inspecting the child
-    // so group members cannot swap directories. Listing must not create a missing queue.
-    await restrictStateDir();
-    const prepare = mode === 'create' ? ensurePrivateDir : tightenPrivateDir;
-    await assertOwnDirectory(this.pendingDir, 'scheduled queue directory');
-    await prepare(this.pendingDir);
-    await assertOwnDirectory(this.sentDir, 'scheduled queue directory');
-    await prepare(this.sentDir);
-  }
-
   /**
    * Failed files stay in this directory and cancel accepts only pending,
    * so they must not consume the cap. The claim file is not a second entry:
    * the queue json stays, with status pending or sending, until send or cancel.
    */
   private async countLiveSchedules(): Promise<number> {
-    await this.prepareQueue('create');
+    await prepareQueue(this.pendingDir, this.sentDir, 'create');
     const names = await fs.readdir(this.pendingDir);
     const statuses = await Promise.all(
       names.map(async (name) => {
@@ -543,7 +491,7 @@ export default class SchedulerService {
   }
 
   private async writeScheduledFile(scheduled: ScheduledEmail): Promise<void> {
-    await this.prepareQueue('create');
+    await prepareQueue(this.pendingDir, this.sentDir, 'create');
     const filePath = queueFile(this.pendingDir, scheduled.id);
     await writeFileAtomic(filePath, JSON.stringify(scheduled, null, 2));
   }
@@ -719,28 +667,6 @@ export default class SchedulerService {
     } catch {
       // If we can't even update the file, skip
     }
-  }
-
-  private static async readDir(dirPath: string): Promise<ScheduledEmail[]> {
-    const emails: ScheduledEmail[] = [];
-    try {
-      const files = await fs.readdir(dirPath);
-      // eslint-disable-next-line no-restricted-syntax
-      for (const file of files) {
-        const id = scheduleIdFromFilename(file);
-        if (!id) continue; // eslint-disable-line no-continue
-        try {
-          const scheduled = await readQueueRecord(queueFile(dirPath, id)); // eslint-disable-line no-await-in-loop
-          if (scheduled.id !== id) continue; // eslint-disable-line no-continue
-          emails.push(scheduled);
-        } catch {
-          // Skip corrupted files
-        }
-      }
-    } catch {
-      // Directory may not exist yet
-    }
-    return emails;
   }
 }
 

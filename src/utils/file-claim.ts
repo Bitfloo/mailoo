@@ -12,13 +12,8 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 
 import { PRIVATE_FILE_MODE } from './atomic-write.js';
+import { errnoCode } from './fs-errors.js';
 import { restrictFileMode, tightenPrivateFile } from './private-dir.js';
-
-export function errnoCode(err: unknown): string | undefined {
-  if (typeof err !== 'object' || err === null || !('code' in err)) return undefined;
-  const { code } = err as { code?: unknown };
-  return typeof code === 'string' ? code : undefined;
-}
 
 /** Owner-only, like the rest of the state directory the lock sits in. */
 async function createClaim(lockPath: string, token: string): Promise<boolean> {

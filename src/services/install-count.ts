@@ -14,7 +14,7 @@ import path from 'node:path';
 
 import { xdg } from '../config/xdg.js';
 import { PRIVATE_FILE_MODE } from '../utils/atomic-write.js';
-import { errnoCode } from '../utils/file-claim.js';
+import { errnoCode } from '../utils/fs-errors.js';
 import { isLoopbackHost } from '../utils/loopback.js';
 import ensurePrivateDir from '../utils/private-dir.js';
 

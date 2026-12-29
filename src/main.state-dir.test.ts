@@ -43,7 +43,7 @@ const INITIALIZE = `${JSON.stringify({
 
 const START_WAIT_MS = 30_000;
 
-/** The directory modes a start leaves are those of the umask it ran under, so this pins it. */
+// A restrictive umask would hide a failure to create owner-only directories.
 async function startUnderUmask(
   args: string[],
   existing: number | undefined,
@@ -68,7 +68,6 @@ async function modeOf(dir: string): Promise<number> {
   return (await stat(dir)).mode & 0o777;
 }
 
-/** Resolves once the child's `stream` has printed `text`. */
 async function printed(child: ChildProcess, stream: 'stdout' | 'stderr', text: string) {
   return withinMs(
     new Promise<void>((resolve, reject) => {
