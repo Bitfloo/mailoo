@@ -1,4 +1,8 @@
-import { attachmentNode, mixedStructure } from '../test-support/imap-bodystructure.js';
+import {
+  attachmentNode,
+  BASE64_SIZE_TOLERANCE_BYTES,
+  mixedStructure,
+} from '../test-support/imap-bodystructure.js';
 import {
   createMockConnectionManager,
   createMockImapClient,
@@ -117,14 +121,6 @@ describe('ImapService', () => {
 // Mail clients wrap base64 at 76 characters and end each line with CRLF (RFC 2045 section 6.8),
 // so every 57 decoded bytes occupy 78 octets in the part BODYSTRUCTURE sizes.
 describe('decodedBase64Size', () => {
-  /**
-   * Measured, not derived: for every n in 1..20000, decodedBase64Size(S) - n is in -1..2
-   * when S is the 76-column CRLF-wrapped length without a trailing CRLF (what nodemailer
-   * writes) and in 0..3 with one. 3 is the widest observed error and no wider: n = 1 with
-   * a trailing CRLF gives S = 6, which rounds to 4 (error 3) but would ceil to 5.
-   */
-  const ESTIMATE_TOLERANCE_BYTES = 3;
-
   /** Matches nodemailer's body byte for byte for the sizes below (measured against its MIME output). */
   function mimeBase64Length(content: Buffer, trailingCrlf: boolean): number {
     const wrapped = content.toString('base64').replace(/.{76}(?=.)/g, '$&\r\n');
@@ -145,7 +141,7 @@ describe('decodedBase64Size', () => {
       const encoded = mimeBase64Length(bytesOf(n), trailingCrlf);
 
       expect(Math.abs(decodedBase64Size(encoded) - n)).toBeLessThanOrEqual(
-        ESTIMATE_TOLERANCE_BYTES,
+        BASE64_SIZE_TOLERANCE_BYTES,
       );
     },
   );

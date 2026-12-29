@@ -64,7 +64,6 @@ describe('text of an embedded message/rfc822', () => {
       expect(await partsOf(mixed(inner))).toEqual({ plain: '1.2.2.1', html: '1.2.2.2' });
     });
 
-    // A message whose own text is in the way is read as it is; the message inside is a part of it.
     it.each<[string, MimeSpec, { plain?: string; html?: string }]>([
       ['plain first', mixed(text(), message(html)), { plain: '1' }],
       ['plain after it', mixed(message(html), text()), { plain: '2' }],

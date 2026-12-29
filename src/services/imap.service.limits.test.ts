@@ -7,10 +7,12 @@ import {
 } from '../test-support/imap-client-fake.js';
 import { MIB, meteredPart } from '../test-support/imap-part-stream.js';
 import { parsedBodystructure } from '../test-support/imap-wire-structure.js';
-import ImapService, { TEXT_PART_MAX_BYTES, TEXT_PART_TRUNCATED_NOTE } from './imap.service.js';
+import ImapService, {
+  FALLBACK_SOURCE_MAX_BYTES,
+  TEXT_PART_MAX_BYTES,
+  TEXT_PART_TRUNCATED_NOTE,
+} from './imap.service.js';
 import { EMBEDDED_HEADERS_MAX_BYTES } from './imap-mime.js';
-
-const FALLBACK_SOURCE_BYTES = 65_536;
 
 /** A single-part text/plain message as imapflow fetches it for get_email. */
 const plainMessage = {
@@ -272,23 +274,23 @@ describe('ImapService part ceilings', () => {
     }
 
     it('should cut a source the server sent past 64 KiB and say so', async () => {
-      expect(await bodyFromSource(FALLBACK_SOURCE_BYTES + 4 * MIB)).toBe(
-        `${'a'.repeat(FALLBACK_SOURCE_BYTES - HEADER.length)}\n\n… (message source cut at 65536 bytes when downloaded)`,
+      expect(await bodyFromSource(FALLBACK_SOURCE_MAX_BYTES + 4 * MIB)).toBe(
+        `${'a'.repeat(FALLBACK_SOURCE_MAX_BYTES - HEADER.length)}\n\n… (message source cut at 65536 bytes when downloaded)`,
       );
     });
 
     it('should cut an HTML source the server sent past 64 KiB and say so', async () => {
       const htmlHeader = 'Content-Type: text/html; charset=utf-8\r\n\r\n';
-      const { bodyHtml } = await emailFromSource(FALLBACK_SOURCE_BYTES + MIB, htmlHeader);
+      const { bodyHtml } = await emailFromSource(FALLBACK_SOURCE_MAX_BYTES + MIB, htmlHeader);
 
       expect(bodyHtml).toBe(
-        `${'a'.repeat(FALLBACK_SOURCE_BYTES - htmlHeader.length)}\n\n… (message source cut at 65536 bytes when downloaded)`,
+        `${'a'.repeat(FALLBACK_SOURCE_MAX_BYTES - htmlHeader.length)}\n\n… (message source cut at 65536 bytes when downloaded)`,
       );
     });
 
     it('should return a source of exactly 64 KiB without a note', async () => {
-      expect(await bodyFromSource(FALLBACK_SOURCE_BYTES)).toBe(
-        'a'.repeat(FALLBACK_SOURCE_BYTES - HEADER.length),
+      expect(await bodyFromSource(FALLBACK_SOURCE_MAX_BYTES)).toBe(
+        'a'.repeat(FALLBACK_SOURCE_MAX_BYTES - HEADER.length),
       );
     });
   });

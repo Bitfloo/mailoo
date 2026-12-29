@@ -1,5 +1,13 @@
 /** BODYSTRUCTURE trees for the ImapService attachment and calendar suites. */
 
+/**
+ * Measured, not derived: for every n in 1..20000, decodedBase64Size(S) - n is in -1..2
+ * when S is the 76-column CRLF-wrapped length without a trailing CRLF (what nodemailer
+ * writes) and in 0..3 with one. 3 is the widest observed error and no wider: n = 1 with
+ * a trailing CRLF gives S = 6, which rounds to 4 (error 3) but would ceil to 5.
+ */
+export const BASE64_SIZE_TOLERANCE_BYTES = 3;
+
 /** An attachment node as imapflow parses it from GreenMail BODYSTRUCTURE. */
 export function attachmentNode(part: string, name: string, overrides: object = {}) {
   return {
