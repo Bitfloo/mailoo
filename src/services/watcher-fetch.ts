@@ -1,7 +1,7 @@
 import type { ImapFlow } from 'imapflow';
 import type { EmailMeta } from '../types/index.js';
 import toIsoDate from '../utils/iso-date.js';
-import MAX_MIME_DEPTH from '../utils/mime-depth.js';
+import { hasAttachments } from './imap-mime.js';
 
 const SYSTEM_FLAGS = new Set([
   '\\Seen',
@@ -27,13 +27,6 @@ export interface WatcherFetchMessage {
   bodyStructure?: unknown;
 }
 
-function structureHasAttachments(bodyStructure: unknown, depth = 0): boolean {
-  if (!bodyStructure || typeof bodyStructure !== 'object' || depth > MAX_MIME_DEPTH) return false;
-  const bs = bodyStructure as { disposition?: string; childNodes?: unknown[] };
-  if (bs.disposition === 'attachment') return true;
-  return bs.childNodes?.some((child) => structureHasAttachments(child, depth + 1)) ?? false;
-}
-
 export function buildEmailMeta(msg: WatcherFetchMessage): EmailMeta {
   const flags = msg.flags ?? new Set<string>();
   const labels = [...flags].filter((f) => !SYSTEM_FLAGS.has(f));
@@ -51,7 +44,7 @@ export function buildEmailMeta(msg: WatcherFetchMessage): EmailMeta {
     seen: flags.has('\\Seen'),
     flagged: flags.has('\\Flagged'),
     answered: flags.has('\\Answered'),
-    hasAttachments: structureHasAttachments(msg.bodyStructure),
+    hasAttachments: hasAttachments(msg.bodyStructure),
     labels,
     messageId: envelope.messageId,
   };

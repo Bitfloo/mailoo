@@ -8,7 +8,8 @@ import {
 } from '../test-support/imap-client-fake.js';
 import type { MimeSpec } from '../test-support/imap-wire-structure.js';
 import { parsedBodystructure } from '../test-support/imap-wire-structure.js';
-import ImapService, { EMBEDDED_HEADERS_MAX_BYTES } from './imap.service.js';
+import ImapService from './imap.service.js';
+import { EMBEDDED_HEADERS_MAX_BYTES, PREVIEW_PART_MAX_BYTES } from './imap-mime.js';
 
 /** A row of the ENVELOPE FETCH; a message without a Date header has no envelope date. */
 function listedMessage(uid: number, date?: string, fields: object = {}) {
@@ -898,10 +899,10 @@ describe('ImapService', () => {
 
       expect({ asked: server.asked, sent: Object.fromEntries(server.sent) }).toEqual({
         asked: [
-          { key: 'TEXT', start: 0, maxLength: 4096 },
-          { key: '1', start: 0, maxLength: 4096 },
+          { key: 'TEXT', start: 0, maxLength: PREVIEW_PART_MAX_BYTES },
+          { key: '1', start: 0, maxLength: PREVIEW_PART_MAX_BYTES },
         ],
-        sent: { 1: 4096, 2: 4096 },
+        sent: { 1: PREVIEW_PART_MAX_BYTES, 2: PREVIEW_PART_MAX_BYTES },
       });
     });
 
@@ -913,7 +914,7 @@ describe('ImapService', () => {
 
       await previewsById();
 
-      expect(server.asked).toEqual([{ key: 'TEXT', start: 0, maxLength: 4096 }]);
+      expect(server.asked).toEqual([{ key: 'TEXT', start: 0, maxLength: PREVIEW_PART_MAX_BYTES }]);
     });
 
     it('should list a message without a preview when the server answers NIL', async () => {
