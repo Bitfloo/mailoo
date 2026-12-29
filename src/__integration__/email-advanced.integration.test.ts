@@ -6,8 +6,10 @@ import {
   buildTestAccount,
   createTestServices,
   seedEmail,
+  seedEmails,
   seedEmailWithAttachment,
   TEST_ACCOUNT_NAME,
+  TEST_EMAIL,
   waitForDelivery,
 } from './helpers/index.js';
 
@@ -16,7 +18,7 @@ describe('Advanced Email Operations', () => {
 
   async function seedAndFind(
     subject: string,
-    attachments: { filename: string; content: string; contentType: string }[],
+    attachments?: NonNullable<Parameters<typeof seedEmail>[0]>['attachments'],
   ): Promise<string> {
     await seedEmail({ subject, attachments });
     await waitForDelivery(subject);
@@ -67,25 +69,25 @@ describe('Advanced Email Operations', () => {
     });
 
     it('should download a binary attachment', async () => {
-      const binaryContent = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-      await seedEmailWithAttachment('image.png', binaryContent.toString('base64'), {
-        subject: 'Binary attachment email',
-      });
-      await waitForDelivery('Binary attachment email');
+      // The PNG signature contains a non-UTF-8 byte that a conversion to text would corrupt.
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const emailId = await seedAndFind('Binary attachment email', [
+        { filename: 'image.png', content: png, contentType: 'image/png' },
+      ]);
 
-      const list = await services.imapService.listEmails(TEST_ACCOUNT_NAME, {
-        subject: 'Binary attachment email',
-      });
+      const attachment = await services.imapService.downloadAttachment(
+        TEST_ACCOUNT_NAME,
+        emailId,
+        'INBOX',
+        'image.png',
+      );
 
-      if (list.items.length > 0) {
-        const attachment = await services.imapService.downloadAttachment(
-          TEST_ACCOUNT_NAME,
-          list.items[0].id,
-          'INBOX',
-          'image.png',
-        );
-        expect(attachment.filename).toBe('image.png');
-      }
+      expect(attachment.filename).toBe('image.png');
+      expect(attachment.mimeType).toBe('image/png');
+      expect(Buffer.from(attachment.contentBase64, 'base64')).toEqual(png);
     });
 
     it('should reject a sequence-set id before downloading', async () => {
@@ -102,7 +104,7 @@ describe('Advanced Email Operations', () => {
 
       await expect(
         services.imapService.downloadAttachment(TEST_ACCOUNT_NAME, emailId, 'INBOX', 'notes.txt'),
-      ).rejects.toThrow('matches 2 attachments in email');
+      ).rejects.toThrow(`matches 2 attachments in email ${emailId} (MIME parts 2, 3)`);
     });
   });
 
@@ -274,18 +276,22 @@ describe('Advanced Email Operations', () => {
 
   describe('extractContacts', () => {
     it('should extract contacts with frequency data', async () => {
+      const from = 'sender@contact-frequency.example.test';
+      const subject = 'Advanced contact frequency';
+      await seedEmails(2, { from, subject });
+      await waitForDelivery(subject, { count: 2 });
+
       const { contacts } = await services.imapService.extractContacts(TEST_ACCOUNT_NAME, {
-        limit: 50,
+        limit: 2,
       });
 
-      expect(contacts).toBeInstanceOf(Array);
-      expect(contacts.length).toBeGreaterThanOrEqual(1);
-
-      // Contacts should have email address
-      for (const contact of contacts) {
-        expect(contact.email).toBeTruthy();
-        expect(contact.frequency).toBeGreaterThanOrEqual(1);
-      }
+      expect(contacts).toHaveLength(2);
+      expect(contacts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ email: from, frequency: 2 }),
+          expect.objectContaining({ email: TEST_EMAIL, frequency: 2 }),
+        ]),
+      );
     });
   });
 
@@ -295,17 +301,15 @@ describe('Advanced Email Operations', () => {
 
   describe('findEmailFolder', () => {
     it('should locate email in INBOX', async () => {
-      const list = await services.imapService.listEmails(TEST_ACCOUNT_NAME, { pageSize: 1 });
+      const emailId = await seedAndFind('Advanced folder lookup');
 
-      if (list.items.length > 0) {
-        const result = await services.imapService.findEmailFolder(
-          TEST_ACCOUNT_NAME,
-          list.items[0].id,
-          'INBOX',
-        );
+      const result = await services.imapService.findEmailFolder(
+        TEST_ACCOUNT_NAME,
+        emailId,
+        'INBOX',
+      );
 
-        expect(result.folders.map(({ path }) => path)).toContain('INBOX');
-      }
+      expect(result.folders).toEqual([{ path: 'INBOX', emailIds: [emailId] }]);
     });
   });
 });
