@@ -695,27 +695,28 @@ async function reportCheck(
 /**
  * Checks the queue now and then every SCHEDULER_INTERVAL_MS. A check that is
  * still running when the timer fires is skipped rather than overlapped, so a
- * slow SMTP server cannot pile checks up. Returns a function that stops it.
+ * slow SMTP server cannot pile checks up. Stop clears the timer immediately
+ * and waits for the current delivery to finish using the queue and connections.
  */
 export function startSchedulerLoop(
   check: Pick<SchedulerService, 'checkAndSend'>,
   log: SchedulerLog,
-): () => void {
-  let running = false;
+): () => Promise<void> {
+  let running: Promise<void> | undefined;
   const tick = () => {
     if (running) return;
-    running = true;
-    reportCheck(check, log)
+    running = reportCheck(check, log)
       // Only the log sink can throw here; it must not stop the loop.
       .catch(() => undefined)
       .finally(() => {
-        running = false;
+        running = undefined;
       });
   };
   tick();
   const timer = setInterval(tick, SCHEDULER_INTERVAL_MS);
   timer.unref();
-  return () => {
+  return async () => {
     clearInterval(timer);
+    await running;
   };
 }

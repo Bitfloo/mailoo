@@ -14,7 +14,7 @@ export interface StdioWriterServices {
   hooks: { stop: () => void };
   watcher: { start: () => Promise<void>; stop: () => Promise<void> };
   /** Starts the scheduler loop and returns the function that stops it. */
-  startScheduler: () => () => void;
+  startScheduler: () => ShutdownStep[1];
   connections: { closeAll: () => Promise<void> };
   server: { close: () => Promise<void> };
 }
@@ -30,7 +30,7 @@ export default function createStdioWriters(options: {
   log: (level: 'info' | 'warning', message: string) => Promise<void>;
 }): StdioWriters {
   const { services, log } = options;
-  let stopScheduler: (() => void) | undefined;
+  let stopScheduler: ShutdownStep[1] | undefined;
   const starts: MailboxWriterStarts = {
     startHooks: services.startHooks,
     startWatcher: async () => services.watcher.start(),
@@ -39,7 +39,7 @@ export default function createStdioWriters(options: {
     },
   };
   const stops: ShutdownStep[] = [
-    ['scheduler', () => stopScheduler?.()],
+    ['scheduler', async () => stopScheduler?.()],
     ['hooks', () => services.hooks.stop()],
     ['watcher', async () => services.watcher.stop()],
   ];

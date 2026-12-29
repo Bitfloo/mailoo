@@ -17,8 +17,10 @@ import CalendarService from '../services/calendar.service.js';
 import HooksService from '../services/hooks.service.js';
 import ImapService from '../services/imap.service.js';
 import LocalCalendarService from '../services/local-calendar.service.js';
+import { MailArrival } from '../services/mail-arrival/index.js';
 import RemindersService from '../services/reminders.service.js';
 import TemplateService from '../services/template.service.js';
+import hold from '../test-support/hold.js';
 import { send } from '../test-support/http-transport-harness.js';
 import {
   BODY_LIMIT_BYTES,
@@ -31,6 +33,14 @@ import {
 
 describe('HTTP session isolation', () => {
   const ttlMs = 5_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2028-01-15T00:00:00.000Z') });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('should keep scheduled mail after the HTTP session that created it closes', async () => {
     const queueRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-http-host-'));
@@ -148,6 +158,76 @@ describe('HTTP session isolation', () => {
       await removeQueueRoot(queueRoot);
     }
   });
+});
+
+async function initializeWriters(port: number) {
+  const { sessionId } = await postInitialize(port, 1);
+  await postRpc(port, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }), {
+    sessionId,
+  });
+}
+
+// A check still running after close() can recreate the queue after its owner removes it.
+it('should wait for the first scheduler check before closing the HTTP host', async () => {
+  const config = testConfig();
+  config.settings.readOnly = false;
+  const running = await startHost({ now: 1_000 }, 5_000, config);
+  const { held, release } = hold();
+  const events: string[] = [];
+  const check = vi.spyOn(running.host.scheduler, 'checkAndSend').mockImplementation(async () => {
+    events.push('checking');
+    await held;
+    events.push('checked');
+    return { sent: 0, failed: 0, deferred: 0, errors: [] };
+  });
+  try {
+    await initializeWriters(running.port);
+    await running.host.ready;
+    const closing = running.host.close().then(() => {
+      events.push('closed');
+    });
+    // Let close() drain its session promises while the queue check is still blocked.
+    await new Promise(setImmediate);
+    release();
+    await closing;
+    expect(events).toEqual(['checking', 'checked', 'closed']);
+  } finally {
+    release();
+    check.mockRestore();
+    await running.stop();
+  }
+});
+
+it('should not start the scheduler or hooks if the host closes while arrival rules load', async () => {
+  const config = testConfig();
+  config.settings.readOnly = false;
+  config.settings.hooks.onNewEmail = 'notify';
+  const running = await startHost({ now: 1_000 }, 5_000, config);
+  const { held, release } = hold();
+  const loading = vi.spyOn(MailArrival, 'tryCreate').mockImplementation(async () => {
+    await held;
+    return null;
+  });
+  const check = vi
+    .spyOn(running.host.scheduler, 'checkAndSend')
+    .mockResolvedValue({ sent: 0, failed: 0, deferred: 0, errors: [] });
+  try {
+    await initializeWriters(running.port);
+    const closing = running.host.close();
+    await new Promise(setImmediate);
+    release();
+    await Promise.all([closing, running.host.ready]);
+    expect({
+      loads: loading.mock.calls.length,
+      checks: check.mock.calls.length,
+      listeners: running.host.events.listenerCount('email:new'),
+    }).toEqual({ loads: 1, checks: 0, listeners: 0 });
+  } finally {
+    release();
+    loading.mockRestore();
+    check.mockRestore();
+    await running.stop();
+  }
 });
 
 // The host parses a POST body before it routes; a body that is not JSON gets
