@@ -201,43 +201,30 @@ describe('href scheme reading, generated from the character-reference rules', ()
 });
 
 describe('applyBodyFormat', () => {
-  it('for full format, keeps an https link and drops a javascript link', () => {
-    expect(applyBodyFormat(undefined, '<a href="https://example.com/only">docs</a>', 'full')).toBe(
-      '<a href="https://example.com/only">docs</a>',
-    );
-    expect(applyBodyFormat(undefined, '<a href="mailto:a@example.com">mail</a>', 'full')).toBe(
-      '<a href="mailto:a@example.com">mail</a>',
-    );
-    expect(applyBodyFormat(undefined, '<a href="javascript:alert(1)">x</a>', 'full')).toBe(
-      '<a>x</a>',
-    );
+  it.each([
+    ['an https link', '<a href="https://example.com/only">docs</a>'],
+    ['a mailto link', '<a href="mailto:a@example.com">mail</a>'],
+    ['an upper-case HTTPS scheme with a query', '<a href="HTTPS://example.com/a?b=1">x</a>'],
+    ['a mixed-case Mailto scheme', '<a href="Mailto:a@example.com">x</a>'],
+    ['single quotes inside a double-quoted URL', `<a href="https://example.com/?q='z'">x</a>`],
+    ['double quotes inside a single-quoted URL', `<a href='https://example.com/?q="z"'>x</a>`],
+  ])('for full format, keeps %s', (_form, html) => {
+    expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
   });
 
-  it('for full format, drops javascript and data URLs and keeps https and mailto', () => {
-    expect(applyBodyFormat(undefined, '<a href="HTTPS://example.com/a?b=1">x</a>', 'full')).toBe(
-      '<a href="HTTPS://example.com/a?b=1">x</a>',
-    );
-    expect(applyBodyFormat(undefined, '<a href="Mailto:a@example.com">x</a>', 'full')).toBe(
-      '<a href="Mailto:a@example.com">x</a>',
-    );
-    expect(applyBodyFormat(undefined, '<a href="JaVaScRiPt:alert(1)">x</a>', 'full')).toBe(
-      '<a>x</a>',
-    );
-    expect(applyBodyFormat(undefined, '<a href="data:text/html,x">x</a>', 'full')).toBe('<a>x</a>');
-    expect(applyBodyFormat(undefined, '<a href="vbscript:msgbox(1)">x</a>', 'full')).toBe(
-      '<a>x</a>',
-    );
-    expect(applyBodyFormat(undefined, '<a href="java&#10;script:alert(1)">x</a>', 'full')).toBe(
-      '<a>x</a>',
-    );
+  it.each([
+    ['a javascript URL', '<a href="javascript:alert(1)">x</a>'],
+    ['a mixed-case javascript URL', '<a href="JaVaScRiPt:alert(1)">x</a>'],
+    ['a data URL', '<a href="data:text/html,x">x</a>'],
+    ['a vbscript URL', '<a href="vbscript:msgbox(1)">x</a>'],
+    ['a javascript URL with an encoded newline', '<a href="java&#10;script:alert(1)">x</a>'],
+  ])('for full format, drops %s', (_form, html) => {
+    expect(applyBodyFormat(undefined, html, 'full')).toBe('<a>x</a>');
+  });
+
+  it('for full format, normalizes the slash before an unquoted https href', () => {
     expect(applyBodyFormat(undefined, '<a/href=https://example.com/docs>x</a>', 'full')).toBe(
       '<a href=https://example.com/docs>x</a>',
-    );
-    expect(applyBodyFormat(undefined, `<a href="https://example.com/?q='z'">x</a>`, 'full')).toBe(
-      `<a href="https://example.com/?q='z'">x</a>`,
-    );
-    expect(applyBodyFormat(undefined, `<a href='https://example.com/?q="z"'>x</a>`, 'full')).toBe(
-      `<a href='https://example.com/?q="z"'>x</a>`,
     );
   });
 });

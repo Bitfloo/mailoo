@@ -1,5 +1,6 @@
 import type ImapService from '../services/imap.service.js';
 import registerEmailsTools from '../tools/emails.tool.js';
+import type { Email, EmailMeta } from '../types/index.js';
 
 type Handler = (args: Record<string, unknown>) => Promise<{
   isError?: boolean;
@@ -18,7 +19,7 @@ export function captureNamedHandler(name: string, imap: unknown, readOnly: boole
   return handler;
 }
 
-export function unreadEmail() {
+export function unreadEmail(): Email {
   return {
     id: '1',
     subject: 'Status note',
@@ -37,22 +38,18 @@ export function unreadEmail() {
   };
 }
 
-export function fetchedEmail(subject: string) {
+export function fetchedEmail(subject: string): Email {
   return {
+    ...unreadEmail(),
     subject,
     from: { name: 'Ada', address: 'ada@example.com' },
     date: '2026-02-01T10:00:00.000Z',
     bodyText: 'See you then',
-    bodyHtml: '',
-    attachments: [],
     seen: true,
-    flagged: false,
-    answered: false,
-    labels: [],
   };
 }
 
-export function reportEmail() {
+export function reportEmail(): EmailMeta {
   return {
     id: '4',
     subject: 'Quarterly report',

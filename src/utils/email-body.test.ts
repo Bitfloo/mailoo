@@ -31,6 +31,29 @@ describe('looksLikeRawMime', () => {
 });
 
 describe('preferRicherPlain', () => {
+  // The shorter message isolates the 40-character gain, the longer one the doubling rule.
+  it.each([
+    [10, 49],
+    [50, 99],
+  ])(
+    'should keep %i plain characters when HTML has %i visible characters',
+    (plainLength, htmlLength) => {
+      const plain = 'p'.repeat(plainLength);
+      expect(preferRicherPlain(plain, `<p>${'h'.repeat(htmlLength)}</p>`)).toBe(plain);
+    },
+  );
+
+  it.each([
+    [10, 50],
+    [50, 100],
+  ])(
+    'should replace %i plain characters with exactly %i visible HTML characters',
+    (plainLength, htmlLength) => {
+      const text = 'h'.repeat(htmlLength);
+      expect(preferRicherPlain('p'.repeat(plainLength), `<p>${text}</p>`)).toBe(text);
+    },
+  );
+
   it('keeps a reasonable plain-text body', () => {
     const plain = 'Meeting moved to Thursday at 3pm.';
     const html = '<p>Meeting moved to Thursday at 3pm.</p>';
