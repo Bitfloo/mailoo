@@ -280,12 +280,14 @@ describe('calendar state lock window', () => {
     const marking = markCalendarProcessed('personal', '1', 'event');
     try {
       await held;
-      await expectRenewal(lockPath, 2_000);
+      await expectRenewal(lockPath, 2_000, async () => {
+        finish();
+        await marking;
+      });
     } finally {
       finish();
       spy.mockRestore();
       await marking;
     }
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

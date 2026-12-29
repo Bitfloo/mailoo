@@ -200,45 +200,25 @@ describe('writer lease', () => {
     expect(retriedAfter).toBe(30_000);
   });
 
-  it('should not touch the lock after halt()', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    const holder = startProcess();
-    const follower = startProcess();
-    await holder.lease.tick();
-    await follower.lease.start();
-    await follower.lease.halt();
-    const before = await fs.stat(lockPath);
-    // From here the holder's lock is stale, so any attempt the follower makes takes it.
-    clock += 121_000;
-    vi.advanceTimersByTime(2 * WRITER_LEASE_RENEW_MS);
-    await follower.lease.halt();
-    const after = await fs.stat(lockPath).catch(() => undefined);
-    expect({ ino: after?.ino, mtimeMs: after?.mtimeMs }).toEqual({
-      ino: before.ino,
-      mtimeMs: before.mtimeMs,
-    });
-  });
-
   // A second start() that replaced the timer would leave the first one running past halt().
-  it('should not touch the lock after one halt() when start() ran twice', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    const holder = startProcess();
-    const follower = startProcess();
-    await holder.lease.tick();
-    await follower.lease.start();
-    await follower.lease.start();
-    await follower.lease.halt();
-    const before = await fs.stat(lockPath);
-    // From here the holder's lock is stale, so any attempt the follower makes takes it.
-    clock += 121_000;
-    vi.advanceTimersByTime(2 * WRITER_LEASE_RENEW_MS);
-    await follower.lease.halt();
-    const after = await fs.stat(lockPath).catch(() => undefined);
-    expect({ ino: after?.ino, mtimeMs: after?.mtimeMs }).toEqual({
-      ino: before.ino,
-      mtimeMs: before.mtimeMs,
-    });
-  });
+  it.each(['once', 'twice'])(
+    'should not touch the lock after one halt() when start() ran %s',
+    async (starts) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const holder = startProcess();
+      const follower = startProcess();
+      await holder.lease.tick();
+      await follower.lease.start();
+      if (starts === 'twice') await follower.lease.start();
+      await follower.lease.halt();
+      const { ino, mtimeMs } = await fs.stat(lockPath);
+      // From here the holder's lock is stale, so any attempt the follower makes takes it.
+      clock += 121_000;
+      vi.advanceTimersByTime(2 * WRITER_LEASE_RENEW_MS);
+      await follower.lease.halt();
+      expect(await fs.stat(lockPath)).toMatchObject({ ino, mtimeMs });
+    },
+  );
 
   // The renewal timer must not keep a CLI process alive after its work is done.
   it('should not hold the process open with its renewal timer', async () => {

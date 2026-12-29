@@ -36,19 +36,16 @@ describe('overlapping queue checks', () => {
       await writeDue(queueDir, id, 'pending');
       sending = first.service.checkAndSend();
       await sendStarted;
-      await expectRenewal(lockPath, STALE_LOCK_MS - 1);
       const second = createService(queueDir);
-      await second.service.checkAndSend();
-      releaseSend({ messageId: '<scheduled@example.com>' });
-      await sending;
+      await expectRenewal(lockPath, STALE_LOCK_MS - 1, async () => {
+        await second.service.checkAndSend();
+        releaseSend({ messageId: '<scheduled@example.com>' });
+        await sending;
+      });
       const calls =
         first.smtp.sendEmail.mock.calls.length + second.smtp.sendEmail.mock.calls.length;
       const sent = await first.service.list({ status: 'sent' });
-      expect({ calls, sent: sent.length, timers: vi.getTimerCount() }).toEqual({
-        calls: 1,
-        sent: 1,
-        timers: 0,
-      });
+      expect({ calls, sent: sent.length }).toEqual({ calls: 1, sent: 1 });
     } finally {
       releaseSend({ messageId: '<scheduled@example.com>' });
       await sending.catch(() => undefined);
@@ -93,10 +90,10 @@ describe('overlapping queue checks', () => {
       const { service } = createService(queueDir);
       checking = service.checkAndSend();
       await writing;
-      await expectRenewal(lockPath, STALE_LOCK_MS - 1);
-      releaseWrite();
-      await checking;
-      expect(vi.getTimerCount()).toBe(0);
+      await expectRenewal(lockPath, STALE_LOCK_MS - 1, async () => {
+        releaseWrite();
+        await checking;
+      });
     } finally {
       releaseWrite();
       await checking.catch(() => undefined);
