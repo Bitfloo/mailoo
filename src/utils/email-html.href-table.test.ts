@@ -199,3 +199,117 @@ describe('href scheme reading, generated from the character-reference rules', ()
     },
   );
 });
+
+describe('applyBodyFormat', () => {
+  it('for full format, keeps an https link and drops a javascript link', () => {
+    expect(applyBodyFormat(undefined, '<a href="https://example.com/only">docs</a>', 'full')).toBe(
+      '<a href="https://example.com/only">docs</a>',
+    );
+    expect(applyBodyFormat(undefined, '<a href="mailto:a@example.com">mail</a>', 'full')).toBe(
+      '<a href="mailto:a@example.com">mail</a>',
+    );
+    expect(applyBodyFormat(undefined, '<a href="javascript:alert(1)">x</a>', 'full')).toBe(
+      '<a>x</a>',
+    );
+  });
+
+  it('for full format, drops javascript and data URLs and keeps https and mailto', () => {
+    expect(applyBodyFormat(undefined, '<a href="HTTPS://example.com/a?b=1">x</a>', 'full')).toBe(
+      '<a href="HTTPS://example.com/a?b=1">x</a>',
+    );
+    expect(applyBodyFormat(undefined, '<a href="Mailto:a@example.com">x</a>', 'full')).toBe(
+      '<a href="Mailto:a@example.com">x</a>',
+    );
+    expect(applyBodyFormat(undefined, '<a href="JaVaScRiPt:alert(1)">x</a>', 'full')).toBe(
+      '<a>x</a>',
+    );
+    expect(applyBodyFormat(undefined, '<a href="data:text/html,x">x</a>', 'full')).toBe('<a>x</a>');
+    expect(applyBodyFormat(undefined, '<a href="vbscript:msgbox(1)">x</a>', 'full')).toBe(
+      '<a>x</a>',
+    );
+    expect(applyBodyFormat(undefined, '<a href="java&#10;script:alert(1)">x</a>', 'full')).toBe(
+      '<a>x</a>',
+    );
+    expect(applyBodyFormat(undefined, '<a/href=https://example.com/docs>x</a>', 'full')).toBe(
+      '<a href=https://example.com/docs>x</a>',
+    );
+    expect(applyBodyFormat(undefined, `<a href="https://example.com/?q='z'">x</a>`, 'full')).toBe(
+      `<a href="https://example.com/?q='z'">x</a>`,
+    );
+    expect(applyBodyFormat(undefined, `<a href='https://example.com/?q="z"'>x</a>`, 'full')).toBe(
+      `<a href='https://example.com/?q="z"'>x</a>`,
+    );
+  });
+});
+
+describe('applyBodyFormat full format, attributes that fetch a remote resource', () => {
+  // Each value is written with its quotes, as it appears after the equals sign.
+  const HREF_KEPT: [string, string][] = [
+    ['an https URL', '"https://example.com/"'],
+    ['an http URL', '"http://example.com/"'],
+    ['a mailto URL', '"mailto:a@example.com"'],
+    ['an upper-case scheme', '"HTTPS://example.com/"'],
+    ['a space-padded https URL', '" https://example.com/ "'],
+    ['an entity-encoded https scheme', '"&#104;ttps://example.com/"'],
+    ['an https scheme entity-encoded without a semicolon', '"&#104ttps://example.com/"'],
+    ['an https scheme as a hex reference', '"&#x68;ttps://example.com/"'],
+    ['an https scheme as an upper-case hex reference', '"&#X68;ttps://example.com/"'],
+    [
+      'an https URL whose colon is a hex reference with a letter digit',
+      '"https&#x3a;//example.com/"',
+    ],
+    ['an https URL padded with a tab and a newline', '"\thttps://example.com/\n"'],
+    ['an https URL after a tab written as a numeric reference', '"&#9;https://example.com/"'],
+    ['an https URL after a space written as a numeric reference', '"&#32;https://example.com/"'],
+    ['an https URL after a control character and a space', '"&#1; https://example.com/"'],
+  ];
+  const HREF_DROPPED: [string, string][] = [
+    // A browser decodes an attribute value once, so these read as relative URLs, not https.
+    ['an https scheme behind a second encoding layer', '"&amp;#104;ttps://evil.example/"'],
+    ['an https scheme behind a third encoding layer', '"&amp;amp;#104;ttps://evil.example/"'],
+    ['an https scheme behind a numeric second layer', '"&#38;#104;ttps://evil.example/"'],
+    ['an https scheme behind a hex second layer', '"&#x26;#x68;ttps://evil.example/"'],
+    ['an https URL after a non-breaking space', '"\u00a0https://evil.example/"'],
+    ['an https URL after a named non-breaking space', '"&nbsp;https://evil.example/"'],
+    ['an https URL after an exclamation mark', '"!https://evil.example/"'],
+    // A browser reads an invalid numeric reference as U+FFFD, which a URL parser keeps.
+    ['an https URL after a null reference', '"&#0;https://evil.example/"'],
+    ['an https URL after a surrogate reference', '"&#xD800;https://evil.example/"'],
+    ['an https URL after an out-of-range reference', '"&#x110000;https://evil.example/"'],
+    ['a javascript URL', '"javascript:alert(1)"'],
+    ['a mixed-case javascript URL', '"JaVaScRiPt:alert(1)"'],
+    [
+      'a javascript URL that names an https URL later',
+      '"javascript:location=\'https://evil.example/\'"',
+    ],
+    ['a data URL', '"data:text/html,x"'],
+    ['a vbscript URL', '"vbscript:msgbox(1)"'],
+    ['a protocol-relative URL', '"//evil.example/a"'],
+    ['a root-relative path', '"/local"'],
+    ['a relative path', '"local.html"'],
+    ['an empty value', '""'],
+  ];
+  const HREF_SPELLINGS = [
+    'href',
+    'HREF',
+    '&#104;ref',
+    '&#104ref',
+    '&amp;#104;ref',
+    '&amp;amp;#104;ref',
+    '&amp;amp;amp;#104;ref',
+  ];
+
+  it.each(HREF_SPELLINGS.flatMap((name) => HREF_KEPT.map(([form, value]) => [name, form, value])))(
+    'keeps %s with %s',
+    (name, _form, value) => {
+      const html = `<a ${name}=${value}>x</a>`;
+      expect(applyBodyFormat(undefined, html, 'full')).toBe(html);
+    },
+  );
+
+  it.each(
+    HREF_SPELLINGS.flatMap((name) => HREF_DROPPED.map(([form, value]) => [name, form, value])),
+  )('drops %s with %s', (name, _form, value) => {
+    expect(applyBodyFormat(undefined, `<a ${name}=${value}>x</a>`, 'full')).toBe('<a>x</a>');
+  });
+});
