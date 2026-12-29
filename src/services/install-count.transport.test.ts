@@ -28,8 +28,8 @@ describe('install count through the process environment and the global fetch', (
   /**
    * Pins what the real entry reads: the runner's own VITEST, NODE_ENV and CI
    * are removed, HOME and the XDG dirs point into a tmpdir, and the global
-   * fetch is a recorder. xdg.state is fixed when the module loads, so the
-   * module is imported after the stubs.
+   * fetch is a recorder only when an answer is supplied. xdg.state is fixed
+   * when the module loads, so the module is imported after the stubs.
    */
   async function processBound(
     answer: (() => Promise<Response>) | undefined,
@@ -184,6 +184,23 @@ describe('install count through the process environment and the global fetch', (
     });
     return { url, hits };
   }
+
+  // noteInstall discards the outcome, so a fixed success status would go unnoticed there.
+  it.each([
+    [204, { sent: true, reason: 'sent' }],
+    [503, { sent: false, reason: 'refused' }],
+  ] as const)('should report the real collector response for HTTP %i', async (status, expected) => {
+    const collector = await loopback(status);
+    const bound = await processBound(undefined, { MAILOO_INSTALL_COUNTER_URL: collector.url });
+    const result = await bound.recordInstall({
+      version: VERSION,
+      nodeMajor: NODE_MAJOR,
+      env: process.env,
+      stateDir: await stateDir(),
+    });
+    expect(result).toEqual(expected);
+    expect(collector.hits).toEqual(['POST /install']);
+  });
 
   it.each([200, 503])(
     'should close the connection to a collector that answers %s and keeps its body open',

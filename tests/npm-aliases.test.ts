@@ -222,9 +222,11 @@ describe('build-npm-alias.sh', () => {
   });
 
   it.each(['mailoo-mcp', 'mail.mcp', 'mail_mcp', 'mail2', '2mail', 'a'])(
-    'should accept the name %j',
+    'should accept the name %j for the package and its only bin',
     async (name) => {
-      expect((await builtPackage(name)).name).toBe(name);
+      const built = await builtPackage(name);
+      expect(built.name).toBe(name);
+      expect(built.bin).toEqual({ [name]: 'bin.js' });
     },
   );
 
