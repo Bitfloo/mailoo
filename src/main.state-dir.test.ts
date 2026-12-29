@@ -9,7 +9,12 @@ import type { ChildProcess } from 'node:child_process';
 import { chmod, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import freeLoopbackPort from './test-support/free-loopback-port.js';
-import { SPAWN_TEST_MS, startMailoo, withinMs } from './test-support/install-count-child.js';
+import {
+  SERVER_START_MS,
+  SPAWN_TEST_MS,
+  startMailoo,
+  withinMs,
+} from './test-support/install-count-child.js';
 
 const ENTRY_CONFIG = `
 [settings]
@@ -40,8 +45,6 @@ const INITIALIZE = `${JSON.stringify({
     clientInfo: { name: 'state-dir-test', version: '0.0.0' },
   },
 })}\n`;
-
-const START_WAIT_MS = 30_000;
 
 // A restrictive umask would hide a failure to create owner-only directories.
 async function startUnderUmask(
@@ -78,7 +81,7 @@ async function printed(child: ChildProcess, stream: 'stdout' | 'stderr', text: s
       });
       child.once('exit', () => reject(new Error(`the server exited before it printed ${text}`)));
     }),
-    START_WAIT_MS,
+    SERVER_START_MS,
     `the server's ${text}`,
   );
 }
