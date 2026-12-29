@@ -47,7 +47,7 @@ Performance for Mailoo operates across **three distinct layers**, each with diff
 | Cold mailbox index | The first page may need all matching dates | High for large cold queries |
 | Full UID list on `SEARCH` | Each page checks current membership | Large queries still transfer many UIDs |
 | No IMAP command pipelining | ImapFlow runs one command at a time per connection, so calls on one account queue | Medium — see P3.1 |
-| `get_emails` fetches one message at a time | Up to 20 `getEmail()` calls, each with its own FETCH and part downloads | Medium — `ImapService.getEmails()` batches the FETCH, but no tool calls it |
+| `get_emails` issues a separate FETCH per message | The [batch tool](../src/tools/emails.tool.ts) starts one `getEmail()` call per requested ID, each with its own FETCH and part downloads | Medium — `ImapService.getEmails()` batches the FETCH, but no tool calls it |
 | Client-side attachment filter | The first filtered listing needs BODYSTRUCTURE for every match. Later pages reuse the stored attachment status. | High on large folders without other filters |
 
 ---

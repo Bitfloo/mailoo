@@ -267,6 +267,54 @@ function attachmentMeta({
   return { filename, mimeType, size: decodedBase64Size(size), sizeIsEstimate: true };
 }
 
+function attachmentForDownload(
+  bodyStructure: unknown,
+  uidText: string,
+  filename: string,
+  maxSizeBytes: number,
+) {
+  // Names come from the sender's BODYSTRUCTURE and may carry newlines and instructions, so an
+  // error, which is otherwise the tool's own sentence, fences every name it repeats.
+  const name = delimitUntrusted(filename);
+  const attachments = listAttachmentParts(bodyStructure);
+  const matches = attachments.filter((a) => a.filename === filename);
+  if (matches.length === 0) {
+    const available = attachments.map((a) => a.filename).join(', ');
+    throw new Error(
+      `Attachment ${name} not found. Available: ${available ? delimitUntrusted(available) : 'none'}`,
+    );
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Attachment name ${name} matches ${matches.length} attachments in email ${uidText} (MIME parts ${matches.map((a) => a.part).join(', ')}); refusing to guess which one to return.`,
+    );
+  }
+  const [attachment] = matches;
+  const { encodedSize } = attachment;
+  const limitMb = Math.round(maxSizeBytes / 1024 / 1024);
+
+  // Without a size the cap below would compare nothing and let any part through.
+  if (encodedSize === undefined) {
+    throw new Error(
+      `Attachment ${name} reports no valid size in the message structure; refusing to download it against the ${limitMb}MB limit`,
+    );
+  }
+
+  // The encoded size, not the decoded estimate: the inline cap bounds the base64 response.
+  if (encodedSize > maxSizeBytes) {
+    // Leads with the size get_email showed, so a "~3.7MB" file refused at 5MB reads as one story.
+    const shown = attachmentMeta(attachment);
+    const encoded = `${formatSize(encodedSize)} encoded`;
+    const size = shown.sizeIsEstimate ? `~${formatSize(shown.size)} (${encoded})` : encoded;
+    throw new Error(`Attachment ${name} is ${size}, exceeds ${limitMb}MB limit`);
+  }
+
+  if (!attachment.part) {
+    throw new Error(`Could not locate MIME part for ${name}`);
+  }
+  return { attachment, name, limitMb };
+}
+
 /** A file of a draft, in the shape nodemailer attaches it. */
 export interface DraftFile {
   filename: string | false;
@@ -820,6 +868,31 @@ async function messageToEmail(
   };
 }
 
+async function fetchEmails(client: ImapFlow, uids: string[] | number[]): Promise<Email[]> {
+  if (!uids.length) return [];
+  // messageToEmail downloads body parts, and a command issued while a FETCH iterator is open
+  // never starts, so the rows are collected first.
+  const rows = await client.fetchAll(
+    uids.join(','),
+    {
+      uid: true,
+      envelope: true,
+      flags: true,
+      bodyStructure: true,
+      headers: MESSAGE_HEADER_FIELDS,
+    },
+    { uid: true },
+  );
+  const emails: Email[] = [];
+  // eslint-disable-next-line no-restricted-syntax
+  for (const msg of rows) {
+    const raw = msg as unknown as Record<string, unknown>;
+    // eslint-disable-next-line no-await-in-loop
+    emails.push(await messageToEmail(raw, client, msg.uid));
+  }
+  return emails;
+}
+
 /**
  * `<YYYY-MM-DD>_<uid>.eml`. The day is taken in UTC: the process time zone
  * would otherwise give the same message a different name on another machine.
@@ -1039,27 +1112,7 @@ export default class ImapService {
 
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      // messageToEmail downloads body parts, and a command issued while a FETCH iterator is open
-      // never starts, so the rows are collected first.
-      const rows = await client.fetchAll(
-        uidList.join(','),
-        {
-          uid: true,
-          envelope: true,
-          flags: true,
-          bodyStructure: true,
-          headers: MESSAGE_HEADER_FIELDS,
-        },
-        { uid: true },
-      );
-      const emails: Email[] = [];
-      // eslint-disable-next-line no-restricted-syntax
-      for (const msg of rows) {
-        const raw = msg as unknown as Record<string, unknown>;
-        // eslint-disable-next-line no-await-in-loop
-        emails.push(await messageToEmail(raw, client, raw.uid as number));
-      }
-      return emails;
+      return await fetchEmails(client, uidList);
     } finally {
       lock.release();
     }
@@ -1787,52 +1840,18 @@ export default class ImapService {
 
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      // Fetch bodyStructure to find the MIME part
       const msg = await client.fetchOne(uidText, { uid: true, bodyStructure: true }, { uid: true });
 
       if (!msg) {
         throw new Error(`Email ${emailId} not found in ${mailbox}`);
       }
 
-      // Names come from the sender's BODYSTRUCTURE and may carry newlines and instructions, so an
-      // error, which is otherwise the tool's own sentence, fences every name it repeats.
-      const name = delimitUntrusted(filename);
-      const attachments = listAttachmentParts(msg.bodyStructure);
-      const matches = attachments.filter((a) => a.filename === filename);
-      if (matches.length === 0) {
-        const available = attachments.map((a) => a.filename).join(', ');
-        throw new Error(
-          `Attachment ${name} not found. Available: ${available ? delimitUntrusted(available) : 'none'}`,
-        );
-      }
-      if (matches.length > 1) {
-        throw new Error(
-          `Attachment name ${name} matches ${matches.length} attachments in email ${uidText} (MIME parts ${matches.map((a) => a.part).join(', ')}); refusing to guess which one to return.`,
-        );
-      }
-      const [attachment] = matches;
-      const { encodedSize } = attachment;
-      const limitMb = Math.round(maxSizeBytes / 1024 / 1024);
-
-      // Without a size the cap below would compare nothing and let any part through.
-      if (encodedSize === undefined) {
-        throw new Error(
-          `Attachment ${name} reports no valid size in the message structure; refusing to download it against the ${limitMb}MB limit`,
-        );
-      }
-
-      // The encoded size, not the decoded estimate: the inline cap bounds the base64 response.
-      if (encodedSize > maxSizeBytes) {
-        // Leads with the size get_email showed, so a "~3.7MB" file refused at 5MB reads as one story.
-        const shown = attachmentMeta(attachment);
-        const encoded = `${formatSize(encodedSize)} encoded`;
-        const size = shown.sizeIsEstimate ? `~${formatSize(shown.size)} (${encoded})` : encoded;
-        throw new Error(`Attachment ${name} is ${size}, exceeds ${limitMb}MB limit`);
-      }
-
-      if (!attachment.part) {
-        throw new Error(`Could not locate MIME part for ${name}`);
-      }
+      const { attachment, name, limitMb } = attachmentForDownload(
+        msg.bodyStructure,
+        uidText,
+        filename,
+        maxSizeBytes,
+      );
 
       // The reported size is the server's claim. The bytes are returned base64-encoded, so the
       // cap also holds for that form: 7bit, 8bit and binary parts grow by a third in it. savePath
@@ -1982,42 +2001,8 @@ export default class ImapService {
     const client = await this.connections.getImapClient(accountName);
     const lock = await lockMailbox(client, safeMailbox);
     try {
-      const { uids: uidList, truncated } = await findThreadUids(client, messageId);
-      if (uidList.length === 0) {
-        return {
-          threadId: messageId,
-          messages: [],
-          participants: [],
-          messageCount: 0,
-          truncated,
-        };
-      }
-
-      // Fetch full content for all thread messages
-      const range = uidList.join(',');
-      const messages: Email[] = [];
-
-      // imapflow runs one command at a time and a FETCH stays in flight until
-      // its loop ends, so the body downloads in messageToEmail must start after it.
-      const rows = await client.fetchAll(
-        range,
-        {
-          uid: true,
-          envelope: true,
-          flags: true,
-          bodyStructure: true,
-          headers: MESSAGE_HEADER_FIELDS,
-        },
-        { uid: true },
-      );
-      // eslint-disable-next-line no-restricted-syntax
-      for (const msg of rows) {
-        const raw = msg as unknown as Record<string, unknown>;
-        // eslint-disable-next-line no-await-in-loop
-        messages.push(await messageToEmail(raw, client, raw.uid as number));
-      }
-
-      // Sort chronologically
+      const { uids, truncated } = await findThreadUids(client, messageId);
+      const messages = await fetchEmails(client, uids);
       messages.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
       // Extract unique participants
