@@ -12,6 +12,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 
 import type { IConnectionManager } from '../connections/types.js';
 import type ImapService from '../services/imap.service.js';
+import hold from '../test-support/hold.js';
 import type { AccountConfig, AppConfig, EmailMeta, HookRule } from '../types/index.js';
 
 const stateHome = await fs.mkdtemp(path.join(os.tmpdir(), 'mailoo-http-scope-'));
@@ -595,16 +596,14 @@ describe('HTTP session account state', () => {
 
   it('should not start a scheduled-send check while the previous one is still running', async () => {
     const { SCHEDULER_INTERVAL_MS } = await import('../services/scheduler.service.js');
+    const { held, release } = hold();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const session = await startHost(testConfig({ readOnly: false }));
       let checks = 0;
-      const finishers: (() => void)[] = [];
       vi.spyOn(session.host.scheduler, 'checkAndSend').mockImplementation(async () => {
         checks += 1;
-        await new Promise<void>((resolve) => {
-          finishers.push(resolve);
-        });
+        await held;
         return { sent: 0, failed: 0, deferred: 0, errors: [] };
       });
       await openSession(session, 1, false);
@@ -612,9 +611,7 @@ describe('HTTP session account state', () => {
       // A slow SMTP server: the first check outlasts three intervals.
       vi.advanceTimersByTime(3 * SCHEDULER_INTERVAL_MS);
       const whileFirstRuns = checks;
-      finishers.forEach((finish) => {
-        finish();
-      });
+      release();
       await new Promise((resolve) => {
         setImmediate(resolve);
       });
@@ -624,6 +621,8 @@ describe('HTTP session account state', () => {
         afterItFinished: 2,
       });
     } finally {
+      // The host waits for any active check, even when setup or an assertion fails.
+      release();
       vi.useRealTimers();
     }
   });
