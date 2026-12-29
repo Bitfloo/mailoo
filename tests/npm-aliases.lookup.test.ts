@@ -5,7 +5,7 @@ import {
   publishedPackages,
   rootPackage,
   runPublish,
-} from './npm-aliases-harness.js';
+} from './npm-aliases-fixtures.js';
 
 describe('publish-npm-aliases.sh', () => {
   it.each([

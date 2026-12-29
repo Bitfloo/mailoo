@@ -12,7 +12,7 @@ import {
   rootPackage,
   runPublish,
   withStubbedNpm,
-} from './npm-aliases-harness.js';
+} from './npm-aliases-fixtures.js';
 import { jobSteps, releaseYml } from './workflow-yaml.js';
 
 const POLL_INTERVAL_MS = 20;

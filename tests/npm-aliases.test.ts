@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { repoRoot as root } from './agents/agent-file.js';
-import type { RootPackage } from './npm-aliases-harness.js';
-import { aliasNames, execFileAsync, rootPackage } from './npm-aliases-harness.js';
+import type { RootPackage } from './npm-aliases-fixtures.js';
+import { aliasNames, execFileAsync, rootPackage } from './npm-aliases-fixtures.js';
 
 interface AliasPackage extends RootPackage {
   type: string;
