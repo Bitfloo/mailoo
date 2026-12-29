@@ -190,10 +190,6 @@ function sanitizeEmailHtml(html: string): string {
 }
 
 /**
- * Escapes a text/plain part for format="full", so a client that renders the result as HTML shows
- * the text and loads nothing. `&` first, so a written `&lt;` stays text as well.
- */
-/**
  * The first `limit` characters of an escaped plain part, cut back to before an entity the limit
  * would split. Every `&` in escaped text starts an entity that ends at the next `;`.
  */
@@ -218,6 +214,10 @@ function cutText(text: string, limit: number): string {
   return text.slice(0, limit);
 }
 
+/**
+ * Escapes a text/plain part for format="full", so a client that renders the result as HTML shows
+ * the text and loads nothing. `&` first, so a written `&lt;` stays text as well.
+ */
 function escapePlainForHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }

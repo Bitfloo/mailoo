@@ -1,7 +1,7 @@
 # Performance Improvements Roadmap
 
 > **Status**: Active  
-> **Last Updated**: 2026-12-28
+> **Last Updated**: 2026-12-29
 
 Performance for Mailoo operates across **three distinct layers**, each with different bottlenecks and optimization strategies. This roadmap tracks shipped optimizations and remaining improvements against the current implementation, ordered by impact.
 
@@ -131,7 +131,7 @@ In `src/services/imap.service.ts`, `findTextMimeLeaves()` selects the message's 
 
 **Impact**: High | **Effort**: Medium
 
-**Current behavior**: `get_thread` applies `applyBodyFormatWithDefaultCap` (defaulting to `format="text"`, which keeps quotes and signatures, with the 20,000-character per-message cap) and caps threads at 50 messages (`MAX_THREAD_MESSAGES = 50`) and 100 Message-IDs looked up (`MAX_THREAD_IDS`). `newestFirst=true` returns the newest message in full and older ones as header-only summaries.
+By default, `get_thread` keeps quotes and signatures and applies the per-message cap described in P2.3. The [current limits](#current-state-assessment) bound both the number of messages and the number of Message-IDs followed. With `newestFirst=true`, only the newest message includes a body. Older messages appear as header summaries.
 
 **Remaining target**: Add 150-character snippets to those summaries, so a 20-message thread can be read before expanding individual messages with `get_email`.
 

@@ -85,11 +85,12 @@ it comes from:
 - Otherwise the HTML part is returned without `script`, `style`, `iframe`,
   `object`, `embed`, `svg`, `img`, `image`, `video`, `audio`, `form` and the
   other tags that run code or load a resource, without `on*` event handlers or
-  `style` attributes, and without any attribute that fetches or sends to a URL
-  on its own (`src`, `srcset`, `lowsrc`, `dynsrc`, `background`, `poster`,
-  `ping`, `action`, `formaction`, `xlink:href`, `data`, `codebase`,
-  `imagesrcset`, `manifest`), whatever its value. An `href` is kept only when
-  its value, read the way a browser reads it (character references decoded
+  `style` attributes, and without the following attributes (`src`, `srcset`,
+  `lowsrc`, `dynsrc`, `background`, `poster`, `ping`, `action`, `formaction`,
+  `xlink:href`, `data`, `codebase`, `imagesrcset`, `manifest`), regardless of
+  their value. They can trigger a request when a message opens or send data
+  when you click a link or submit a form. An `href` is kept only when its
+  value, read the way a browser reads it (character references decoded
   once, leading spaces and control characters skipped, tabs and newlines
   removed), starts with `http:`, `https:` or `mailto:`.
 
@@ -107,7 +108,7 @@ otherwise the body stays empty.
 A message whose text is only in a `message/rfc822` part, such as a forwarded
 message sent inline, gets the text of the message inside it as its body and
 its `list_emails` / `search_emails` preview. Messages inside messages are
-read too, within the 32-container limit above.
+read too, within the same nesting limit.
 
 - The enclosing message's own text part always wins. The embedded message is
   read only when the enclosing one has no text/plain and no text/html part, and
@@ -117,10 +118,10 @@ read too, within the 32-container limit above.
   forwarded as an `.eml` file) stays an attachment. `get_email` lists it, as it
   lists any attachment, and its text is not put into the body or the preview.
 - The text of an embedded message that has a single text part is read from the
-  message as a whole. The part is fetched in a window of 64 KiB plus the text
-  ceiling (or 64 KiB plus 4096 octets for a preview). The first blank line in
-  that window ends the header block; a blank line past 64 KiB still yields the
-  body. The text after it is cut at the same ceiling as any other text part.
+  start of the embedded message, including its headers. Mailoo fetches up to
+  64 KiB plus the text ceiling (64 KiB plus 4096 octets for a preview). The
+  first blank line anywhere in that window ends the headers, even beyond the
+  header allowance. The usual text limit applies to the body that follows.
   When no blank line is in the window, the text is left unread.
 - Not read by the text walk: a message that is itself a single `message/rfc822`
   part, a `message/rfc822` whose body is another `message/rfc822`, and other

@@ -40,8 +40,23 @@ const STYLE_NAME = /^style$/i;
  * Attributes a renderer fetches or sends to on its own: loads without a click, and `ping` /
  * `formaction` / `action` on one. Dropped whatever the value, since an https URL still tracks.
  */
-const FETCH_ATTR_NAME =
-  /^(?:src|srcset|lowsrc|dynsrc|background|poster|ping|action|formaction|xlink:href|data|codebase|imagesrcset|manifest)$/i;
+export const FETCH_ATTRIBUTE_NAMES = Object.freeze([
+  'src',
+  'srcset',
+  'lowsrc',
+  'dynsrc',
+  'background',
+  'poster',
+  'ping',
+  'action',
+  'formaction',
+  'xlink:href',
+  'data',
+  'codebase',
+  'imagesrcset',
+  'manifest',
+]);
+const fetchAttributes = new Set(FETCH_ATTRIBUTE_NAMES);
 /** A link the reader has to follow; kept only for these schemes. */
 const LINK_ATTR_NAME = /^href$/i;
 const SAFE_URL_VALUE = /^(?:https?:|mailto:)/i;
@@ -113,7 +128,7 @@ function dropAttribute({ name, value }: Attribute): boolean {
   if (BROKEN_NAME.test(name)) return true;
   const decodedName = decodeBounded(name);
   if (EVENT_HANDLER_NAME.test(decodedName) || STYLE_NAME.test(decodedName)) return true;
-  if (FETCH_ATTR_NAME.test(decodedName)) return true;
+  if (fetchAttributes.has(decodedName.toLowerCase())) return true;
   if (value === undefined) return false;
   // The value is emitted as written and a browser decodes it once, so the scheme is read after
   // one pass; an href that turns into http, https or mailto only after more passes is dropped. A
