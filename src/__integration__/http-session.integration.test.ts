@@ -24,6 +24,7 @@ import {
   BODY_LIMIT_BYTES,
   postInitialize,
   postRpc,
+  removeQueueRoot,
   startHost,
   testConfig,
 } from './helpers/http-host.js';
@@ -83,7 +84,7 @@ describe('HTTP session isolation', () => {
     } finally {
       await host.close();
       await listener.close();
-      await fs.rm(queueRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await removeQueueRoot(queueRoot);
     }
   });
 
@@ -144,7 +145,7 @@ describe('HTTP session isolation', () => {
     } finally {
       await host.close();
       await listener.close();
-      await fs.rm(queueRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await removeQueueRoot(queueRoot);
     }
   });
 });

@@ -79,7 +79,7 @@ export function embeddedAtDepth(depth: number, part: string, body: object): obje
 
 /**
  * `levels` message/rfc822 parts one inside the other, each holding a multipart/mixed whose
- * second child is the next message, and `leaf` inside the innermost; built without recursion.
+ * only child is the next message, and `leaf` inside the innermost; built without recursion.
  */
 export function forwardedChain(levels: number, leaf: object): object {
   let node: object = leaf;
