@@ -50,6 +50,7 @@ import {
   tightenFilesIn,
   writePrivateFile,
 } from '../utils/private-dir.js';
+import { parseAddress, parseAddresses } from './imap-addresses.js';
 import indexMatches from './imap-index.js';
 
 import type { TextMimeLeaf } from './imap-mime.js';
@@ -157,19 +158,6 @@ function searchSize(kind: 'larger' | 'smaller', kib: number): number {
   if (!Number.isSafeInteger(limit)) throw new Error('Invalid IMAP search size');
   // imapflow omits zero. SMALLER 1 excludes every nonempty message.
   return Math.max(kind === 'larger' ? 0 : 1, limit);
-}
-
-function parseAddress(addr: { name?: string; address?: string } | undefined): EmailAddress {
-  return {
-    name: addr?.name ?? undefined,
-    address: addr?.address ?? 'unknown',
-  };
-}
-
-function parseAddresses(addrs: { name?: string; address?: string }[] | undefined): EmailAddress[] {
-  if (!addrs) return [];
-  // ImapFlow gives a group name an empty address. Only its members are recipients.
-  return addrs.filter((a) => a.address).map(parseAddress);
 }
 
 /** IMAP servers repeat From as the ENVELOPE reply-to when the message has no Reply-To header. */

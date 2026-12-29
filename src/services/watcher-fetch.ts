@@ -1,6 +1,7 @@
 import type { ImapFlow } from 'imapflow';
 import type { EmailMeta } from '../types/index.js';
 import toIsoDate from '../utils/iso-date.js';
+import { parseAddresses } from './imap-addresses.js';
 import { hasAttachments } from './imap-mime.js';
 
 const SYSTEM_FLAGS = new Set([
@@ -33,13 +34,12 @@ export function buildEmailMeta(msg: WatcherFetchMessage): EmailMeta {
 
   const envelope = msg.envelope ?? {};
   const from = envelope.from?.[0];
-  const to = envelope.to ?? [];
 
   return {
     id: String(msg.uid),
     subject: envelope.subject ?? '(no subject)',
     from: { name: from?.name, address: from?.address ?? '' },
-    to: to.map((a) => ({ name: a.name, address: a.address ?? '' })),
+    to: parseAddresses(envelope.to),
     date: toIsoDate(envelope.date),
     seen: flags.has('\\Seen'),
     flagged: flags.has('\\Flagged'),
