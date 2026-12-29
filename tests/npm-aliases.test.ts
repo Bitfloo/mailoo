@@ -409,6 +409,16 @@ interface StubbedNpm {
 }
 
 /** Keep both clients on PATH stubbed even when the script picks the wrong one. */
+async function stubClients(dir: string, mode: PublishSetup['releasePnpm']): Promise<string> {
+  const pnpm = join(dir, 'release tools', 'pnpm');
+  await mkdir(join(dir, 'release tools'));
+  for (const cli of [join(dir, 'npm'), join(dir, 'pnpm'), pnpm]) {
+    const permissions = cli === pnpm && mode === 'non-executable' ? 0o644 : 0o755;
+    await writeFile(cli, STUB_NPM, { mode: permissions });
+  }
+  return pnpm;
+}
+
 async function withStubbedNpm<T>(
   setup: PublishSetup,
   use: (stub: StubbedNpm) => Promise<T>,
@@ -420,12 +430,7 @@ async function withStubbedNpm<T>(
   const scratch = join(dir, 'tmp dir');
   try {
     await mkdir(scratch);
-    const pnpm = join(dir, 'release tools', 'pnpm');
-    await mkdir(join(dir, 'release tools'));
-    for (const cli of [join(dir, 'npm'), join(dir, 'pnpm'), pnpm]) {
-      const mode = cli === pnpm && setup.releasePnpm === 'non-executable' ? 0o644 : 0o755;
-      await writeFile(cli, STUB_NPM, { mode });
-    }
+    const pnpm = await stubClients(dir, setup.releasePnpm);
     const script = setup.list
       ? await copyWithList(join(dir, 'copy dir'), { ...setup, list: setup.list })
       : join(root, 'scripts/publish-npm-aliases.sh');

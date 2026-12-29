@@ -85,15 +85,7 @@ export interface Started {
   exited: Promise<number | null>;
 }
 
-/** `configToml` undefined leaves the config file absent. `preload` modules are loaded with `--import`. */
-export async function startMailoo(
-  args: string[],
-  collectorUrl: string,
-  configToml?: string,
-  preload: string[] = [],
-  /** Runs before the child starts, so a test can leave the state home in a given condition. */
-  prepare?: (paths: { stateHome: string }) => Promise<void>,
-): Promise<Started> {
+async function childHome(configToml?: string) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'mailoo-install-main-'));
   // Registered before anything can throw; hooks run last-in first, so the child is stopped before this.
   onTestFinished(async () => {
@@ -107,6 +99,19 @@ export async function startMailoo(
     await writeFile(configPath, configToml);
     await chmod(configPath, 0o600);
   }
+  return { root, configHome, stateHome };
+}
+
+/** `configToml` undefined leaves the config file absent. `preload` modules are loaded with `--import`. */
+export async function startMailoo(
+  args: string[],
+  collectorUrl: string,
+  configToml?: string,
+  preload: string[] = [],
+  /** Runs before the child starts, so a test can leave the state home in a given condition. */
+  prepare?: (paths: { stateHome: string }) => Promise<void>,
+): Promise<Started> {
+  const { root, configHome, stateHome } = await childHome(configToml);
   await prepare?.({ stateHome });
   const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
   const child = spawn(
