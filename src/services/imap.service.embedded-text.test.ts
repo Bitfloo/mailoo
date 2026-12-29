@@ -114,37 +114,29 @@ describe('text of an embedded message/rfc822', () => {
       });
     });
 
-    // Fixtures emit the disposition and name parameters a server sends, parsed by imapflow.
-    it('should parse inline, name-only and attachment message/rfc822 parameters as imapflow does', async () => {
-      expect(
-        await parsedBodystructure(mixed(message(text(), 'inline', { filename: 'fwd.eml' }))),
-      ).toMatchObject({
-        childNodes: [
-          {
-            type: 'message/rfc822',
-            disposition: 'inline',
-            dispositionParameters: { filename: 'fwd.eml' },
-          },
-        ],
-      });
-      expect(
-        await parsedBodystructure(mixed(message(text(), undefined, { name: 'fwd.eml' }))),
-      ).toMatchObject({
-        childNodes: [{ type: 'message/rfc822', parameters: { name: 'fwd.eml' } }],
-      });
-      expect(
-        await parsedBodystructure(
-          mixed(message(text(), 'attachment', { filename: 'fwd.eml', name: 'fwd.eml' })),
-        ),
-      ).toMatchObject({
-        childNodes: [
-          {
-            type: 'message/rfc822',
-            disposition: 'attachment',
-            dispositionParameters: { filename: 'fwd.eml' },
-            parameters: { name: 'fwd.eml' },
-          },
-        ],
+    it.each([
+      {
+        label: 'an inline filename',
+        part: message(text(), 'inline', { filename: 'fwd.eml' }),
+        expected: { disposition: 'inline', dispositionParameters: { filename: 'fwd.eml' } },
+      },
+      {
+        label: 'a Content-Type name alone',
+        part: message(text(), undefined, { name: 'fwd.eml' }),
+        expected: { parameters: { name: 'fwd.eml' } },
+      },
+      {
+        label: 'an attachment filename and a Content-Type name',
+        part: message(text(), 'attachment', { filename: 'fwd.eml', name: 'fwd.eml' }),
+        expected: {
+          disposition: 'attachment',
+          dispositionParameters: { filename: 'fwd.eml' },
+          parameters: { name: 'fwd.eml' },
+        },
+      },
+    ])('should parse $label on a message/rfc822 part with imapflow', async ({ part, expected }) => {
+      expect(await parsedBodystructure(mixed(part))).toMatchObject({
+        childNodes: [{ type: 'message/rfc822', ...expected }],
       });
     });
 

@@ -1,5 +1,6 @@
 import type { FetchMessageObject, FetchQueryObject } from 'imapflow';
 
+import { singlePartAttachment } from '../test-support/imap-bodystructure.js';
 import {
   createMockConnectionManager,
   createMockImapClient,
@@ -31,7 +32,9 @@ it('should reuse dates and attachment data when three of 100,000 unread messages
           row.envelope = { date: new Date(uid * 1000), subject: uid === 2 ? 'Message' : 'Other' };
         }
         if (query.flags) row.flags = new Set(uid <= 6 ? ['\\Seen'] : []);
-        if (query.bodyStructure) row.bodyStructure = { type: 'text/plain' };
+        if (query.bodyStructure) {
+          row.bodyStructure = uid === 200_004 ? singlePartAttachment : { type: 'text/plain' };
+        }
         return row;
       });
   });
@@ -54,11 +57,13 @@ it('should reuse dates and attachment data when three of 100,000 unread messages
   await service.searchEmails('test', 'Message');
   await service.searchEmails('test', 'Message', { hasAttachment: false });
   expect({
+    total: first.total,
     order: [...first.items, ...second.items].map(({ id }) => id),
     newEntries,
     restored: indexReads(),
   }).toEqual({
-    order: ['200006', '200004', '200002', '200000'],
+    total: INDEX_LIMIT - 1,
+    order: ['200006', '200002', '200000', '199998'],
     newEntries: ['200002,200004,200006'],
     restored: ['2', '2'],
   });
