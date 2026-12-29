@@ -65,19 +65,10 @@ describe('ImapService', () => {
         envelope: { date: new Date('2026-01-01'), subject: 'new', from: [], to: [] },
         flags: new Set(),
       };
-      let fetchCalls = 0;
-      client.fetch.mockImplementation(() => {
-        fetchCalls += 1;
-        const rows = fetchCalls === 1 ? [older, newer] : [newer];
-        async function* fetchMock() {
-          for (const row of rows) yield row;
-        }
-        return fetchMock();
-      });
+      fetchServesRows(client, [older, newer]);
 
       const result = await service.listEmails('test', { pageSize: 1 });
-      expect(result.items[0].subject).toBe('new');
-      expect(result.items[0].id).toBe('1');
+      expect(result.items).toMatchObject([{ id: '1', subject: 'new' }]);
     });
   });
 
