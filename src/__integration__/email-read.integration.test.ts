@@ -144,7 +144,7 @@ describe('Email Read Operations', () => {
 
     describe('attachment size', () => {
       const ATTACHMENT_BYTES = 200_000;
-      /** nodemailer's 76-column CRLF body decodes to within 3 bytes of the estimate (imap.service.attachments.test.ts). */
+      /** nodemailer's 76-column CRLF body decodes to within 3 bytes of the estimate (imap.service.attachment-sizes.test.ts). */
       const ESTIMATE_TOLERANCE_BYTES = 3;
       const FILENAME = 'próbka-ąę.bin';
       const subject = 'Attachment size is the decoded size';
