@@ -122,7 +122,6 @@ describe('ImapService part ceilings', () => {
         });
       }
 
-      /** What the server sends for the part: `headers`, then the metered body. */
       async function* section(headers: string, body: Readable) {
         yield Buffer.from(headers);
         yield* body;

@@ -66,8 +66,8 @@ export function nestedInMultipart(depth: number, leaf: object): object {
 }
 
 /**
- * `depth` multipart/mixed containers around `leaf`, as imapflow nests them, with `leaf` inside a
- * message/rfc822 part numbered `part`: the wrapper sits `depth` levels down, its body one more.
+ * The message/rfc822 wrapper sits `depth` levels down inside multipart/mixed containers.
+ * Its `body` sits one level deeper and can itself be multipart.
  */
 export function embeddedAtDepth(depth: number, part: string, body: object): object {
   return nestedInMultipart(depth, {

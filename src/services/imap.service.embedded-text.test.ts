@@ -191,7 +191,6 @@ describe('text of an embedded message/rfc822', () => {
       },
     );
 
-    // Real BODYSTRUCTUREs, held to the hand-built nodes below that the depth rows stand on.
     it('should read the parsed tree as the hand-built one for the depth rows', async () => {
       const parsed = await parsedBodystructure(mixed(message(text())));
 
